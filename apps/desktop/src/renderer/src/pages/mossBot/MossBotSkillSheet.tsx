@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { MossBotSkill } from '@shared/mossBot'
-import { Button, ConfirmDialog, EmptyState, Field, Group, Input, Row, Section, Sheet, Switch, Textarea } from '../../components/ui'
+import { Button, ConfirmDialog, EmptyState, Field, Group, Input, Pill, Row, Section, Sheet, Switch, Textarea } from '../../components/ui'
 
 export interface MossBotSkillSheetProps {
   open: boolean
@@ -9,6 +9,7 @@ export interface MossBotSkillSheetProps {
   onToggleSkill: (slug: string, enabled: boolean) => Promise<void>
   onSaveSkill: (input: { slug?: string; name: string; description: string; content: string }) => Promise<void>
   onDeleteSkill: (slug: string) => Promise<void>
+  onDistillFromMemory?: () => void
 }
 
 export function MossBotSkillSheet({
@@ -18,6 +19,7 @@ export function MossBotSkillSheet({
   onToggleSkill,
   onSaveSkill,
   onDeleteSkill,
+  onDistillFromMemory,
 }: MossBotSkillSheetProps): React.JSX.Element {
   const [previewSlug, setPreviewSlug] = useState<string | null>(null)
   const [editingSlug, setEditingSlug] = useState<string | undefined>(undefined)
@@ -28,7 +30,8 @@ export function MossBotSkillSheet({
   const [deleting, setDeleting] = useState<MossBotSkill | null>(null)
 
   const builtinSkills = skills.filter((item) => item.builtin)
-  const customSkills = skills.filter((item) => !item.builtin)
+  const distilledSkills = skills.filter((item) => !item.builtin && item.source === 'distilled')
+  const customSkills = skills.filter((item) => !item.builtin && item.source !== 'distilled')
 
   const handleSave = async (): Promise<void> => {
     if (!name.trim() || !description.trim() || !content.trim()) return
@@ -96,6 +99,66 @@ export function MossBotSkillSheet({
                   </div>
                 )
               })}
+            </Group>
+          </Section>
+
+          <Section
+            title="记忆提炼技能"
+            actions={
+              onDistillFromMemory ? (
+                <Button size="xs" data-moss-bot-distill-btn onClick={onDistillFromMemory}>
+                  从记忆提炼技能
+                </Button>
+              ) : null
+            }
+          >
+            <Group>
+              {distilledSkills.length ? (
+                distilledSkills.map((skill) => {
+                  const expanded = previewSlug === skill.slug
+                  const provenance = skill.derivedFrom?.length ? `来源：${skill.derivedFrom.join(' · ')}` : ''
+                  const meta = [skill.evidenceSummary, provenance].filter(Boolean).join(' · ')
+                  return (
+                    <div key={skill.slug} className="flex flex-col" data-distilled-skill={skill.slug}>
+                      <Row
+                        title={
+                          <span className="inline-flex flex-wrap items-center gap-1.5">
+                            <span>{skill.name}</span>
+                            <Pill tone={skill.enabled ? 'ok' : 'warn'}>{skill.enabled ? '已启用' : '待启用草稿'}</Pill>
+                          </span>
+                        }
+                        description={meta || skill.description}
+                      >
+                        <Button size="xs" tone="ghost" onClick={() => setPreviewSlug(expanded ? null : skill.slug)}>
+                          {expanded ? '收起' : '查看'}
+                        </Button>
+                        <Button size="xs" tone="ghost" onClick={() => startEdit(skill)}>
+                          编辑
+                        </Button>
+                        <Button size="xs" tone="ghost-danger" onClick={() => setDeleting(skill)}>
+                          移除
+                        </Button>
+                        <Switch
+                          checked={skill.enabled}
+                          onCheckedChange={(checked) => void onToggleSkill(skill.slug, checked)}
+                          aria-label={skill.name}
+                        />
+                      </Row>
+                      {expanded ? (
+                        <pre className="mx-3.5 mb-3 max-h-56 overflow-y-auto whitespace-pre-wrap rounded-lg bg-well p-3 font-mono text-caption text-ink-2 [overflow-wrap:anywhere]">
+                          {skill.content}
+                        </pre>
+                      ) : null}
+                    </div>
+                  )
+                })
+              ) : (
+                <EmptyState
+                  size="section"
+                  title="还没有从记忆提炼的技能"
+                  description="Moss Bot 可以把长期记忆与经验沉淀整理为默认停用的草稿技能，供你审阅并手动启用。"
+                />
+              )}
             </Group>
           </Section>
 

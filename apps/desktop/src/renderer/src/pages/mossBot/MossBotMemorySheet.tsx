@@ -9,6 +9,7 @@ export interface MossBotMemorySheetProps {
   onSaveProfile: (profile: string) => Promise<void>
   onSaveTopic: (input: { slug?: string; title: string; content: string }) => Promise<void>
   onForgetTopic: (slug: string) => Promise<void>
+  onDistillFromMemory?: () => void
 }
 
 export function MossBotMemorySheet({
@@ -18,6 +19,7 @@ export function MossBotMemorySheet({
   onSaveProfile,
   onSaveTopic,
   onForgetTopic,
+  onDistillFromMemory,
 }: MossBotMemorySheetProps): React.JSX.Element {
   const [profile, setProfile] = useState(memory.profile)
   const [syncedProfile, setSyncedProfile] = useState(memory.profile)
@@ -67,6 +69,9 @@ export function MossBotMemorySheet({
     setTopicContent('')
   }
 
+  const lessons = memory.lessons ?? []
+  const hasMemoryContent = Boolean(memory.profile.trim() || memory.topics.length || lessons.length)
+
   return (
     <>
       <Sheet open={open} onClose={onClose} title="长期记忆" description="Moss Bot 会记住你的画风偏好与项目设定，并在之后的对话中自动参考。">
@@ -74,9 +79,16 @@ export function MossBotMemorySheet({
           <Section
             title="创作画像"
             actions={
-              <Button size="xs" disabled={savingProfile} onClick={() => void handleSaveProfile()}>
-                保存画像
-              </Button>
+              <div className="flex items-center gap-1.5">
+                {onDistillFromMemory && hasMemoryContent ? (
+                  <Button size="xs" tone="secondary" data-moss-bot-memory-distill-btn onClick={onDistillFromMemory}>
+                    提炼为技能
+                  </Button>
+                ) : null}
+                <Button size="xs" disabled={savingProfile} onClick={() => void handleSaveProfile()}>
+                  保存画像
+                </Button>
+              </div>
             }
           >
             <Textarea
@@ -110,6 +122,16 @@ export function MossBotMemorySheet({
               )}
             </Group>
           </Section>
+
+          {lessons.length > 0 ? (
+            <Section title="经验沉淀">
+              <Group>
+                {lessons.slice(0, 12).map((lesson) => (
+                  <Row key={lesson.id} title={lesson.summary} description={lesson.context} />
+                ))}
+              </Group>
+            </Section>
+          ) : null}
 
           <Section
             title={editingSlug ? '编辑主题' : '新增主题'}

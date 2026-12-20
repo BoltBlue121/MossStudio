@@ -338,10 +338,23 @@ export function addMossBotHandlers(
   register(
     Ipc.mossBotBoardSelect,
     gated((payload, context) => {
-      const { boardId } = (payload ?? {}) as { boardId: string }
+      const { boardId, title } = schemas.mossBotBoardId.parse(payload)
       const mb = context.state.mossBot
-      const board = mb.boards.find((b) => b.id === boardId)
-      if (!board) throw fail('E_BOARD_NOT_FOUND', '找不到这个画板')
+      let board = mb.boards.find((b) => b.id === boardId)
+      if (!board) {
+        if (!title) throw fail('E_BOARD_NOT_FOUND', '找不到这个画板')
+        board = {
+          schemaVersion: 1,
+          id: boardId,
+          title,
+          revision: 1,
+          cards: [],
+          links: [],
+          createdAt: FIXTURE_NOW,
+          updatedAt: FIXTURE_NOW,
+        }
+        mb.boards = [...mb.boards, board]
+      }
       mb.activeBoardId = board.id
       const boards = summarizeBoards(mb.boards)
       push(context, { kind: 'board-updated', board, boards, switchActive: true })
@@ -434,7 +447,11 @@ export function addMossBotHandlers(
         board.links = board.links.filter((l) => l.id !== exists.id)
         connected = false
       } else {
-        board.links = [...board.links, { id: `link-${board.links.length + 1}`, fromId, toId, ...(label ? { label } : {}) }]
+        const hasFrom = board.cards.some((c) => c.id === fromId)
+        const hasTo = board.cards.some((c) => c.id === toId)
+        if (!hasFrom && !hasTo) throw fail('E_BOARD_LINK', '找不到要连接的便利贴或画面卡片')
+        const linkId = `link-${mb.seq + 1}-${board.links.length + 1}`
+        board.links = [...board.links, { id: linkId, fromId, toId, ...(label ? { label } : {}) }]
         connected = true
       }
       board.revision += 1
@@ -490,14 +507,42 @@ export function addMossBotHandlers(
       const parsed = schemas.mossBotSkillSave.parse(payload)
       const mb = context.state.mossBot
       const slug = parsed.slug ?? `skill-${mb.skills.length + 1}`
+      const prev = mb.skills.find((s) => s.slug === slug)
       const skill: MossBotSkill = {
         slug,
         name: parsed.name,
         description: parsed.description,
         content: parsed.content,
-        enabled: parsed.enabled ?? true,
+        enabled: parsed.enabled ?? prev?.enabled ?? true,
         builtin: false,
-        source: 'custom',
+        source: prev?.source === 'distilled' ? 'distilled' : 'custom',
+        ...(prev?.derivedFrom ? { derivedFrom: prev.derivedFrom } : {}),
+        ...(prev?.evidenceSummary ? { evidenceSummary: prev.evidenceSummary } : {}),
+        updatedAt: FIXTURE_NOW,
+      }
+      const idx = mb.skills.findIndex((s) => s.slug === slug)
+      mb.skills = idx >= 0 ? mb.skills.map((s, i) => (i === idx ? skill : s)) : [...mb.skills, skill]
+      push(context, { kind: 'skills-updated', skills: mb.skills })
+      return { skill, skills: mb.skills }
+    }),
+  )
+
+  register(
+    Ipc.mossBotSkillDistill,
+    gated((payload, context) => {
+      const parsed = schemas.mossBotSkillDistill.parse(payload)
+      const mb = context.state.mossBot
+      const slug = parsed.slug ?? `distilled-${mb.skills.length + 1}`
+      const skill: MossBotSkill = {
+        slug,
+        name: parsed.name,
+        description: parsed.description,
+        content: parsed.content,
+        enabled: false,
+        builtin: false,
+        source: 'distilled',
+        derivedFrom: parsed.derivedFrom,
+        evidenceSummary: parsed.evidenceSummary,
         updatedAt: FIXTURE_NOW,
       }
       const idx = mb.skills.findIndex((s) => s.slug === slug)

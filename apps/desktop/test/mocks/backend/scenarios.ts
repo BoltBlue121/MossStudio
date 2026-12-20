@@ -484,19 +484,48 @@ export function scenario(name: ScenarioName = 'ready', patch: Partial<MockBacken
         ],
       }),
     }),
-    /** Moss Bot standalone mode on with a connected model and sample sticky notes. */
+    /** Moss Bot unified three-column board with a real Studio project, sticky notes, lessons, and a distilled draft skill. */
     mossBot: () => ({
       settings: settingsFixture({ onboardingState: 'completed', mossBotEnabled: true }),
       aiProviders: [
         aiProviderFixture({ id: 'ds-flash', kind: 'openai', name: 'DeepSeek Flash', model: 'deepseek-flash' }),
         aiProviderFixture({ id: 'claude', kind: 'anthropic', name: 'Anthropic', model: 'claude-sonnet-4-5' }),
       ],
+      projects: [
+        {
+          schemaVersion: 3,
+          id: 'p-moss-bot',
+          name: '海边夏夜海报',
+          createdAt: FIXTURE_NOW,
+          updatedAt: FIXTURE_NOW,
+          selectedCanvasId: 'canvas-poster',
+          canvases: [
+            {
+              id: 'canvas-poster',
+              kind: 'layout',
+              title: '海报主画面',
+              x: 40,
+              y: 40,
+              width: 1024,
+              height: 1024,
+              summary: { caption: '', meta: [], canvas: 'single' },
+              layers: [],
+              prompt: '1girl, seaside promenade at twilight, warm streetlamp glow',
+              negative: 'blurry, watermark',
+              seed: 42,
+              steps: 20,
+              cfg: 5,
+            },
+          ],
+        },
+      ],
       mossBot: mossBotStateFixture({
+        activeBoardId: 'proj-p-moss-bot',
         boards: [
           {
             schemaVersion: 1,
-            id: 'board-main',
-            title: '主画板',
+            id: 'proj-p-moss-bot',
+            title: '海边夏夜海报',
             revision: 2,
             cards: [
               {
@@ -506,7 +535,7 @@ export function scenario(name: ScenarioName = 'ready', patch: Partial<MockBacken
                 summary: '清凉蓝紫夜色、海堤路灯、清爽赛璐璐平涂',
                 body: '清凉蓝紫夜色、海堤路灯、微风吹起白色夏装与浅蓝发带，清爽赛璐璐平涂风格。',
                 tone: 'surface',
-                x: 40,
+                x: 360,
                 y: 40,
                 w: 280,
                 h: 170,
@@ -524,7 +553,7 @@ export function scenario(name: ScenarioName = 'ready', patch: Partial<MockBacken
                 sizeHint: '1024×1536',
                 tone: 'accent',
                 x: 360,
-                y: 40,
+                y: 250,
                 w: 300,
                 h: 190,
                 expanded: false,
@@ -534,6 +563,21 @@ export function scenario(name: ScenarioName = 'ready', patch: Partial<MockBacken
             ],
             links: [{ id: 'link-1', fromId: 'sticky-idea', toId: 'sticky-prompt', label: '提炼配方' }],
             createdAt: FIXTURE_NOW,
+            updatedAt: FIXTURE_NOW,
+          },
+        ],
+        skills: [
+          ...mossBotStateFixture().skills,
+          {
+            slug: 'seaside-cel-shading',
+            name: '海边黄昏平涂规范',
+            description: '生成海边黄昏角色插画时的冷暖光影与发带锚点',
+            content: '# 海边黄昏平涂\n- 保持暗部偏蓝紫，高光偏暖橙。\n- 角色保留浅蓝发带与白色棉质夏装锚点。',
+            enabled: false,
+            builtin: false,
+            source: 'distilled',
+            derivedFrom: ['profile', 'topic:character-xiaoman'],
+            evidenceSummary: '总结自个人画风偏好与角色小满设定',
             updatedAt: FIXTURE_NOW,
           },
         ],
@@ -550,7 +594,7 @@ export function scenario(name: ScenarioName = 'ready', patch: Partial<MockBacken
               id: 'msg-welcome-2',
               threadId: 'th_main',
               role: 'assistant',
-              text: '已经把海边夏夜的灵感备注和主画面配方贴到右侧画板并连好线了。点便利贴右上角即可展开直接编辑细节。',
+              text: '已经把海边夏夜的灵感备注和主画面配方贴到画板并连好线了。点便利贴右上角即可展开直接编辑细节。',
               refs: [{ kind: 'sticky', id: 'sticky-prompt', title: '海报主配方', subtitle: '1girl, seaside promenade at twilight' }],
               durationMs: 2400,
               createdAt: FIXTURE_NOW,
@@ -565,6 +609,14 @@ export function scenario(name: ScenarioName = 'ready', patch: Partial<MockBacken
               title: '角色小满设定',
               content: '短发带浅蓝发带，白色棉质夏装，性格开朗。',
               updatedAt: FIXTURE_NOW,
+            },
+          ],
+          lessons: [
+            {
+              id: 'les-seed01',
+              summary: '黄昏海边场景保持路灯暖橙与海面冷蓝的互补对比',
+              context: '海报主画面首轮评审',
+              createdAt: FIXTURE_NOW,
             },
           ],
         },

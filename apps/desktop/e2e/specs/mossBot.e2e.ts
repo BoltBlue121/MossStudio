@@ -73,20 +73,32 @@ describe('Moss Bot is off by default', () => {
   })
 })
 
-describe('Moss Bot interactive dialogue and sticky-note canvas', () => {
+describe('Moss Bot unified three-column board and dialogue', () => {
   const app = useApp()
 
-  it('creates, expands, edits, links sticky notes, chats, and saves long-term memory', async () => {
+  it('renders ParamsPanel, shared Board with native + sticky cards, cross-layer links, memory distillation UI, and right chat', async () => {
     const page = await app.open({ scenario: 'mossBot', route: '/moss-bot' })
     await page.locator('[data-moss-bot-page]').waitFor()
 
-    // Seeded cards are visible on the infinite canvas.
+    // Three-column layout: left ParamsPanel, center shared Board, right MossBotChat.
+    await page.locator('aside[aria-label="生成设置"]').waitFor()
+    await page.locator('[data-moss-bot-board] [data-board]').waitFor()
+    await page.locator('aside[aria-label="Moss Bot 对话"] [data-moss-bot-chat]').waitFor()
+
+    // Both native Studio CanvasCard and Moss Bot StickyCards live on the exact same board!
+    const nativeCard = page.locator('article[data-canvas-card="canvas-poster"]')
     const ideaCard = page.locator('article[data-sticky-card="sticky-idea"]')
     const promptCard = page.locator('article[data-sticky-card="sticky-prompt"]')
+    await nativeCard.waitFor()
     await ideaCard.waitFor()
     await promptCard.waitFor()
 
-    // Expand a sticky card and edit its body inline.
+    // Selected native card toolbar includes "发给 Bot" quick action.
+    await page.locator('[data-card-send-to-bot]').click()
+    await expect.poll(() => page.getByLabel('发给 Moss Bot 的消息').inputValue()).toContain('海报主画面')
+    await page.getByLabel('发给 Moss Bot 的消息').fill('')
+
+    // Expand a sticky card and edit its title inline.
     expect(await ideaCard.getAttribute('data-sticky-expanded')).toBe('false')
     await ideaCard.locator('[data-sticky-toggle-expand]').click()
     await expect.poll(() => ideaCard.getAttribute('data-sticky-expanded')).toBe('true')
@@ -115,21 +127,26 @@ describe('Moss Bot interactive dialogue and sticky-note canvas', () => {
     await page.locator('[data-sticky-save-template]').first().click()
     await expect.poll(() => app.calls('moss-bot:template-save').then((c) => c.length)).toBe(1)
 
-    // Toggle link between two sticky notes and verify SVG link updates.
+    // Toggle sticky<->sticky link and create a sticky<->native CanvasCard cross-layer link.
     const initialLinks = await page.evaluate(() => window.__mock.state.mossBot.boards[0]!.links.length)
-    await ideaCard.getByRole('button', { name: '连线到另一张便利贴' }).click()
+    await ideaCard.getByRole('button', { name: '连线到便利贴或画面' }).click()
     await promptCard.click()
     await expect.poll(() => page.evaluate(() => window.__mock.state.mossBot.boards[0]!.links.length)).toBe(initialLinks - 1)
-    await ideaCard.getByRole('button', { name: '连线到另一张便利贴' }).click()
+    await ideaCard.getByRole('button', { name: '连线到便利贴或画面' }).click()
     await promptCard.click()
     await expect.poll(() => page.evaluate(() => window.__mock.state.mossBot.boards[0]!.links.length)).toBe(initialLinks)
+
+    await promptCard.getByRole('button', { name: '连线到便利贴或画面' }).click()
+    await page.locator('[data-sticky-link-banner]').waitFor()
+    await nativeCard.click()
+    await expect.poll(() => page.locator('[data-cross-layer="true"]').count()).toBe(1)
 
     // Delete a sticky note and undo it via toast: both card and link must be restored cleanly.
     await ideaCard.getByRole('button', { name: '删除便利贴' }).click()
     await expect.poll(() => ideaCard.count()).toBe(0)
-    await page.getByRole('button', { name: '撤销' }).click()
+    await page.getByRole('status').filter({ hasText: '已删除便利贴' }).getByRole('button', { name: '撤销' }).click()
     await expect.poll(() => ideaCard.count()).toBe(1)
-    await expect.poll(() => page.evaluate(() => window.__mock.state.mossBot.boards[0]!.links.length)).toBe(initialLinks)
+    await expect.poll(() => page.evaluate(() => window.__mock.state.mossBot.boards[0]!.links.length)).toBe(initialLinks + 1)
 
     // Send a prompt from chat and get a streamed reply with untrusted external image stripped + created sticky card ref.
     await page.evaluate(() => {
@@ -145,20 +162,25 @@ describe('Moss Bot interactive dialogue and sticky-note canvas', () => {
     expect(await page.locator('[data-moss-bot-messages] img[src*="evil.invalid"]').count()).toBe(0)
     await expect.poll(() => page.locator('article[data-sticky-card="sticky-light"]').count()).toBe(1)
 
-    // Open long-term memory sheet and add a topic.
+    // Open long-term memory sheet, verify lessons + distill button, and add a topic.
     await page.locator('[data-moss-bot-memory-btn]').click()
     const sheet = page.getByRole('dialog', { name: '长期记忆' })
     await sheet.waitFor()
+    expect(await sheet.textContent()).toContain('经验沉淀')
+    expect(await sheet.locator('[data-moss-bot-memory-distill-btn]').count()).toBe(1)
     await sheet.getByLabel('主题名称').fill('海港场景')
     await sheet.getByLabel('内容').fill('黄昏暖色路灯搭配冷蓝海面')
     await sheet.getByRole('button', { name: '添加主题' }).click()
     await expect.poll(() => sheet.textContent()).toContain('海港场景')
     await page.keyboard.press('Escape')
 
-    // Open Skills sheet, toggle a built-in skill, and save a custom skill.
+    // Open Skills sheet, verify distilled draft skill section, toggle a built-in skill, and save a custom skill.
     await page.locator('[data-moss-bot-skills-btn]').click()
     const skillSheet = page.getByRole('dialog', { name: '技能与规范' })
     await skillSheet.waitFor()
+    expect(await skillSheet.textContent()).toContain('记忆提炼技能')
+    expect(await skillSheet.locator('[data-distilled-skill="seaside-cel-shading"]').textContent()).toContain('待启用草稿')
+    expect(await skillSheet.locator('[data-moss-bot-distill-btn]').count()).toBe(1)
     await skillSheet.getByRole('switch', { name: 'MOSS 提示词工艺' }).click()
     await expect
       .poll(() => app.calls('moss-bot:skill-toggle').then((c) => c.at(-1)))
