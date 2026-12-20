@@ -295,7 +295,7 @@ export function MossBotChat({
                   >
                     <span className="flex min-w-0 flex-col">
                       <span className="truncate">跟随助手和漫画</span>
-                      <span className="truncate text-caption text-ink-2">
+                      <span className={cn('truncate text-caption', mossBotProviderId === null ? 'text-ink' : 'text-ink-2')}>
                         {mainLang ? `当前：${mainLang.name} · ${mainLang.model}` : '未配置主模型'}
                       </span>
                     </span>
@@ -312,7 +312,9 @@ export function MossBotChat({
                     >
                       <span className="flex min-w-0 flex-col">
                         <span className="truncate">{provider.name}</span>
-                        <span className="truncate text-caption text-ink-2">{provider.model}</span>
+                        <span className={cn('truncate text-caption', mossBotProviderId === provider.id ? 'text-ink' : 'text-ink-2')}>
+                          {provider.model}
+                        </span>
                       </span>
                     </MenuItem>
                   ))}

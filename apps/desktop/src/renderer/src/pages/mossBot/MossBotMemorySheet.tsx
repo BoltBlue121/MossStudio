@@ -461,7 +461,7 @@ export function MossBotMemorySheet({
       <ConfirmDialog
         open={forgettingLesson !== null}
         title="移除这条经验沉淀？"
-        description={forgettingLesson ? `将移除「${forgettingLesson.summary}」，所有项目同步生效。` : undefined}
+        description={forgettingLesson ? `将移除「${forgettingLesson.summary}」，所有项目同步生效。` : ''}
         confirmLabel="移除"
         onClose={() => setForgettingLesson(null)}
         onConfirm={() => {

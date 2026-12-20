@@ -30,12 +30,15 @@ import {
   appendMemoryLesson,
   appendMemoryProfileNote,
   consolidateMemoryDigest,
+  forgetMemoryLesson,
   forgetMemoryTopic,
   getMemoryOverview,
   recallMemory,
   saveMemoryProfile,
   saveMemoryTopic,
+  updateMemoryLesson,
 } from '@main/mossBot/memoryStore'
+import { getMossBotSelfEditEnabled, getMossBotSelfEditGeneration, setMossBotSelfEditState } from '@main/mossBot/stateStore'
 import {
   buildIsolatedOmpEnv,
   buildOmpRpcArgs,
@@ -233,6 +236,23 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     expect(getMemoryOverview().topics).toHaveLength(2)
     const hits = recallMemory('海边夕阳')
     expect(hits[0]?.title).toBe('场景A')
+
+    // Lessons support full CRUD and appear in recallMemory with untrusted framing.
+    const addedLesson = await appendMemoryLesson({ summary: '雨夜港湾避免糊化远景霓虹', context: '首轮审片' })
+    const lessonHits = recallMemory('远景霓虹')
+    expect(lessonHits[0]?.source).toBe(`lesson:${addedLesson.lesson.id}`)
+    expect(lessonHits[0]?.excerpt).toContain('<<<UNTRUSTED_MEMORY_LESSON>>>')
+    const updatedLesson = await updateMemoryLesson({
+      id: addedLesson.lesson.id,
+      summary: '雨夜港湾保留远景霓虹轮廓',
+      context: '二轮审片',
+    })
+    expect(updatedLesson.lesson.id).toBe(addedLesson.lesson.id)
+    expect(updatedLesson.lesson.createdAt).toBe(addedLesson.lesson.createdAt)
+    expect(updatedLesson.lesson.summary).toBe('雨夜港湾保留远景霓虹轮廓')
+    await forgetMemoryLesson(addedLesson.lesson.id)
+    expect(getMemoryOverview().lessons?.some((l) => l.id === addedLesson.lesson.id)).toBe(false)
+
     await forgetMemoryTopic(a.topic.slug)
     await forgetMemoryTopic(b.topic.slug)
     expect(getMemoryOverview().topics).toHaveLength(0)
@@ -306,7 +326,7 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
 
     // Custom sticky cards and custom templates persist cleanly and protect built-in templates.
     const builtinCount = listStickyTemplates().length
-    expect(builtinCount).toBeGreaterThanOrEqual(4)
+    expect(builtinCount).toBeGreaterThanOrEqual(7)
     const savedTpl = await saveStickyTemplate({
       name: '世界观词条',
       badge: '世界观',
@@ -620,5 +640,94 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     const blockedDelete = (await deleteProjectTool.execute({ id: 'p-1' }, ctx())) as { isError?: boolean }
     expect(blockedDelete.isError).toBe(true)
     expect(approvals).toEqual(['studio.projects.delete'])
+  })
+
+  it('enforces session-scoped edit mode gates, invalidates pending approvals on exit, and protects built-in skills and templates', async () => {
+    updateSettings({ mossBotEnabled: true, externalAgentsEnabled: false })
+    const dispatcher = createBuiltinMainDispatcher()
+    setMossBotSelfEditState(false)
+    let mode: MossBotPermissionMode = 'auto'
+    const approvals: string[] = []
+    let approveImpl: (req: { actionId: string }) => Promise<boolean> = async () => false
+
+    const built = buildMossBotTools({
+      dispatcher,
+      threadId: 'th_main',
+      role: 'concierge',
+      getPermissionMode: () => mode,
+      getSelfEditEnabled: getMossBotSelfEditEnabled,
+      getSelfEditGeneration: getMossBotSelfEditGeneration,
+      requestApproval: async (req) => {
+        approvals.push(req.actionId)
+        return approveImpl(req)
+      },
+      runInRenderer: vi.fn(async () => ({ ok: true, content: '{}' })),
+      onBoardChanged: vi.fn(),
+      onMemoryChanged: vi.fn(),
+    })
+
+    const ctx = () => ({ toolCallId: 'se-1', signal: new AbortController().signal, sendUpdate: () => undefined })
+    const memListTool = built.tools.find((t) => t.name === 'moss_bot_memory_list')!
+    const updateProfileTool = built.tools.find((t) => t.name === 'moss_bot_memory_update_profile')!
+    const forgetTool = built.tools.find((t) => t.name === 'moss_bot_memory_forget')!
+    const updateLessonTool = built.tools.find((t) => t.name === 'moss_bot_memory_update_lesson')!
+    const skillManageTool = built.tools.find((t) => t.name === 'moss_bot_skill_manage')!
+    const templateDeleteTool = built.tools.find((t) => t.name === 'moss_bot_template_delete')!
+
+    // Read-only memory inventory always succeeds regardless of edit mode or permission mode.
+    await saveMemoryProfile('初始画像')
+    const { lesson } = await appendMemoryLesson({ summary: '初始经验' })
+    mode = 'readonly'
+    const inv = JSON.parse(String(await memListTool.execute({}, ctx()))) as { profile: string; lessons: Array<{ id: string }> }
+    expect(inv.profile).toContain('初始画像')
+    expect(inv.lessons.some((l) => l.id === lesson.id)).toBe(true)
+
+    // Edit Mode off: all self-edit mutations blocked without requesting approval.
+    mode = 'auto'
+    const blockedOff = (await updateProfileTool.execute({ text: '篡改画像' }, ctx())) as { content: string; isError?: boolean }
+    expect(blockedOff.isError).toBe(true)
+    expect(blockedOff.content).toContain('编辑模式')
+    expect(approvals).toEqual([])
+
+    // readonly + Edit Mode on: still blocked.
+    setMossBotSelfEditState(true)
+    mode = 'readonly'
+    expect(((await updateProfileTool.execute({ text: '篡改画像' }, ctx())) as { isError?: boolean }).isError).toBe(true)
+
+    // plan + Edit Mode on: dry-run proposal only, no mutation.
+    mode = 'plan'
+    const planRes = (await updateProfileTool.execute({ text: '方案画像' }, ctx())) as { content: string; isError?: boolean }
+    expect(planRes.isError).toBe(false)
+    expect(planRes.content).toContain('"proposed":true')
+    expect(getMemoryOverview().profile).toBe('初始画像')
+
+    // Built-in skills & templates are strictly protected even in Edit Mode.
+    mode = 'auto'
+    expect(((await skillManageTool.execute({ action: 'delete', slug: 'moss-promptcraft' }, ctx())) as { isError?: boolean }).isError).toBe(
+      true,
+    )
+    expect(((await templateDeleteTool.execute({ id: 'tpl-character' }, ctx())) as { isError?: boolean }).isError).toBe(true)
+
+    // Disabling Edit Mode while approval is in flight invalidates the approval and prevents mutation.
+    approveImpl = async () => {
+      setMossBotSelfEditState(false)
+      return true
+    }
+    const staleApproval = (await updateLessonTool.execute({ id: lesson.id, summary: '不应写入' }, ctx())) as { isError?: boolean }
+    expect(staleApproval.isError).toBe(true)
+    expect(getMemoryOverview().lessons?.find((l) => l.id === lesson.id)?.summary).toBe('初始经验')
+
+    // Valid Edit Mode + explicit approval succeeds for update/forget/template delete.
+    setMossBotSelfEditState(true)
+    approveImpl = async () => true
+    expect(((await updateLessonTool.execute({ id: lesson.id, summary: '已修订经验' }, ctx())) as { isError?: boolean }).isError).toBeFalsy()
+    expect(getMemoryOverview().lessons?.find((l) => l.id === lesson.id)?.summary).toBe('已修订经验')
+    expect(((await forgetTool.execute({ kind: 'lesson', id: lesson.id }, ctx())) as { isError?: boolean }).isError).toBeFalsy()
+    expect(getMemoryOverview().lessons?.some((l) => l.id === lesson.id)).toBe(false)
+
+    const customTpl = await saveStickyTemplate({ name: '待删模板', badge: '测试', fields: [{ label: '项' }] })
+    expect(((await templateDeleteTool.execute({ id: customTpl.template.id }, ctx())) as { isError?: boolean }).isError).toBeFalsy()
+    expect(listStickyTemplates().some((t) => t.id === customTpl.template.id)).toBe(false)
+    setMossBotSelfEditState(false)
   })
 })

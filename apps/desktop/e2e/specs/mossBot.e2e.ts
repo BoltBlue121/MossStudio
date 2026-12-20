@@ -80,26 +80,38 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     const page = await app.open({ scenario: 'mossBot', route: '/moss-bot' })
     await page.locator('[data-moss-bot-page]').waitFor()
 
-    // Three-column layout: left ParamsPanel, center shared Board, right MossBotChat.
-    await page.locator('aside[aria-label="生成设置"]').waitFor()
+    // Three-column layout: left ParamsPanel (starts collapsed in Bot mode), center shared Board, right MossBotChat.
+    await page.locator('aside[aria-label="生成设置"]').waitFor({ state: 'attached' })
     await page.locator('[data-moss-bot-board] [data-board]').waitFor()
     await page.locator('[data-bot-cabin][aria-label="Moss Bot 对话"] [data-moss-bot-chat]').waitFor()
 
-    // Unmistakable Bot visual identity: top accent bar, floating cards, blueprint dot grid, bottom-center dock, accent chat header.
+    // Unmistakable Bot visual identity: top accent bar, blueprint dot grid, bottom-center dock, accent chat header.
     expect(await page.locator('[data-bot-mode-pill]').textContent()).toContain('Bot 协作 · 自主')
     expect(await page.locator('[data-bot-dot-grid]').getAttribute('data-active')).toBe('true')
-    expect(await page.locator('aside[aria-label="生成设置"]').getAttribute('data-floating')).toBe('true')
+    // Left details sidebar starts COLLAPSED in Bot mode for a spacious notebook spread!
+    expect(await page.locator('aside[aria-label="生成设置"]').getAttribute('data-collapsed')).toBe('true')
     expect(await page.locator('[data-bot-cabin]').getAttribute('data-open')).toBe('true')
-    await page.locator('[data-bot-left-header]').waitFor()
     await page.locator('[data-bot-board-toolbar]').waitFor()
     await page.locator('[data-moss-bot-header]').waitFor()
 
-    // Collapsible left details sidebar toggle ("窗口详情").
+    // Clicking a native canvas card auto-reveals the floating left details sidebar; manual toggle pins/collapses deterministically.
+    const nativeCard = page.locator('article[data-canvas-card="canvas-poster"]')
+    await nativeCard.waitFor()
+    await nativeCard.click()
+    await expect.poll(() => page.locator('aside[aria-label="生成设置"]').getAttribute('data-collapsed')).toBeNull()
+    expect(await page.locator('aside[aria-label="生成设置"]').getAttribute('data-floating')).toBe('true')
+    await page.locator('[data-bot-left-header]').waitFor()
     const detailsToggle = page.locator('[data-bot-toggle-details]')
     await detailsToggle.click()
     await expect.poll(() => page.locator('aside[aria-label="生成设置"]').getAttribute('data-collapsed')).toBe('true')
     await detailsToggle.click()
     await expect.poll(() => page.locator('aside[aria-label="生成设置"]').getAttribute('data-collapsed')).toBeNull()
+
+    // Model picker parity: two-line MenuItems with "跟随助手和漫画" and "连接设置…".
+    await page.locator('[data-moss-bot-model-picker]').click()
+    expect(await page.getByRole('menuitem', { name: /跟随助手和漫画/ }).count()).toBe(1)
+    expect(await page.getByRole('menuitem', { name: '连接设置…' }).count()).toBe(1)
+    await page.keyboard.press('Escape')
 
     // Toggle sticky-note visibility without deleting cards.
     await page.locator('[data-bot-toggle-stickies]').click()
@@ -130,7 +142,6 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     })
 
     // Both native Studio CanvasCard and Moss Bot StickyCards live on the exact same board!
-    const nativeCard = page.locator('article[data-canvas-card="canvas-poster"]')
     const ideaCard = page.locator('article[data-sticky-card="sticky-idea"]')
     const promptCard = page.locator('article[data-sticky-card="sticky-prompt"]')
     await nativeCard.waitFor()
@@ -150,6 +161,8 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     await titleInput.fill('海边夏夜灵感（精修）')
     await titleInput.blur()
     await expect.poll(() => ideaCard.textContent()).toContain('海边夏夜灵感（精修）')
+    await ideaCard.locator('[data-sticky-toggle-expand]').click()
+    await expect.poll(() => ideaCard.getAttribute('data-sticky-expanded')).toBe('false')
 
     // Add a new checklist sticky note and add an item.
     await page.locator('[data-add-sticky="checklist"]').click()
@@ -206,25 +219,37 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     expect(await page.locator('[data-moss-bot-messages] img[src*="evil.invalid"]').count()).toBe(0)
     await expect.poll(() => page.locator('article[data-sticky-card="sticky-light"]').count()).toBe(1)
 
-    // Open long-term memory sheet, verify lessons + distill button, and add a topic.
+    // Open global memory sheet, verify search + stats + lessons CRUD + promote-to-topic + distill button.
     await page.locator('[data-moss-bot-memory-btn]').click()
-    const sheet = page.getByRole('dialog', { name: '长期记忆' })
+    const sheet = page.getByRole('dialog', { name: '全局记忆' })
     await sheet.waitFor()
+    expect(await sheet.textContent()).toContain('所有项目共享')
     expect(await sheet.textContent()).toContain('经验沉淀')
     expect(await sheet.locator('[data-moss-bot-memory-distill-btn]').count()).toBe(1)
+    await sheet.getByLabel('经验摘要').fill('夜景人物轮廓加微弱冷光描边')
+    await sheet.getByRole('button', { name: '添加经验' }).click()
+    await expect.poll(() => sheet.textContent()).toContain('夜景人物轮廓加微弱冷光描边')
+    await sheet.locator('[data-memory-search]').fill('冷光描边')
+    expect(await sheet.locator('[data-memory-stats]').textContent()).toContain('匹配')
+    await sheet.locator('[data-memory-search-clear]').click()
+    await sheet.locator('[data-lesson-promote]').first().click()
+    await expect.poll(() => sheet.getByLabel('主题名称').inputValue()).toBeTruthy()
     await sheet.getByLabel('主题名称').fill('海港场景')
-    await sheet.getByLabel('内容').fill('黄昏暖色路灯搭配冷蓝海面')
+    await sheet.getByLabel('主题内容').fill('黄昏暖色路灯搭配冷蓝海面')
     await sheet.getByRole('button', { name: '添加主题' }).click()
     await expect.poll(() => sheet.textContent()).toContain('海港场景')
     await page.keyboard.press('Escape')
 
-    // Open Skills sheet, verify distilled draft skill section, toggle a built-in skill, and save a custom skill.
+    // Open Skills sheet, verify search/tabs + distilled draft skill section, toggle a built-in skill, and save a custom skill.
     await page.locator('[data-moss-bot-skills-btn]').click()
     const skillSheet = page.getByRole('dialog', { name: '技能与规范' })
     await skillSheet.waitFor()
     expect(await skillSheet.textContent()).toContain('记忆提炼技能')
     expect(await skillSheet.locator('[data-distilled-skill="seaside-cel-shading"]').textContent()).toContain('待启用草稿')
     expect(await skillSheet.locator('[data-moss-bot-distill-btn]').count()).toBe(1)
+    await skillSheet.locator('[data-skills-search]').fill('提示词')
+    expect(await skillSheet.textContent()).toContain('MOSS 提示词工艺')
+    await skillSheet.getByRole('button', { name: '清除' }).click()
     await skillSheet.getByRole('switch', { name: 'MOSS 提示词工艺' }).click()
     await expect
       .poll(() => app.calls('moss-bot:skill-toggle').then((c) => c.at(-1)))
@@ -238,6 +263,23 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     await skillSheet.getByRole('button', { name: '添加技能' }).click()
     await expect.poll(() => skillSheet.textContent()).toContain('赛璐璐调色')
     await page.keyboard.press('Escape')
+
+    // Open custom template manager sheet from the dock popover.
+    await page.locator('[data-add-sticky="custom"]').click()
+    await page.locator('[data-manage-templates-btn]').click()
+    const tplSheet = page.getByRole('dialog', { name: '便利贴模板管理' })
+    await tplSheet.waitFor()
+    expect(await tplSheet.textContent()).toContain('视觉风格卡')
+    expect(await tplSheet.textContent()).toContain('场景设定卡')
+    expect(await tplSheet.textContent()).toContain('修改批注卡')
+    await page.keyboard.press('Escape')
+
+    // Toggle Edit Mode on -> persistent banner -> 1-click exit.
+    await page.locator('[data-moss-bot-self-edit-toggle]').click()
+    await page.getByRole('button', { name: '开启编辑模式' }).click()
+    await page.locator('[data-moss-bot-self-edit-banner]').waitFor()
+    await page.locator('[data-moss-bot-self-edit-exit]').click()
+    await expect.poll(() => page.locator('[data-moss-bot-self-edit-banner]').count()).toBe(0)
 
     // Switch operation permission mode via composer picker.
     await page.locator('[data-moss-bot-permission-picker]').click()
@@ -331,12 +373,29 @@ describe('Moss Bot visual rules', () => {
         expect(await page.evaluate(() => [...new Set(window.__mock.backend.unhandled)])).toEqual([])
         await expectVisualRules(page, `moss-bot · ${theme} · ${size.width}x${size.height}`)
 
-        // Verify collapsed left sidebar ("窗口详情") also passes visual rules.
+        // Verify expanded left sidebar ("窗口详情") also passes visual rules.
         await page.locator('[data-bot-toggle-details]').click()
         await settle(page, 180)
-        await expectVisualRules(page, `moss-bot collapsed details · ${theme} · ${size.width}x${size.height}`)
+        await expectVisualRules(page, `moss-bot expanded details · ${theme} · ${size.width}x${size.height}`)
         await page.locator('[data-bot-toggle-details]').click()
         await settle(page, 180)
+
+        // Audit model picker popover, Edit Mode banner, Global Memory sheet, and Template sheet.
+        await page.locator('[data-moss-bot-model-picker]').click()
+        await settle(page, 80)
+        await expectVisualRules(page, `moss-bot model picker · ${theme} · ${size.width}x${size.height}`)
+        await page.keyboard.press('Escape')
+
+        await page.locator('[data-moss-bot-self-edit-toggle]').click()
+        await page.getByRole('button', { name: '开启编辑模式' }).click()
+        await settle(page, 100)
+        await expectVisualRules(page, `moss-bot edit mode banner · ${theme} · ${size.width}x${size.height}`)
+        await page.locator('[data-moss-bot-self-edit-exit]').click()
+
+        await page.locator('[data-moss-bot-memory-btn]').click()
+        await settle(page, 140)
+        await expectVisualRules(page, `moss-bot memory sheet · ${theme} · ${size.width}x${size.height}`)
+        await page.keyboard.press('Escape')
 
         // Also check an expanded sticky card and an expanded custom template card pass visual rules.
         await page.locator('article[data-sticky-card="sticky-idea"] [data-sticky-toggle-expand]').click()

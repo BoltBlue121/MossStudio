@@ -19,7 +19,7 @@ import {
 import { useState, type PointerEvent } from 'react'
 import type { MossBotChecklistItem, MossBotStickyCard, MossBotStickyField, MossBotStickyKind, MossBotStickyTone } from '@shared/mossBot'
 import { openImagePreview } from '../../components/common/ImageLightbox'
-import { Button, IconButton, Input, Pill, Tag, Textarea, cn } from '../../components/ui'
+import { Button, IconButton, Input, Pill, Textarea, cn } from '../../components/ui'
 import { cloverUrl } from '../../lib/clover'
 import { stickyDimensions } from './boardMath'
 
@@ -223,7 +223,9 @@ export function StickyCard({
       >
         <Icon className="size-3.5 shrink-0 text-ink-2" strokeWidth={1.6} aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate text-ui font-medium text-ink">{card.title}</span>
-        <Tag>{displayBadge}</Tag>
+        <span className="inline-flex h-[18px] shrink-0 items-center rounded bg-surface px-1.5 text-micro font-medium text-ink">
+          {displayBadge}
+        </span>
         {card.kind === 'task' && card.taskStatus ? (
           <Pill tone={TASK_PILL[card.taskStatus].tone}>{TASK_PILL[card.taskStatus].label}</Pill>
         ) : null}
