@@ -121,6 +121,7 @@ export interface MossBotChatProps {
   width?: number
   runtime: MossBotRuntimeInfo
   permissionMode: MossBotPermissionMode
+  selfEditEnabled: boolean
   enabledSkillCount: number
   threads: MossBotThread[]
   activeThreadId: string
@@ -141,6 +142,7 @@ export interface MossBotChatProps {
   onRemoveAttachment: (path: string) => void
   onSelectProvider: (providerId: string | null) => Promise<void>
   onSelectPermissionMode: (mode: MossBotPermissionMode) => Promise<void>
+  onSetSelfEdit: (enabled: boolean) => Promise<void>
   onOpenProviderDialog: () => void
   onOpenMemory: () => void
   onOpenSkills: () => void
@@ -153,6 +155,7 @@ export function MossBotChat({
   width,
   runtime,
   permissionMode,
+  selfEditEnabled,
   enabledSkillCount,
   threads,
   activeThreadId,
@@ -173,6 +176,7 @@ export function MossBotChat({
   onRemoveAttachment,
   onSelectProvider,
   onSelectPermissionMode,
+  onSetSelfEdit,
   onOpenProviderDialog,
   onOpenMemory,
   onOpenSkills,
@@ -182,6 +186,7 @@ export function MossBotChat({
 }: MossBotChatProps): React.JSX.Element {
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const [confirmReset, setConfirmReset] = useState(false)
+  const [confirmSelfEdit, setConfirmSelfEdit] = useState(false)
   const [submittingThreads, setSubmittingThreads] = useState<ReadonlySet<string>>(new Set())
 
   const activeThread = threads.find((item) => item.id === activeThreadId) ?? threads[0]
@@ -497,6 +502,19 @@ export function MossBotChat({
         )}
       </div>
 
+      {/* Persistent Edit Mode banner */}
+      {selfEditEnabled ? (
+        <div
+          data-moss-bot-self-edit-banner
+          className="flex shrink-0 items-center justify-between gap-2 bg-warn-soft px-3 py-2 text-caption text-ink"
+        >
+          <span className="min-w-0 [overflow-wrap:anywhere]">编辑模式已开启 · 可修改全局记忆、技能和模板</span>
+          <Button size="xs" tone="secondary" data-moss-bot-self-edit-exit onClick={() => void onSetSelfEdit(false)}>
+            退出编辑模式
+          </Button>
+        </div>
+      ) : null}
+
       {/* Inline approval dock strictly for Moss Bot */}
       {pendingApprovals.length > 0 ? (
         <div className="shrink-0 px-3 pb-2">
@@ -583,6 +601,27 @@ export function MossBotChat({
                 </>
               )}
             </Popover>
+            <Button
+              size="xs"
+              tone={selfEditEnabled ? 'secondary' : 'ghost'}
+              aria-pressed={selfEditEnabled}
+              data-moss-bot-self-edit-toggle
+              title={
+                selfEditEnabled
+                  ? '编辑模式已开启，点击退出'
+                  : permissionMode === 'readonly' || permissionMode === 'plan'
+                    ? '切换到「确认」或「自主」模式后可开启编辑模式'
+                    : '开启后可让 Moss Bot 协助整理全局记忆、技能与自定义模板（每次修改仍会弹出确认卡）'
+              }
+              disabled={!selfEditEnabled && (permissionMode === 'readonly' || permissionMode === 'plan')}
+              onClick={() => {
+                if (selfEditEnabled) void onSetSelfEdit(false)
+                else setConfirmSelfEdit(true)
+              }}
+            >
+              <PencilLine className={cn('size-3.5', selfEditEnabled && 'text-warn')} strokeWidth={1.6} />
+              <span>编辑模式</span>
+            </Button>
             <span className="min-w-0 flex-1 truncate text-micro text-ink-2">
               {ready ? `${runtime.activeToolCount} 能力 · ${enabledSkillCount} 技能` : ''}
             </span>
@@ -625,6 +664,18 @@ export function MossBotChat({
         onConfirm={() => {
           setConfirmReset(false)
           void onReset()
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmSelfEdit}
+        title="开启编辑模式？"
+        description="开启后，Moss Bot 可协助整理、修订或删除跨所有项目共享的全局记忆、自定义/提炼技能及自定义便利贴模板（内置技能与模板始终受保护）。每次修改都会弹出单次确认卡，退出对话、重置或切换回只读/方案模式时自动关闭。"
+        confirmLabel="开启编辑模式"
+        onClose={() => setConfirmSelfEdit(false)}
+        onConfirm={() => {
+          setConfirmSelfEdit(false)
+          void onSetSelfEdit(true)
         }}
       />
     </>
