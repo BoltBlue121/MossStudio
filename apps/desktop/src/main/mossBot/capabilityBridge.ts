@@ -1,0 +1,694 @@
+import { z } from 'zod'
+import type { AiToolCall, AiToolResult } from '@shared/ai'
+import { ALL_CAPABILITY_PACKS, isMutatingEffects, type CapabilityId } from '@shared/capabilities'
+import type {
+  MossBotBoard,
+  MossBotBoardSummary,
+  MossBotMemoryOverview,
+  MossBotPermissionMode,
+  MossBotSkill,
+  MossBotStickyCard,
+  MossBotStickyTemplate,
+} from '@shared/mossBot'
+import { schemas } from '@shared/schemas'
+import type { Settings } from '@shared/types'
+import { capabilityApprovalQueue } from '../agentHub'
+import type { MainCapabilityDispatcher } from '../capabilities/dispatcher'
+import { codedError } from '../lib/codedError'
+import { getSettings } from '../services/settings'
+import { deleteStickyCard, listBoards, toggleStickyLink, upsertStickyCard } from './boardStore'
+import { appendMemoryProfileNote, recallMemory, saveMemoryTopic } from './memoryStore'
+import type { OmpHostToolDef } from './ompRpcClient'
+import { buildSkillDirectoryPrompt, listMossBotSkills, readMossBotSkill, saveMossBotSkill } from './skillStore'
+import { listStickyTemplates, saveStickyTemplate } from './templateStore'
+
+const EXCLUDED_PACKS: readonly CapabilityId[] = ['studio.ask']
+
+const FEATURE_FLAG_HINTS: Readonly<Record<string, { name: string; toggle: string }>> = {
+  remoteHostsEnabled: { name: '远程主机（SSH 与 Worker 远程主机）', toggle: '设置 › 功能 › 远程主机（以及子开关「Worker 远程主机」）' },
+  externalImageEditEnabled: { name: '外接重绘', toggle: '设置 › 功能 › 外接重绘' },
+  gbcEnabled: { name: '看图拆区域（KohakuGBC）', toggle: '设置 › 功能 › 看图拆区域' },
+  trainingEnabled: { name: 'LoRA 训练', toggle: '设置 › 功能 › 训练' },
+}
+
+const nativeStickyDeleteSchema = z.object({ cardId: z.string().trim().min(1).max(80) }).strict()
+const nativeStickyLinkSchema = z
+  .object({
+    fromId: z.string().trim().min(1).max(80),
+    toId: z.string().trim().min(1).max(80),
+    label: z.string().max(80).optional(),
+  })
+  .strict()
+const nativeMemoryRecallSchema = z.object({ query: z.string().max(500) }).strict()
+const nativeMemoryRememberSchema = z
+  .object({
+    scope: z.enum(['profile', 'topic']),
+    title: z.string().max(120).optional(),
+    slug: z.string().max(80).optional(),
+    content: z.string().trim().min(1).max(20_000),
+  })
+  .strict()
+const nativeWorkerDispatchSchema = z
+  .object({
+    projectKey: z.string().trim().min(1).max(64),
+    title: z.string().trim().min(1).max(80),
+    prompt: z.string().trim().min(1).max(20_000),
+  })
+  .strict()
+const nativeWorkerStatusSchema = z.object({ threadId: z.string().max(80).optional() }).strict()
+const nativeSkillReadSchema = z.object({ slug: z.string().trim().min(1).max(80) }).strict()
+
+/** Encode dotted capability ids (`studio.cards.create`) into safe tool names (`studio__cards__create`). */
+export function capabilityWireName(id: string): string {
+  return id.replace(/\./g, '__')
+}
+
+export interface MossBotToolBridgeOptions {
+  dispatcher: MainCapabilityDispatcher
+  threadId: string
+  role: 'concierge' | 'worker'
+  /** Stable board captured at turn/dispatch start so background mutations never land on the wrong board. */
+  boardId?: string
+  /** Dynamic getter so tightening permission mode takes effect immediately on the next tool call. */
+  getPermissionMode?: () => MossBotPermissionMode
+  requestApproval?: typeof capabilityApprovalQueue.requestApproval
+  runInRenderer: (call: AiToolCall, mode: 'auto' | 'advanced', conversationId?: string) => Promise<AiToolResult>
+  onBoardChanged: (board: MossBotBoard, boards: MossBotBoardSummary[]) => void
+  onMemoryChanged: (memory: MossBotMemoryOverview) => void
+  onTemplatesChanged?: (templates: MossBotStickyTemplate[]) => void
+  onSkillsChanged?: (skills: MossBotSkill[]) => void
+  onStickyLinked?: (card: MossBotStickyCard) => void
+  dispatchWorker?: (input: { projectKey: string; title: string; prompt: string }) => Promise<Record<string, unknown>>
+  readWorkerStatus?: (threadId?: string) => Record<string, unknown>
+}
+
+export interface BuiltMossBotTools {
+  tools: OmpHostToolDef[]
+  policySignature: string
+  capabilityCount: number
+  capabilityDirectory: string
+  skillDirectory: string
+}
+
+/**
+ * Summarize every enabled MossStudio capability pack and every optional pack
+ * currently switched off in `设置 › 功能`, so the model never confuses disabled
+ * remote GPU Workers with Moss Bot's internal background sub-agents.
+ */
+export function buildCapabilityDirectory(dispatcher: MainCapabilityDispatcher, settings: Partial<Settings> = getSettings()): string {
+  const projected = dispatcher.list({
+    profile: 'atomic',
+    source: 'moss-bot',
+    excludePacks: EXCLUDED_PACKS,
+  })
+  const actionsByPack = new Map<string, string[]>()
+  for (const action of projected.actions) {
+    const list = actionsByPack.get(action.packId) ?? []
+    list.push(capabilityWireName(action.id))
+    actionsByPack.set(action.packId, list)
+  }
+
+  const enabledPackIds = new Set(actionsByPack.keys())
+  const enabledLines = [...actionsByPack.entries()].map(([packId, names]) => {
+    const title = dispatcher.registry.getPack(packId as CapabilityId)?.title ?? packId
+    const preview = names.length <= 6 ? names.join(', ') : `${names.slice(0, 6).join(', ')} 等 ${names.length} 项`
+    return `- ${title}（${packId}）：${preview}`
+  })
+
+  const disabledLines: string[] = []
+  for (const pack of ALL_CAPABILITY_PACKS) {
+    if (EXCLUDED_PACKS.includes(pack.id) || !pack.featureFlag) continue
+    if (!enabledPackIds.has(pack.id)) {
+      const hint = FEATURE_FLAG_HINTS[pack.featureFlag]
+      disabledLines.push(`- ${hint?.name ?? pack.title}：当前关闭 → 如需使用请提示用户在「${hint?.toggle ?? '设置 › 功能'}」开启`)
+    }
+  }
+  if (enabledPackIds.has('remote.hosts') && settings.workerHostsEnabled !== true) {
+    disabledLines.push(
+      '- Worker 远程主机（Worker Daemon 远端节点）：远程主机已开，但子开关「Worker 远程主机」当前关闭 → 如需查看或使用 Worker Daemon 节点，请在「设置 › 功能」开启「Worker 远程主机」',
+    )
+  }
+
+  const remoteNote =
+    enabledPackIds.has('remote.hosts') && settings.workerHostsEnabled === true
+      ? '远程主机与 Worker 远程主机均已开启，查询远端机器或 Worker 请直接调用 remote__hosts__list / test / status / loras_list / select。'
+      : enabledPackIds.has('remote.hosts')
+        ? '远程主机（SSH）已开启，但子开关「Worker 远程主机」未开启；可调用 remote__hosts__list 查看 SSH 主机，若用户询问 Worker 节点请提醒开启子开关。'
+        : '远程主机与 Worker 远程主机当前未开启，目前无法看到任何远端主机或 Worker；用户询问远端 worker 时请直接说明开关未开并指引到「设置 › 功能」开启。'
+
+  return [
+    `## 当前 MossStudio 能力状态（共 ${projected.actions.length} 项已启用能力，全部可直接调用）`,
+    ...enabledLines,
+    ...(disabledLines.length ? ['### 当前未开启的可选功能', ...disabledLines] : []),
+    '### 关键术语区分（严禁混淆）',
+    `- ${remoteNote}`,
+    '- `moss_bot_delegate_task` / `moss_bot_delegate_status` 仅用于 Moss Bot 内部异步后台子助手线程，与远程主机 / GPU Worker 无关。',
+  ].join('\n')
+}
+
+function assertNotAborted(signal: AbortSignal): void {
+  if (signal.aborted) throw codedError('E_ABORTED', '操作已取消')
+}
+
+/**
+ * Build the complete `set_host_tools` surface for a Moss Bot `omp` session:
+ * every enabled MossStudio capability from `MainCapabilityDispatcher` plus
+ * Moss Bot's validated sticky-note board, layered memory and worker tools.
+ */
+export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossBotTools {
+  const projected = options.dispatcher.list({
+    profile: 'atomic',
+    source: 'moss-bot',
+    excludePacks: EXCLUDED_PACKS,
+  })
+  const settings = getSettings()
+  const getPermissionMode = options.getPermissionMode ?? (() => 'auto' as const)
+  const requestApproval = options.requestApproval ?? capabilityApprovalQueue.requestApproval.bind(capabilityApprovalQueue)
+  const allowed = new Set<string>(projected.actions.map((action) => action.id))
+  const enabledSkillSig = listMossBotSkills(options.dispatcher)
+    .filter((s) => s.enabled)
+    .map((s) => `${s.slug}@${s.updatedAt}`)
+    .sort()
+    .join(',')
+  const policySignature = `${[...allowed].sort().join(',')}|wh:${settings.workerHostsEnabled === true ? 1 : 0}|pm:${getPermissionMode()}|sk:${enabledSkillSig}`
+  const capabilityDirectory = buildCapabilityDirectory(options.dispatcher, settings)
+  const skillDirectory = buildSkillDirectoryPrompt(options.dispatcher)
+
+  async function guardNativeWrite(
+    meta: { actionId: string; packId: string; title: string; summary: string; argsPreview: string; alwaysApprove?: boolean },
+    signal: AbortSignal,
+  ): Promise<{ content: string; isError: true } | null> {
+    const mode = getPermissionMode()
+    if (mode === 'readonly') {
+      return {
+        content: JSON.stringify({
+          ok: false,
+          error: `当前为「只读规划」模式，不能执行「${meta.title}」；如需修改请先切换操作许可模式。`,
+          permissionMode: mode,
+        }),
+        isError: true,
+      }
+    }
+    if (meta.alwaysApprove || mode === 'confirm') {
+      const approved = await requestApproval(
+        {
+          actionId: meta.actionId,
+          packId: meta.packId,
+          title: meta.title,
+          summary: meta.summary,
+          argsPreview: meta.argsPreview.slice(0, 2000),
+          source: 'moss-bot',
+        },
+        signal,
+      )
+      if (!approved || signal.aborted) {
+        return { content: JSON.stringify({ ok: false, error: '操作未获批准', requiresApproval: true }), isError: true }
+      }
+    }
+    return null
+  }
+
+  const capabilityTools: OmpHostToolDef[] = projected.actions.map((action) => ({
+    name: capabilityWireName(action.id),
+    label: action.title,
+    description: `[MossStudio/${action.packId}] ${action.description}`,
+    parameters:
+      action.input && typeof action.input === 'object' ? (action.input as Record<string, unknown>) : { type: 'object', properties: {} },
+    // Expose every enabled MossStudio capability directly because omp runs under --no-tools without tool_search.
+    loadMode: 'essential',
+    execute: async (args, ctx) => {
+      assertNotAborted(ctx.signal)
+      const perm = getPermissionMode()
+      const mutating = isMutatingEffects(action.effects)
+      if (perm === 'confirm' && mutating && action.policyFloor === 'auto') {
+        const valid = options.dispatcher.registry.validateInput(action.id, args)
+        if (!valid.ok) return { content: JSON.stringify({ error: valid.error }), isError: true }
+        const summary = options.dispatcher.registry.summarizeAction(action.id, valid.data)
+        const approved = await requestApproval(
+          {
+            actionId: action.id,
+            packId: action.packId,
+            title: action.title,
+            summary,
+            argsPreview: JSON.stringify(valid.data).slice(0, 2000),
+            source: 'moss-bot',
+          },
+          ctx.signal,
+        )
+        if (!approved || ctx.signal.aborted) {
+          return { content: JSON.stringify({ ok: false, error: '操作未获批准', requiresApproval: true }), isError: true }
+        }
+      }
+      const result = await options.dispatcher.execute({
+        callId: ctx.toolCallId,
+        name: action.id,
+        arguments: args,
+        mode: perm === 'plan' ? 'advanced' : 'auto',
+        readOnly: perm === 'readonly',
+        source: 'moss-bot',
+        conversationId: options.threadId,
+        allowed,
+        signal: ctx.signal,
+        runInRenderer: options.runInRenderer,
+      })
+      return { content: result.content, isError: !result.ok }
+    },
+  }))
+
+  const nativeTools: OmpHostToolDef[] = [
+    {
+      name: 'moss_bot_board_inspect',
+      label: '查看便利贴画板',
+      description: '读取当前无限便利贴画板的全部便利贴卡片、展开状态与连线关系。修改画板前应先查看。',
+      parameters: { type: 'object', additionalProperties: false, properties: {} },
+      loadMode: 'essential',
+      execute: (_args, ctx) => {
+        assertNotAborted(ctx.signal)
+        const { board, boards } = listBoards()
+        return JSON.stringify({
+          activeBoardId: board.id,
+          title: board.title,
+          boards,
+          cards: board.cards.map((c) => ({
+            id: c.id,
+            kind: c.kind,
+            badge: c.badge,
+            title: c.title,
+            summary: c.summary,
+            tone: c.tone,
+            x: c.x,
+            y: c.y,
+            expanded: c.expanded,
+            imagePath: c.imagePath,
+            studioCanvasId: c.studioCanvasId,
+            checklist: c.checklist,
+            fields: c.fields,
+            templateId: c.templateId,
+            taskStatus: c.taskStatus,
+          })),
+          links: board.links,
+        })
+      },
+    },
+    {
+      name: 'moss_bot_sticky_upsert',
+      label: '创建或更新便利贴',
+      description:
+        '在无限画板上新建或更新一张可交互、可展开的便利贴（note 灵感笔记、prompt 画面配方、image 图片卡、checklist 步骤清单、task 任务卡、custom 自定义结构化卡片）。custom 卡可设置自定义 badge（如角色卡、分镜、审片、色板）与可编辑 fields 字段数组。传 id 表示更新原便利贴。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          id: { type: 'string' },
+          kind: { type: 'string', enum: ['note', 'prompt', 'image', 'checklist', 'task', 'custom'] },
+          badge: { type: 'string', description: '自定义卡片类型标签，如角色卡、分镜、审片、色板' },
+          title: { type: 'string' },
+          summary: { type: 'string' },
+          body: { type: 'string' },
+          tone: { type: 'string', enum: ['surface', 'accent', 'ok', 'warn', 'danger'] },
+          expanded: { type: 'boolean' },
+          x: { type: 'number' },
+          y: { type: 'number' },
+          imagePath: { type: 'string' },
+          studioProjectId: { type: 'string' },
+          studioCanvasId: { type: 'string' },
+          negativePrompt: { type: 'string' },
+          sizeHint: { type: 'string' },
+          templateId: { type: 'string' },
+          fields: {
+            type: 'array',
+            description: '自定义结构化字段，每项包含 id、label、value 与可选 multiline',
+            items: {
+              type: 'object',
+              required: ['id', 'label', 'value'],
+              properties: {
+                id: { type: 'string' },
+                label: { type: 'string' },
+                value: { type: 'string' },
+                multiline: { type: 'boolean' },
+              },
+            },
+          },
+          checklist: {
+            type: 'array',
+            items: {
+              type: 'object',
+              required: ['id', 'text', 'done'],
+              properties: { id: { type: 'string' }, text: { type: 'string' }, done: { type: 'boolean' } },
+            },
+          },
+        },
+      },
+      loadMode: 'essential',
+      execute: async (args, ctx) => {
+        assertNotAborted(ctx.signal)
+        const parsed = schemas.mossBotCardUpsert.parse({ card: args, ...(options.boardId ? { boardId: options.boardId } : {}) })
+        const blocked = await guardNativeWrite(
+          {
+            actionId: 'moss_bot.sticky.upsert',
+            packId: 'moss_bot.board',
+            title: '创建或更新便利贴',
+            summary: parsed.card.title ? `更新便利贴「${parsed.card.title}」` : '更新画板便利贴',
+            argsPreview: JSON.stringify(parsed.card),
+          },
+          ctx.signal,
+        )
+        if (blocked) return blocked
+        assertNotAborted(ctx.signal)
+        const res = await upsertStickyCard(parsed.card as Partial<MossBotStickyCard>, parsed.boardId)
+        options.onBoardChanged(res.board, res.boards)
+        if (res.card) options.onStickyLinked?.(res.card)
+        return JSON.stringify({
+          ok: true,
+          card: res.card ? { id: res.card.id, kind: res.card.kind, title: res.card.title, expanded: res.card.expanded } : null,
+        })
+      },
+    },
+    {
+      name: 'moss_bot_sticky_delete',
+      label: '移除便利贴',
+      description: '请求从画板移除一张便利贴及其连线（破坏性操作，需用户确认）。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['cardId'],
+        properties: { cardId: { type: 'string' } },
+      },
+      loadMode: 'essential',
+      execute: async (args, ctx) => {
+        assertNotAborted(ctx.signal)
+        const { cardId } = nativeStickyDeleteSchema.parse(args)
+        const existing = listBoards().board.cards.find((c) => c.id === cardId)
+        const blocked = await guardNativeWrite(
+          {
+            actionId: 'moss_bot.sticky.delete',
+            packId: 'moss_bot.board',
+            title: '移除画板便利贴',
+            summary: existing ? `移除便利贴「${existing.title}」及其连线` : `移除便利贴 ${cardId}`,
+            argsPreview: JSON.stringify({ cardId, boardId: options.boardId }),
+            alwaysApprove: true,
+          },
+          ctx.signal,
+        )
+        if (blocked) return blocked
+        const res = await deleteStickyCard(cardId, options.boardId)
+        options.onBoardChanged(res.board, res.boards)
+        return JSON.stringify({ ok: true, deleted: cardId })
+      },
+    },
+    {
+      name: 'moss_bot_sticky_link',
+      label: '连接或断开便利贴',
+      description: '在两张便利贴之间建立或断开连线（如参考图连到画面配方、配方连到成品图）。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['fromId', 'toId'],
+        properties: {
+          fromId: { type: 'string' },
+          toId: { type: 'string' },
+          label: { type: 'string' },
+        },
+      },
+      loadMode: 'essential',
+      execute: async (args, ctx) => {
+        assertNotAborted(ctx.signal)
+        const { fromId, toId, label } = nativeStickyLinkSchema.parse(args)
+        const blocked = await guardNativeWrite(
+          {
+            actionId: 'moss_bot.sticky.link',
+            packId: 'moss_bot.board',
+            title: '连接或断开便利贴',
+            summary: label ? `连接便利贴（${label}）` : '更新便利贴连线',
+            argsPreview: JSON.stringify({ fromId, toId, label }),
+          },
+          ctx.signal,
+        )
+        if (blocked) return blocked
+        const res = await toggleStickyLink(fromId, toId, label, options.boardId)
+        options.onBoardChanged(res.board, res.boards)
+        return JSON.stringify({ ok: true, connected: res.connected })
+      },
+    },
+    {
+      name: 'moss_bot_template_list',
+      label: '查看自定义便利贴模板',
+      description: '列出所有内置和用户自定义的便利贴模板（如角色设定、分镜镜头、审片对比、色板氛围等）。',
+      parameters: { type: 'object', additionalProperties: false, properties: {} },
+      loadMode: 'essential',
+      execute: (_args, ctx) => {
+        assertNotAborted(ctx.signal)
+        return JSON.stringify({ templates: listStickyTemplates() })
+      },
+    },
+    {
+      name: 'moss_bot_template_save',
+      label: '保存自定义便利贴模板',
+      description: '保存或更新一种可复用的自定义便利贴模板，供用户和 Moss Bot 随时在画板上套用。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['name', 'badge', 'fields'],
+        properties: {
+          id: { type: 'string' },
+          name: { type: 'string', description: '模板名称，如 角色卡模板、世界观设定' },
+          badge: { type: 'string', description: '卡片右上角短标签，如 角色卡、世界观' },
+          tone: { type: 'string', enum: ['surface', 'accent', 'ok', 'warn', 'danger'] },
+          fields: {
+            type: 'array',
+            items: {
+              type: 'object',
+              required: ['label'],
+              properties: {
+                label: { type: 'string' },
+                placeholder: { type: 'string' },
+                multiline: { type: 'boolean' },
+              },
+            },
+          },
+          defaultBody: { type: 'string' },
+        },
+      },
+      loadMode: 'essential',
+      execute: async (args, ctx) => {
+        assertNotAborted(ctx.signal)
+        const parsed = schemas.mossBotTemplateSave.parse(args)
+        const blocked = await guardNativeWrite(
+          {
+            actionId: 'moss_bot.template.save',
+            packId: 'moss_bot.board',
+            title: '保存自定义便利贴模板',
+            summary: `保存自定义便利贴模板「${parsed.name}」`,
+            argsPreview: JSON.stringify(parsed),
+          },
+          ctx.signal,
+        )
+        if (blocked) return blocked
+        const res = await saveStickyTemplate(parsed)
+        options.onTemplatesChanged?.(res.templates)
+        return JSON.stringify({ ok: true, template: res.template })
+      },
+    },
+    {
+      name: 'moss_bot_skill_list',
+      label: '查看可用技能',
+      description: '列出 Moss Bot 内置技能（含 MossStudio 官方提示词、空间构图与工具手册）以及用户自定义技能的摘要与启用状态。',
+      parameters: { type: 'object', additionalProperties: false, properties: {} },
+      loadMode: 'essential',
+      execute: (_args, ctx) => {
+        assertNotAborted(ctx.signal)
+        return JSON.stringify({
+          skills: listMossBotSkills(options.dispatcher).map(({ slug, name, description, enabled, builtin, source }) => ({
+            slug,
+            name,
+            description,
+            enabled,
+            builtin,
+            source,
+          })),
+        })
+      },
+    },
+    {
+      name: 'moss_bot_skill_read',
+      label: '读取技能规范',
+      description:
+        '按 slug 加载已启用技能的完整 Markdown 规范（如 moss-promptcraft、moss-layout-design、moss-studio-tools 或自定义技能）。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['slug'],
+        properties: { slug: { type: 'string', description: '技能标识，如 moss-promptcraft 或 moss-layout-design' } },
+      },
+      loadMode: 'essential',
+      execute: (args, ctx) => {
+        assertNotAborted(ctx.signal)
+        const { slug } = nativeSkillReadSchema.parse(args)
+        const skill = readMossBotSkill(slug, options.dispatcher)
+        if (!skill) return { content: JSON.stringify({ ok: false, error: `找不到技能 ${slug}` }), isError: true }
+        if (!skill.enabled) return { content: JSON.stringify({ ok: false, error: `技能「${skill.name}」当前已停用` }), isError: true }
+        return JSON.stringify({ ok: true, skill })
+      },
+    },
+    {
+      name: 'moss_bot_skill_save',
+      label: '保存自定义技能',
+      description: '将总结出的个人创作规范、画风 SOP 或工作流保存为可复用的自定义技能（不可覆盖内置技能）。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['name', 'description', 'content'],
+        properties: {
+          slug: { type: 'string' },
+          name: { type: 'string', description: '技能名称' },
+          description: { type: 'string', description: '一句话说明何时应加载此技能' },
+          content: { type: 'string', description: '完整的 Markdown 技能指令正文' },
+          enabled: { type: 'boolean' },
+        },
+      },
+      loadMode: 'essential',
+      execute: async (args, ctx) => {
+        assertNotAborted(ctx.signal)
+        const parsed = schemas.mossBotSkillSave.parse(args)
+        const blocked = await guardNativeWrite(
+          {
+            actionId: 'moss_bot.skill.save',
+            packId: 'moss_bot.skills',
+            title: '保存自定义技能',
+            summary: `保存自定义技能「${parsed.name}」`,
+            argsPreview: JSON.stringify({ slug: parsed.slug, name: parsed.name, description: parsed.description }),
+          },
+          ctx.signal,
+        )
+        if (blocked) return blocked
+        const res = await saveMossBotSkill(parsed, options.dispatcher)
+        options.onSkillsChanged?.(res.skills)
+        return JSON.stringify({ ok: true, skill: { slug: res.skill.slug, name: res.skill.name, enabled: res.skill.enabled } })
+      },
+    },
+    {
+      name: 'moss_bot_memory_recall',
+      label: '检索个人创作记忆',
+      description: '按关键词检索用户的审美偏好、角色设定、常用 LoRA 配方或历史经验。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['query'],
+        properties: { query: { type: 'string' } },
+      },
+      loadMode: 'essential',
+      execute: (args, ctx) => {
+        assertNotAborted(ctx.signal)
+        const { query } = nativeMemoryRecallSchema.parse(args)
+        return JSON.stringify({ matches: recallMemory(query) })
+      },
+    },
+    {
+      name: 'moss_bot_memory_remember',
+      label: '记录个人创作记忆',
+      description:
+        '追加用户的长期审美偏好（scope=profile，只追加不覆盖原有内容）或保存独立主题/角色/配方记忆（scope=topic）。严禁记录 API Key 或密码。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['scope', 'content'],
+        properties: {
+          scope: { type: 'string', enum: ['profile', 'topic'] },
+          title: { type: 'string' },
+          slug: { type: 'string' },
+          content: { type: 'string' },
+        },
+      },
+      loadMode: 'essential',
+      execute: async (args, ctx) => {
+        assertNotAborted(ctx.signal)
+        const parsed = nativeMemoryRememberSchema.parse(args)
+        const blocked = await guardNativeWrite(
+          {
+            actionId: 'moss_bot.memory.remember',
+            packId: 'moss_bot.memory',
+            title: '记录个人创作记忆',
+            summary: parsed.scope === 'profile' ? '追加个人创作画像' : `保存主题记忆「${parsed.title?.trim() || '创作笔记'}」`,
+            argsPreview: JSON.stringify({ scope: parsed.scope, title: parsed.title, slug: parsed.slug }),
+          },
+          ctx.signal,
+        )
+        if (blocked) return blocked
+        if (parsed.scope === 'profile') {
+          const overview = await appendMemoryProfileNote(parsed.content)
+          options.onMemoryChanged(overview)
+          return JSON.stringify({ ok: true, scope: 'profile' })
+        }
+        const title = parsed.title?.trim() || '创作笔记'
+        const res = await saveMemoryTopic({ title, slug: parsed.slug, content: parsed.content })
+        options.onMemoryChanged(res.overview)
+        return JSON.stringify({ ok: true, topic: { slug: res.topic.slug, title: res.topic.title } })
+      },
+    },
+  ]
+
+  if (options.role === 'concierge' && options.dispatchWorker && options.readWorkerStatus) {
+    const dispatchWorker = options.dispatchWorker
+    const readWorkerStatus = options.readWorkerStatus
+    nativeTools.push(
+      {
+        name: 'moss_bot_delegate_task',
+        label: '委派后台子助手',
+        description:
+          '将耗时的多步创作、批量出图、分镜策划或系列整理异步交给 Moss Bot 内部的可复用后台子助手线程（复用同一 projectKey 的上下文缓存），主对话立即回复不阻塞。注意：这是 Moss Bot 内部子助手，不是 MossStudio 的远程主机 / Worker 远程主机。',
+        parameters: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['projectKey', 'title', 'prompt'],
+          properties: {
+            projectKey: { type: 'string', description: '稳定的课题标识，如 poster-summer，同类续改复用同一标识' },
+            title: { type: 'string', description: '任务简短标题' },
+            prompt: { type: 'string', description: '交给后台子助手执行的完整任务说明' },
+          },
+        },
+        loadMode: 'essential',
+        execute: async (args, ctx) => {
+          assertNotAborted(ctx.signal)
+          const parsed = nativeWorkerDispatchSchema.parse(args)
+          const blocked = await guardNativeWrite(
+            {
+              actionId: 'moss_bot.delegate.task',
+              packId: 'moss_bot.delegate',
+              title: '委派后台子助手',
+              summary: `委派后台任务「${parsed.title}」`,
+              argsPreview: JSON.stringify({ projectKey: parsed.projectKey, title: parsed.title }),
+            },
+            ctx.signal,
+          )
+          if (blocked) return blocked
+          return JSON.stringify(await dispatchWorker(parsed))
+        },
+      },
+      {
+        name: 'moss_bot_delegate_status',
+        label: '查看后台子助手状态',
+        description:
+          '仅查看 Moss Bot 内部派发的异步后台子助手线程状态与最新结果。注意：绝对不要用此工具查询 MossStudio 的远程主机或 GPU Worker 节点（应使用 remote__hosts__*）。',
+        parameters: {
+          type: 'object',
+          additionalProperties: false,
+          properties: { threadId: { type: 'string' } },
+        },
+        loadMode: 'essential',
+        execute: (args, ctx) => {
+          assertNotAborted(ctx.signal)
+          const { threadId } = nativeWorkerStatusSchema.parse(args)
+          return JSON.stringify(readWorkerStatus(threadId))
+        },
+      },
+    )
+  }
+
+  return {
+    tools: [...nativeTools, ...capabilityTools],
+    policySignature,
+    capabilityCount: capabilityTools.length,
+    capabilityDirectory,
+    skillDirectory,
+  }
+}
