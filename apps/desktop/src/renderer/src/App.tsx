@@ -19,7 +19,6 @@ import { Titlebar } from './components/shell/Titlebar'
 import { LibraryPage } from './pages/Library'
 import { MangaPage } from './pages/Manga'
 import { ModelsPage } from './pages/Models'
-import { MossBotPage } from './pages/MossBot'
 import { SettingsPage } from './pages/Settings'
 import { SetupPage } from './pages/Setup'
 import { InstallPage } from './pages/install/InstallPage'
@@ -28,8 +27,6 @@ import { StudioPage } from './pages/Studio'
 import { TrainingPage } from './pages/Training'
 
 const PAGE_COMPONENTS: Record<string, React.ComponentType> = {
-  '/studio': StudioPage,
-  '/moss-bot': MossBotPage,
   '/manga': MangaPage,
   '/library': LibraryPage,
   '/models': ModelsPage,
@@ -39,26 +36,49 @@ const PAGE_COMPONENTS: Record<string, React.ComponentType> = {
 
 /**
  * Pages stay mounted once visited (Studio is expensive to rebuild), but only the
- * current one is shown. `backgroundMounted` lets Moss Bot mount `/studio` hidden
- * to execute Studio capabilities without stealing the active route.
+ * current one is shown. `/studio` and `/moss-bot` share the exact same mounted
+ * `StudioPage` instance so normal mode and Bot mode operate on one live board.
  */
-function PageHost({ active, backgroundMounted }: { active: string; backgroundMounted: ReadonlySet<string> }): React.JSX.Element {
-  const [mounted, setMounted] = useState<Set<string>>(() => new Set([active, ...backgroundMounted]))
+function PageHost({
+  active,
+  backgroundMounted,
+  mossBotEnabled,
+}: {
+  active: string
+  backgroundMounted: ReadonlySet<string>
+  mossBotEnabled: boolean
+}): React.JSX.Element {
+  const hostKey = active === '/moss-bot' ? '/studio' : active
+  const botMode = active === '/moss-bot' && mossBotEnabled
+  const [mounted, setMounted] = useState<Set<string>>(() => new Set([hostKey, ...backgroundMounted]))
   useEffect(() => {
     setMounted((previous) => {
-      let changed = !previous.has(active)
+      let changed = !previous.has(hostKey)
       for (const key of backgroundMounted) if (!previous.has(key)) changed = true
       if (!changed) return previous
-      return new Set([...previous, active, ...backgroundMounted])
+      return new Set([...previous, hostKey, ...backgroundMounted])
     })
-  }, [active, backgroundMounted])
+  }, [hostKey, backgroundMounted])
   return (
     <>
       {[...mounted].map((key) => {
+        if (key === '/studio') {
+          return (
+            <div
+              key={key}
+              data-page={botMode ? '/moss-bot' : '/studio'}
+              className={cn('h-full min-h-0', hostKey !== '/studio' && 'hidden')}
+            >
+              <ErrorBoundary>
+                <StudioPage botMode={botMode} />
+              </ErrorBoundary>
+            </div>
+          )
+        }
         const Page = PAGE_COMPONENTS[key]
         if (!Page) return null
         return (
-          <div key={key} data-page={key} className={cn('h-full min-h-0', key !== active && 'hidden')}>
+          <div key={key} data-page={key} className={cn('h-full min-h-0', key !== hostKey && 'hidden')}>
             <ErrorBoundary>
               <Page />
             </ErrorBoundary>
@@ -158,7 +178,7 @@ function StudioShell(): React.JSX.Element {
       <div className="flex min-h-0 flex-1">
         <Rail current={active} onNavigate={navigate} />
         <main className="relative min-w-0 flex-1 overflow-hidden rounded-tl-xl">
-          <PageHost active={active} backgroundMounted={backgroundMounted} />
+          <PageHost active={active} backgroundMounted={backgroundMounted} mossBotEnabled={mossBotEnabled} />
           <ActivityPanel />
           {externalAgentsEnabled || mossBotEnabled ? (
             <GlobalApprovalOverlay externalAgentsEnabled={externalAgentsEnabled} mossBotEnabled={mossBotEnabled} />

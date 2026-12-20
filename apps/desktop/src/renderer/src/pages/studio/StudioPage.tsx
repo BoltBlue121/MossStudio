@@ -101,6 +101,7 @@ import { createExternalSteps, externalFocusMessage, externalFocusOf, useStudioPr
 import { LOCAL_HOST_ID, registerStudioCapabilities, type StudioCapabilityDeps } from './studioCapabilities'
 import { ownsUndoKey } from './history'
 import { usePictureRegions } from './usePictureRegions'
+import { useMossBotWorkspace } from '../mossBot/useMossBotWorkspace'
 
 const BUNDLE_KEY = 'mossstudio.modelBundleId'
 const HOST_KEY = 'mossstudio.studioHostId'
@@ -128,15 +129,16 @@ function writeStorage(key: string, value: string | null): void {
   }
 }
 
-function initialWidths(): { left: number; right: number } {
+function initialWidths(): { left: number; right: number; bot: number } {
   try {
-    const parsed = JSON.parse(readStorage(WIDTH_KEY) ?? '') as { left?: unknown; right?: unknown }
+    const parsed = JSON.parse(readStorage(WIDTH_KEY) ?? '') as { left?: unknown; right?: unknown; bot?: unknown }
     return {
       left: typeof parsed.left === 'number' ? parsed.left : 320,
       right: typeof parsed.right === 'number' ? parsed.right : 300,
+      bot: typeof parsed.bot === 'number' ? parsed.bot : 340,
     }
   } catch {
-    return { left: 320, right: 300 }
+    return { left: 320, right: 300, bot: 340 }
   }
 }
 
@@ -166,13 +168,14 @@ const EXTERNAL_TOAST = { key: 'external-agent' }
 
 /** Blockers the first-run download clears by itself. */
 const PREPARING_BLOCKERS = new Set<Blocker['id']>(['model-none', 'model-incomplete', 'engine'])
-export function StudioPage(): React.JSX.Element {
+export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JSX.Element {
   const toast = useToast()
   const navigate = useNavigate()
   const openActivity = useShell((state) => state.openActivity)
   const jobs = useApp((state) => state.jobs)
   const catalog = useApp((state) => state.catalog)
   const settings = useApp((state) => state.settings)
+  const saveSettings = useApp((state) => state.saveSettings)
   const engineReadiness = useApp((state) => state.engineReadiness)
   const update = useApp((state) => state.update)
   const pickModelImport = useModelImport((state) => state.pick)
@@ -211,6 +214,21 @@ export function StudioPage(): React.JSX.Element {
   const gbcOpen = activePanelId === 'gbc' && settings?.gbcEnabled === true
   // Forget a disabled panel: re-enabling the feature must not reopen it.
   if (activePanelId === 'gbc' && !gbcOpen) setActivePanelId(null)
+  const mossBotEnabled = settings?.mossBotEnabled === true
+  const botActive = botMode && mossBotEnabled
+  const botWorkspace = useMossBotWorkspace({
+    enabled: mossBotEnabled,
+    botMode,
+    shown,
+    chatVisible: botActive && !gbcOpen,
+    settings,
+    saveSettings: async (patch) => {
+      await saveSettings(patch)
+    },
+    navigate,
+    boardRef: board,
+    project,
+  })
   /** 助手 is the built-in chat or the 协同 panel for external Agents; the choice is remembered. */
   const [assistantMode, setAssistantMode] = useState<'builtin' | 'collab'>(() =>
     readStorage(ASSISTANT_MODE_KEY) === 'collab' ? 'collab' : 'builtin',
@@ -1068,7 +1086,7 @@ export function StudioPage(): React.JSX.Element {
   const viewerJob = viewerCanvas?.jobId ? jobs.find((job) => job.id === viewerCanvas.jobId) : undefined
 
   return (
-    <div ref={root} className="studio-workbench flex h-full min-h-0 bg-board">
+    <div ref={root} data-moss-bot-page={botActive || undefined} className="studio-workbench flex h-full min-h-0 bg-board">
       {shown && project.loaded ? (
         <TitlebarPortal>
           <ProjectSwitcher project={project} />
@@ -1085,17 +1103,19 @@ export function StudioPage(): React.JSX.Element {
               解析
             </Button>
           ) : null}
-          <Button
-            tone={assistantOpen ? 'secondary' : 'ghost'}
-            size="xs"
-            aria-pressed={assistantOpen}
-            data-assistant-toggle
-            onClick={() => setActivePanelId(assistantOpen ? null : 'assistant')}
-            className="no-drag ml-1"
-          >
-            <Sparkles className="size-3.5" aria-hidden="true" strokeWidth={1.6} />
-            助手
-          </Button>
+          {!botActive ? (
+            <Button
+              tone={assistantOpen ? 'secondary' : 'ghost'}
+              size="xs"
+              aria-pressed={assistantOpen}
+              data-assistant-toggle
+              onClick={() => setActivePanelId(assistantOpen ? null : 'assistant')}
+              className="no-drag ml-1"
+            >
+              <Sparkles className="size-3.5" aria-hidden="true" strokeWidth={1.6} />
+              助手
+            </Button>
+          ) : null}
         </TitlebarPortal>
       ) : null}
 
@@ -1172,13 +1192,21 @@ export function StudioPage(): React.JSX.Element {
         />
       </StudioSidebar>
 
-      <main aria-label="画布" className="min-w-120 flex-1">
+      <main aria-label="画布" data-moss-bot-board={botActive || undefined} className="min-w-120 flex-1">
         {shown && settings?.externalImageEditEnabled === true && edit?.session === project.sessionKey && (
           <ImageEditDialog key={edit.path} path={edit.path} project={project} onClose={() => setEdit(null)} />
         )}
         <Board
           onEditPicture={settings?.externalImageEditEnabled === true ? openEdit : undefined}
           ref={board}
+          botOverlay={botActive ? botWorkspace?.botOverlay : undefined}
+          botWorld={botActive ? botWorkspace?.botWorld : undefined}
+          botCardActions={botActive ? botWorkspace?.botCardActions : undefined}
+          botBlankMenu={botActive ? botWorkspace?.botBlankMenu : undefined}
+          onSendCanvasToBot={botActive ? botWorkspace?.onSendCanvasToBot : undefined}
+          onInterceptCardSelect={botActive ? botWorkspace?.onInterceptCardSelect : undefined}
+          extraFitBounds={botActive ? botWorkspace?.extraFitBounds : undefined}
+          onBoardBackgroundClick={botActive ? botWorkspace?.onBoardBackgroundClick : undefined}
           toolHubEnabled={shown && project.loaded && settings?.toolHubEnabled === true}
           onOpenGbc={() => setActivePanelId('gbc')}
           projectKey={String(project.sessionKey)}
@@ -1296,53 +1324,64 @@ export function StudioPage(): React.JSX.Element {
         />
       </main>
 
-      <StudioPanels
-        active={activePanelId}
-        assistant={
-          <StudioSidebar
-            side="right"
-            label="助手"
-            width={widths.right}
-            onWidthChange={(right) => setWidths((value) => ({ ...value, right }))}
-          >
-            <div className="flex h-full min-h-0 flex-col p-4">
-              {assistantMode === 'collab' && externalAgents ? (
-                <CollabPanel
-                  board={{
-                    projectId: project.projectId,
-                    projectName: project.projectName,
-                    canvas: selected,
-                    modelName: bundle.bundle?.name,
-                    selectedRegionId,
-                  }}
-                  projectKey={project.sessionKey}
-                  visible={assistantOpen}
-                  onStandalone={() => chooseAssistantMode('builtin')}
-                  projects={project.projects}
-                  onCreateProject={project.createProject}
-                />
-              ) : (
-                <Assistant board={assistantUndo} onCollab={externalAgents ? () => chooseAssistantMode('collab') : undefined} />
-              )}
-            </div>
-          </StudioSidebar>
-        }
-        gbc={
-          <StudioSidebar
-            side="right"
-            label="解析"
-            width={widths.right}
-            onWidthChange={(right) => setWidths((value) => ({ ...value, right }))}
-          >
-            <GbcPanel
-              canvases={project.canvases}
-              onMakeCanvas={makeCanvasFromParse}
-              onUseAsReference={selected?.kind === 'layout' ? useParsedAsReference : undefined}
-              onClose={() => setActivePanelId(null)}
-            />
-          </StudioSidebar>
-        }
-      />
+      {botActive && botWorkspace && !gbcOpen ? (
+        <StudioSidebar
+          side="right"
+          label="Moss Bot 对话"
+          width={widths.bot}
+          onWidthChange={(bot) => setWidths((value) => ({ ...value, bot }))}
+        >
+          {botWorkspace.chat}
+        </StudioSidebar>
+      ) : (
+        <StudioPanels
+          active={activePanelId}
+          assistant={
+            <StudioSidebar
+              side="right"
+              label="助手"
+              width={widths.right}
+              onWidthChange={(right) => setWidths((value) => ({ ...value, right }))}
+            >
+              <div className="flex h-full min-h-0 flex-col p-4">
+                {assistantMode === 'collab' && externalAgents ? (
+                  <CollabPanel
+                    board={{
+                      projectId: project.projectId,
+                      projectName: project.projectName,
+                      canvas: selected,
+                      modelName: bundle.bundle?.name,
+                      selectedRegionId,
+                    }}
+                    projectKey={project.sessionKey}
+                    visible={assistantOpen}
+                    onStandalone={() => chooseAssistantMode('builtin')}
+                    projects={project.projects}
+                    onCreateProject={project.createProject}
+                  />
+                ) : (
+                  <Assistant board={assistantUndo} onCollab={externalAgents ? () => chooseAssistantMode('collab') : undefined} />
+                )}
+              </div>
+            </StudioSidebar>
+          }
+          gbc={
+            <StudioSidebar
+              side="right"
+              label="解析"
+              width={widths.right}
+              onWidthChange={(right) => setWidths((value) => ({ ...value, right }))}
+            >
+              <GbcPanel
+                canvases={project.canvases}
+                onMakeCanvas={makeCanvasFromParse}
+                onUseAsReference={selected?.kind === 'layout' ? useParsedAsReference : undefined}
+                onClose={() => setActivePanelId(null)}
+              />
+            </StudioSidebar>
+          }
+        />
+      )}
 
       <GalleryPicker
         open={galleryTarget !== null}
@@ -1407,6 +1446,7 @@ export function StudioPage(): React.JSX.Element {
         }}
       />
       {regions.dialog}
+      {botActive ? botWorkspace?.dialogs : null}
     </div>
   )
 }
