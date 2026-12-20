@@ -1,11 +1,24 @@
-import { Bot, CheckSquare, Eye, EyeOff, Image as ImageIcon, Plus, SlidersHorizontal, Sparkles, StickyNote, X } from 'lucide-react'
+import {
+  Bot,
+  CheckSquare,
+  Eye,
+  EyeOff,
+  Image as ImageIcon,
+  Plus,
+  Settings2,
+  SlidersHorizontal,
+  Sparkles,
+  StickyNote,
+  X,
+} from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { MossBotBoard, MossBotStickyCard, MossBotStickyKind, MossBotStickyTemplate } from '@shared/mossBot'
 import type { ProjectCanvas } from '@shared/types'
 import { Popover } from '../../components/common/Popover'
-import { Button, IconButton } from '../../components/ui'
+import { Button, IconButton, cn } from '../../components/ui'
 import { cardRect, type Rect } from '../studio/boardLayout'
 import { rectLinkPath, stickyDimensions } from './boardMath'
+import { getTemplateIcon, getTemplateToneDot } from './MossBotTemplateSheet'
 import { StickyCard } from './StickyCard'
 
 export interface BotBoardToolbarProps {
@@ -20,6 +33,7 @@ export interface BotBoardToolbarProps {
   onAddTemplateCard: (template: MossBotStickyTemplate) => void
   onImportImage: () => void
   onDeleteTemplate: (templateId: string) => void
+  onManageTemplates?: () => void
 }
 
 /**
@@ -38,8 +52,11 @@ export function BotBoardToolbar({
   onAddTemplateCard,
   onImportImage,
   onDeleteTemplate,
+  onManageTemplates,
 }: BotBoardToolbarProps): React.JSX.Element | null {
   const [templateMenuOpen, setTemplateMenuOpen] = useState(false)
+  const builtinTemplates = templates.filter((tpl) => tpl.builtin)
+  const customTemplates = templates.filter((tpl) => !tpl.builtin)
 
   return (
     <div
@@ -112,32 +129,71 @@ export function BotBoardToolbar({
           )}
         >
           {(close) => (
-            <div className="flex w-60 flex-col gap-1 p-1.5">
-              {templates.map((tpl) => (
-                <div key={tpl.id} className="flex items-center gap-1">
+            <div className="flex max-h-80 w-72 flex-col gap-1 overflow-y-auto p-2">
+              <span className="px-1.5 pt-0.5 text-micro font-medium text-ink-2">内置便签模板</span>
+              {builtinTemplates.map((tpl) => {
+                const Icon = getTemplateIcon(tpl.icon)
+                return (
                   <button
+                    key={tpl.id}
                     type="button"
                     data-template-item={tpl.id}
                     onClick={() => {
                       onAddTemplateCard(tpl)
                       close()
                     }}
-                    className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-caption text-ink transition-colors hover:bg-well"
+                    className="flex items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-well"
                   >
-                    <span className="truncate">{tpl.name}</span>
-                    <span className="shrink-0 text-micro text-ink-2">{tpl.badge}</span>
+                    <span className={cn('mt-1.5 size-2 shrink-0 rounded-full', getTemplateToneDot(tpl.tone))} aria-hidden="true" />
+                    <Icon className="mt-0.5 size-3.5 shrink-0 text-ink-2" strokeWidth={1.6} aria-hidden="true" />
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="flex items-center justify-between gap-2 text-caption font-medium text-ink">
+                        <span className="truncate">{tpl.name}</span>
+                        <span className="shrink-0 text-micro font-normal text-ink-2">{tpl.badge}</span>
+                      </span>
+                      {tpl.description ? <span className="truncate text-micro text-ink-2">{tpl.description}</span> : null}
+                    </span>
                   </button>
-                  {!tpl.builtin ? (
-                    <IconButton label={`删除模板 ${tpl.name}`} className="size-7 shrink-0" onClick={() => onDeleteTemplate(tpl.id)}>
-                      <X className="size-3.5" strokeWidth={1.6} />
-                    </IconButton>
-                  ) : null}
-                </div>
-              ))}
+                )
+              })}
+              {customTemplates.length ? (
+                <>
+                  <span className="mt-1 px-1.5 pt-1 text-micro font-medium text-ink-2">自定义模板</span>
+                  {customTemplates.map((tpl) => {
+                    const Icon = getTemplateIcon(tpl.icon)
+                    return (
+                      <div key={tpl.id} className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          data-template-item={tpl.id}
+                          onClick={() => {
+                            onAddTemplateCard(tpl)
+                            close()
+                          }}
+                          className="flex min-w-0 flex-1 items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-well"
+                        >
+                          <span className={cn('mt-1.5 size-2 shrink-0 rounded-full', getTemplateToneDot(tpl.tone))} aria-hidden="true" />
+                          <Icon className="mt-0.5 size-3.5 shrink-0 text-ink-2" strokeWidth={1.6} aria-hidden="true" />
+                          <span className="flex min-w-0 flex-1 flex-col">
+                            <span className="flex items-center justify-between gap-2 text-caption font-medium text-ink">
+                              <span className="truncate">{tpl.name}</span>
+                              <span className="shrink-0 text-micro font-normal text-ink-2">{tpl.badge}</span>
+                            </span>
+                            {tpl.description ? <span className="truncate text-micro text-ink-2">{tpl.description}</span> : null}
+                          </span>
+                        </button>
+                        <IconButton label={`删除模板 ${tpl.name}`} className="size-7 shrink-0" onClick={() => onDeleteTemplate(tpl.id)}>
+                          <X className="size-3.5" strokeWidth={1.6} />
+                        </IconButton>
+                      </div>
+                    )
+                  })}
+                </>
+              ) : null}
               <Button
                 size="xs"
                 tone="ghost"
-                className="justify-start"
+                className="mt-1 justify-start"
                 data-add-custom-blank
                 onClick={() => {
                   onAddQuickCard('custom')
@@ -147,6 +203,21 @@ export function BotBoardToolbar({
                 <Plus className="size-3.5" strokeWidth={1.6} />
                 空白自定义便利贴
               </Button>
+              {onManageTemplates ? (
+                <Button
+                  size="xs"
+                  tone="secondary"
+                  className="justify-start"
+                  data-manage-templates-btn
+                  onClick={() => {
+                    close()
+                    onManageTemplates()
+                  }}
+                >
+                  <Settings2 className="size-3.5" strokeWidth={1.6} />
+                  管理 / 新建自定义模板…
+                </Button>
+              ) : null}
             </div>
           )}
         </Popover>

@@ -29,6 +29,7 @@ import { BotBoardToolbar, BotBoardWorld } from './MossBotBoardLayer'
 import { MossBotChat } from './MossBotChat'
 import { MossBotMemorySheet } from './MossBotMemorySheet'
 import { MossBotSkillSheet } from './MossBotSkillSheet'
+import { MossBotTemplateSheet, type TemplateSaveInput } from './MossBotTemplateSheet'
 import {
   DISTILL_PROMPT,
   PERMISSION_SHORT_LABEL,
@@ -74,6 +75,7 @@ export interface MossBotWorkspaceBinding {
   onBoardBackgroundClick: () => void
   statusDot: 'ok' | 'warn' | 'error'
   permissionShortLabel: string
+  isLinking: boolean
   dialogs: React.ReactNode
 }
 
@@ -91,6 +93,7 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
   const [attachments, setAttachments] = useState<MossBotAttachment[]>([])
   const [memoryOpen, setMemoryOpen] = useState(false)
   const [skillsOpen, setSkillsOpen] = useState(false)
+  const [templatesOpen, setTemplatesOpen] = useState(false)
   const [providerDialogOpen, setProviderDialogOpen] = useState(false)
   const [approvals, setApprovals] = useState<PendingApproval[]>([])
   const [resolvingApprovals, setResolvingApprovals] = useState<ReadonlySet<string>>(new Set())
@@ -505,6 +508,30 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
     [toast],
   )
 
+  const handleSaveTemplateFromSheet = useCallback(
+    async (input: TemplateSaveInput) => {
+      try {
+        await call(Ipc.mossBotTemplateSave, input)
+        toast.push(input.id ? `已更新模板「${input.name}」` : `已保存模板「${input.name}」`, 'success')
+      } catch (error) {
+        toast.push(error instanceof Error ? error.message : String(error), 'error')
+      }
+    },
+    [toast],
+  )
+
+  const handleSetSelfEdit = useCallback(
+    async (nextEnabled: boolean) => {
+      try {
+        await call(Ipc.mossBotSelfEditSet, { enabled: nextEnabled })
+        toast.push(nextEnabled ? '已开启编辑模式' : '已退出编辑模式', 'info')
+      } catch (error) {
+        toast.push(error instanceof Error ? error.message : String(error), 'error')
+      }
+    },
+    [toast],
+  )
+
   const handleDeleteTemplate = useCallback(
     (id: string) => {
       void call(Ipc.mossBotTemplateDelete, { id })
@@ -683,6 +710,7 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
     <MossBotChat
       runtime={state.runtime}
       permissionMode={state.permissionMode}
+      selfEditEnabled={state.selfEditEnabled}
       enabledSkillCount={state.skills.filter((s) => s.enabled).length}
       threads={state.threads}
       activeThreadId={activeThreadId}
@@ -712,6 +740,7 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
           toast.push(error instanceof Error ? error.message : String(error), 'error')
         }
       }}
+      onSetSelfEdit={handleSetSelfEdit}
       onOpenProviderDialog={() => setProviderDialogOpen(true)}
       onOpenMemory={() => setMemoryOpen(true)}
       onOpenSkills={() => setSkillsOpen(true)}
@@ -740,6 +769,7 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
       onAddTemplateCard={(tpl) => handleAddTemplateCard(tpl)}
       onImportImage={() => void handleImportBoardImage()}
       onDeleteTemplate={handleDeleteTemplate}
+      onManageTemplates={() => setTemplatesOpen(true)}
     />
   ) : null
 
@@ -772,6 +802,8 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
       <MossBotMemorySheet
         open={memoryOpen}
         memory={state.memory}
+        selfEditEnabled={state.selfEditEnabled}
+        onToggleSelfEdit={(next) => void handleSetSelfEdit(next)}
         onClose={() => setMemoryOpen(false)}
         onDistillFromMemory={handleDistillFromMemory}
         onSaveProfile={async (profile) => {
@@ -798,11 +830,37 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
             toast.push(error instanceof Error ? error.message : String(error), 'error')
           }
         }}
+        onAddLesson={async (input) => {
+          try {
+            await call(Ipc.mossBotMemoryLessonAdd, input)
+            toast.push('已添加经验沉淀', 'success')
+          } catch (error) {
+            toast.push(error instanceof Error ? error.message : String(error), 'error')
+          }
+        }}
+        onUpdateLesson={async (input) => {
+          try {
+            await call(Ipc.mossBotMemoryLessonUpdate, input)
+            toast.push('已更新经验沉淀', 'success')
+          } catch (error) {
+            toast.push(error instanceof Error ? error.message : String(error), 'error')
+          }
+        }}
+        onDeleteLesson={async (id) => {
+          try {
+            await call(Ipc.mossBotMemoryLessonDelete, { id })
+            toast.push('已移除经验沉淀', 'info')
+          } catch (error) {
+            toast.push(error instanceof Error ? error.message : String(error), 'error')
+          }
+        }}
       />
 
       <MossBotSkillSheet
         open={skillsOpen}
         skills={state.skills}
+        selfEditEnabled={state.selfEditEnabled}
+        onToggleSelfEdit={(next) => void handleSetSelfEdit(next)}
         onClose={() => setSkillsOpen(false)}
         onDistillFromMemory={handleDistillFromMemory}
         onToggleSkill={async (slug, enabled) => {
@@ -828,6 +886,15 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
             toast.push(error instanceof Error ? error.message : String(error), 'error')
           }
         }}
+      />
+
+      <MossBotTemplateSheet
+        open={templatesOpen}
+        templates={state.templates}
+        onClose={() => setTemplatesOpen(false)}
+        onUseTemplate={(tpl) => handleAddTemplateCard(tpl)}
+        onSaveTemplate={handleSaveTemplateFromSheet}
+        onDeleteTemplate={async (id) => handleDeleteTemplate(id)}
       />
 
       <ProviderDialog
@@ -861,6 +928,7 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
     onBoardBackgroundClick,
     statusDot,
     permissionShortLabel,
+    isLinking: linkingFromId !== null,
     dialogs,
   }
 }

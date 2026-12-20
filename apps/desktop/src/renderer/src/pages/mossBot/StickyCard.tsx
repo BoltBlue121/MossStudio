@@ -48,6 +48,14 @@ const TONE_BAR: Record<MossBotStickyTone, string> = {
   danger: 'bg-danger',
 }
 
+const TONE_HEADER: Record<MossBotStickyTone, string> = {
+  surface: 'bg-well',
+  accent: 'bg-accent-soft',
+  ok: 'bg-ok-soft',
+  warn: 'bg-warn-soft',
+  danger: 'bg-danger-soft',
+}
+
 const TASK_PILL: Record<NonNullable<MossBotStickyCard['taskStatus']>, { tone: 'neutral' | 'accent' | 'ok' | 'danger'; label: string }> = {
   idle: { tone: 'neutral', label: '空闲' },
   running: { tone: 'accent', label: '执行中' },
@@ -200,17 +208,19 @@ export function StickyCard({
       }}
       style={{ transform: `translate3d(${card.x}px, ${card.y}px, 0)`, width: `${w}px`, minHeight: `${h}px` }}
       className={cn(
-        'absolute left-0 top-0 flex flex-col overflow-hidden rounded-xl transition-shadow',
-        selected ? 'z-30' : card.expanded ? 'z-20' : 'z-10',
-        card.expanded ? 'bg-surface shadow-float' : 'bg-surface',
+        'studio-sticky-note absolute left-0 top-0 flex flex-col overflow-hidden rounded-xl bg-surface transition-shadow',
+        selected ? 'z-30 shadow-float' : card.expanded ? 'z-20 shadow-float' : 'z-10',
         (selected || linkingFrom || recentlyUpdated) && 'ring-2 ring-accent',
         recentlyUpdated && 'studio-bot-pulse',
       )}
     >
-      <div className={cn('h-1 w-full shrink-0', TONE_BAR[card.tone])} aria-hidden="true" />
+      <div className={cn('h-1.5 w-full shrink-0', TONE_BAR[card.tone])} aria-hidden="true" />
 
-      {/* Drag handle header */}
-      <header onPointerDown={onStartDrag} className="flex cursor-grab items-center gap-1.5 px-3 py-2 active:cursor-grabbing">
+      {/* Drag handle header — subtle tonal paper tape tint */}
+      <header
+        onPointerDown={onStartDrag}
+        className={cn('flex cursor-grab items-center gap-1.5 px-3 py-2 active:cursor-grabbing', TONE_HEADER[card.tone])}
+      >
         <Icon className="size-3.5 shrink-0 text-ink-2" strokeWidth={1.6} aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate text-ui font-medium text-ink">{card.title}</span>
         <Tag>{displayBadge}</Tag>
@@ -229,7 +239,7 @@ export function StickyCard({
       </header>
 
       {/* Body: collapsed summary vs expanded interactive editor */}
-      <div className="flex min-h-0 flex-1 flex-col gap-2 px-3 pb-2.5">
+      <div className="flex min-h-0 flex-1 flex-col gap-2 px-3 pb-2.5 pt-2">
         {!card.expanded ? (
           <>
             {pictureUrl ? (
