@@ -216,7 +216,20 @@ export function MossBotChat({
   }
 
   const runtimeDot = !runtime.ompFound || !runtime.providerId ? 'warn' : runtime.error ? 'error' : 'ok'
-  const modelButtonText = runtime.providerName ? (runtime.followsMainModel ? `${runtime.providerName}` : runtime.providerName) : '连接模型'
+  const dedicatedProvider = mossBotProviderId ? providers.find((item) => item.id === mossBotProviderId) : undefined
+  const isStaleDedicated = Boolean(mossBotProviderId && !dedicatedProvider)
+  const activeProvider = mossBotProviderId === null ? mainLang : dedicatedProvider
+  const modelButtonText = activeProvider?.name ?? '选择模型'
+  const modelTriggerTitle =
+    mossBotProviderId === null
+      ? mainLang
+        ? `跟随助手和漫画 · ${mainLang.name} · ${mainLang.model}`
+        : '跟随助手和漫画 · 未配置主模型'
+      : dedicatedProvider
+        ? `${dedicatedProvider.name} · ${dedicatedProvider.model}`
+        : isStaleDedicated
+          ? '原专属模型已移除，请重新选择'
+          : undefined
 
   const content = (
     <>
@@ -247,44 +260,55 @@ export function MossBotChat({
             <div className="flex-1" />
             <Popover
               align="end"
-              label="切换 Moss Bot 模型"
-              trigger={({ toggle, ...triggerProps }) => (
-                <Button
-                  {...triggerProps}
-                  size="xs"
-                  tone="ghost"
-                  className="max-w-[132px] text-ink"
-                  onClick={toggle}
+              label="语言模型"
+              className="min-w-[220px]"
+              trigger={(menu) => (
+                <button
+                  type="button"
+                  onClick={menu.toggle}
+                  aria-expanded={menu['aria-expanded']}
+                  aria-haspopup="menu"
+                  aria-label="语言模型"
+                  title={modelTriggerTitle}
+                  disabled={running}
                   data-moss-bot-model-picker
+                  className="flex h-8 min-w-0 max-w-[132px] items-center gap-1 rounded-md px-2 text-ui font-semibold text-ink enabled:hover:bg-well disabled:opacity-60"
                 >
                   <span className="truncate">{modelButtonText}</span>
-                  <ChevronDown className="size-3.5 shrink-0 text-ink-2" strokeWidth={1.6} />
-                </Button>
+                  <ChevronDown className="size-3.5 shrink-0 text-ink-2" strokeWidth={1.6} aria-hidden="true" />
+                </button>
               )}
             >
               {(close) => (
                 <>
                   <MenuItem
                     selected={mossBotProviderId === null}
-                    hint={mainLang ? mainLang.name : '未配置'}
                     onSelect={() => {
                       close()
                       void onSelectProvider(null)
                     }}
                   >
-                    跟随助手和漫画
+                    <span className="flex min-w-0 flex-col">
+                      <span className="truncate">跟随助手和漫画</span>
+                      <span className="truncate text-caption text-ink-2">
+                        {mainLang ? `当前：${mainLang.name} · ${mainLang.model}` : '未配置主模型'}
+                      </span>
+                    </span>
                   </MenuItem>
+                  {providers.length ? <MenuGap /> : null}
                   {providers.map((provider) => (
                     <MenuItem
                       key={provider.id}
                       selected={mossBotProviderId === provider.id}
-                      hint={provider.model}
                       onSelect={() => {
                         close()
                         void onSelectProvider(provider.id)
                       }}
                     >
-                      {provider.name}
+                      <span className="flex min-w-0 flex-col">
+                        <span className="truncate">{provider.name}</span>
+                        <span className="truncate text-caption text-ink-2">{provider.model}</span>
+                      </span>
                     </MenuItem>
                   ))}
                   <MenuGap />
@@ -294,7 +318,7 @@ export function MossBotChat({
                       onOpenProviderDialog()
                     }}
                   >
-                    连接语言模型…
+                    连接设置…
                   </MenuItem>
                 </>
               )}
