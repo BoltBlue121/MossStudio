@@ -1,0 +1,598 @@
+import {
+  AlertCircle,
+  ArrowLeft,
+  BookOpen,
+  Bot,
+  Brain,
+  Check,
+  ChevronDown,
+  ImagePlus,
+  PencilLine,
+  RotateCcw,
+  Send,
+  Shield,
+  Square,
+  StickyNote,
+  Workflow,
+  X,
+} from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { languageProvider, type AiProviderInfo } from '@shared/ai'
+import type {
+  MossBotAttachment,
+  MossBotCardRef,
+  MossBotMessage,
+  MossBotPermissionMode,
+  MossBotRuntimeInfo,
+  MossBotThread,
+  MossBotToolStep,
+} from '@shared/mossBot'
+import { Notice } from '../../components/common/Notice'
+import { MenuGap, MenuItem, Popover } from '../../components/common/Popover'
+import { safeReplyImages } from '../../components/common/safeMarkdown'
+import { Collapse } from '../../components/motion'
+import {
+  Button,
+  ConfirmDialog,
+  EmptyState,
+  IconButton,
+  LoadingRow,
+  MarkdownBody,
+  Pill,
+  Spinner,
+  StatusDot,
+  Textarea,
+  cn,
+} from '../../components/ui'
+import { cloverUrl } from '../../lib/clover'
+import { duration } from '../../lib/format'
+import { ApprovalDock } from '../studio/assistant/ApprovalDock'
+import type { PendingApproval } from '../studio/assistant/collabClient'
+
+const QUICK_PROMPTS = [
+  '帮我把一个新点子拆成几张灵感便利贴和画面配方卡',
+  '看看当前创作画板和作品库里有什么，给我整理一份清单',
+  '记住我偏爱的画风与常用尺寸，并整理到长期记忆里',
+]
+
+const PERMISSION_OPTIONS: Array<{ value: MossBotPermissionMode; label: string; shortLabel: string; hint: string }> = [
+  { value: 'readonly', label: '只读规划', shortLabel: '只读', hint: '仅查不改，拦截所有写/生图操作' },
+  { value: 'plan', label: '仅提方案', shortLabel: '方案', hint: '可整理便利贴，创作页仅出预览方案' },
+  { value: 'confirm', label: '逐步确认', shortLabel: '确认', hint: '每次写/跑操作均弹出确认卡' },
+  { value: 'auto', label: '标准自主', shortLabel: '自主', hint: '常规改动自动执行，高风险仍审批' },
+]
+
+function formatDurationMs(ms: number | undefined): string {
+  if (!ms || ms < 500) return ''
+  return duration(new Date(0).toISOString(), new Date(ms).toISOString())
+}
+
+function BotToolTrace({ steps, durationMs }: { steps: readonly MossBotToolStep[]; durationMs?: number }): React.JSX.Element | null {
+  const [open, setOpen] = useState(false)
+  if (!steps.length) return null
+  const running = steps.some((step) => step.status === 'running')
+  const failed = steps.some((step) => step.status === 'error')
+  const timeText = formatDurationMs(durationMs)
+  const headline = running ? `正在执行 · ${steps.at(-1)?.label ?? ''}` : `${timeText ? `用时 ${timeText} · ` : ''}${steps.length} 步操作`
+
+  return (
+    <div className="mb-1.5" data-moss-bot-tools>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        className="-mx-1 flex max-w-full items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-caption text-ink-2 transition-colors hover:text-ink"
+      >
+        {running ? (
+          <Spinner className="size-3.5 shrink-0" />
+        ) : failed ? (
+          <AlertCircle className="size-3.5 shrink-0 text-danger" strokeWidth={1.6} aria-hidden="true" />
+        ) : (
+          <Check className="size-3.5 shrink-0 text-ok" strokeWidth={1.6} aria-hidden="true" />
+        )}
+        <span className="min-w-0 truncate">{headline}</span>
+        <ChevronDown className={cn('size-3.5 shrink-0 text-ink-3 transition-transform', open && 'rotate-180')} strokeWidth={1.6} />
+      </button>
+      <Collapse open={open}>
+        <div className="flex flex-col gap-1 pb-1 pl-5 pt-1">
+          {steps.map((step) => (
+            <div key={step.id} className="flex items-start gap-1.5 text-caption">
+              {step.status === 'running' ? (
+                <Spinner className="mt-0.5 size-3.5 shrink-0" />
+              ) : step.status === 'ok' ? (
+                <Check className="mt-0.5 size-3.5 shrink-0 text-ok" strokeWidth={1.6} aria-hidden="true" />
+              ) : (
+                <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-danger" strokeWidth={1.6} aria-hidden="true" />
+              )}
+              <span className="min-w-0 [overflow-wrap:anywhere] text-ink">
+                {step.label}
+                {step.summary ? <span className="text-ink-2"> · {step.summary}</span> : null}
+              </span>
+            </div>
+          ))}
+        </div>
+      </Collapse>
+    </div>
+  )
+}
+
+export interface MossBotChatProps {
+  width: number
+  runtime: MossBotRuntimeInfo
+  permissionMode: MossBotPermissionMode
+  enabledSkillCount: number
+  threads: MossBotThread[]
+  activeThreadId: string
+  messages: MossBotMessage[]
+  providers: AiProviderInfo[]
+  languageProviderId: string | null
+  mossBotProviderId: string | null
+  draft: string
+  attachments: MossBotAttachment[]
+  pendingApprovals: readonly PendingApproval[]
+  resolvingApprovals: ReadonlySet<string>
+  onDraftChange: (value: string) => void
+  onSelectThread: (threadId: string) => void
+  onSend: (options: { message: string; steer: boolean }) => Promise<void>
+  onStop: () => Promise<void>
+  onReset: () => Promise<void>
+  onPickAttachment: () => Promise<void>
+  onRemoveAttachment: (path: string) => void
+  onSelectProvider: (providerId: string | null) => Promise<void>
+  onSelectPermissionMode: (mode: MossBotPermissionMode) => Promise<void>
+  onOpenProviderDialog: () => void
+  onOpenMemory: () => void
+  onOpenSkills: () => void
+  onOpenSettings: (section: 'features' | 'llm') => void
+  onOpenRef: (ref: MossBotCardRef) => void
+  onResolveApproval: (id: string, decision: 'approve' | 'reject') => void
+}
+
+export function MossBotChat({
+  width,
+  runtime,
+  permissionMode,
+  enabledSkillCount,
+  threads,
+  activeThreadId,
+  messages,
+  providers,
+  languageProviderId,
+  mossBotProviderId,
+  draft,
+  attachments,
+  pendingApprovals,
+  resolvingApprovals,
+  onDraftChange,
+  onSelectThread,
+  onSend,
+  onStop,
+  onReset,
+  onPickAttachment,
+  onRemoveAttachment,
+  onSelectProvider,
+  onSelectPermissionMode,
+  onOpenProviderDialog,
+  onOpenMemory,
+  onOpenSkills,
+  onOpenSettings,
+  onOpenRef,
+  onResolveApproval,
+}: MossBotChatProps): React.JSX.Element {
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const [confirmReset, setConfirmReset] = useState(false)
+  const [submittingThreads, setSubmittingThreads] = useState<ReadonlySet<string>>(new Set())
+
+  const activeThread = threads.find((item) => item.id === activeThreadId) ?? threads[0]
+  const isWorker = activeThread?.role === 'worker'
+  const workers = threads.filter((item) => item.role === 'worker')
+  const running = activeThread?.status === 'running'
+  const submitting = submittingThreads.has(activeThreadId)
+  const mainLang = languageProvider(providers, languageProviderId)
+  const ready = runtime.ompFound && Boolean(runtime.providerId) && !runtime.error
+
+  const lastTextLength = messages.at(-1)?.text.length ?? 0
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    el.scrollTop = el.scrollHeight
+  }, [messages.length, lastTextLength])
+
+  const submit = async (): Promise<void> => {
+    const text = draft.trim()
+    if (!text || submitting) return
+    const targetThreadId = activeThreadId
+    setSubmittingThreads((prev) => new Set(prev).add(targetThreadId))
+    try {
+      await onSend({ message: text, steer: Boolean(running) })
+    } finally {
+      setSubmittingThreads((prev) => {
+        const next = new Set(prev)
+        next.delete(targetThreadId)
+        return next
+      })
+    }
+  }
+
+  const runtimeDot = !runtime.ompFound || !runtime.providerId ? 'warn' : runtime.error ? 'error' : 'ok'
+  const modelButtonText = runtime.providerName ? (runtime.followsMainModel ? `${runtime.providerName}` : runtime.providerName) : '连接模型'
+
+  return (
+    <aside
+      aria-label="Moss Bot 对话"
+      data-moss-bot-chat
+      style={{ width: `${width}px` }}
+      className="flex h-full shrink-0 flex-col overflow-hidden bg-panel"
+    >
+      {/* Top bar */}
+      <header className="flex shrink-0 items-center gap-1.5 px-3 py-2.5">
+        {isWorker ? (
+          <>
+            <IconButton label="返回 Moss Bot" className="size-7" onClick={() => onSelectThread('th_main')}>
+              <ArrowLeft className="size-4" strokeWidth={1.6} />
+            </IconButton>
+            <span className="min-w-0 flex-1 truncate text-control font-medium text-ink">{activeThread.title}</span>
+            <Pill tone={activeThread.status === 'running' ? 'accent' : activeThread.status === 'error' ? 'danger' : 'neutral'}>
+              {activeThread.status === 'running' ? '执行中' : activeThread.status === 'error' ? '失败' : '已完成'}
+            </Pill>
+          </>
+        ) : (
+          <>
+            <Bot className="size-4 shrink-0 text-ink" strokeWidth={1.6} aria-hidden="true" />
+            <span className="text-control font-semibold text-ink">Moss Bot</span>
+            <StatusDot status={runtimeDot} />
+            <div className="flex-1" />
+            <Popover
+              align="end"
+              label="切换 Moss Bot 模型"
+              trigger={({ toggle, ...triggerProps }) => (
+                <Button {...triggerProps} size="xs" tone="ghost" className="max-w-[132px]" onClick={toggle} data-moss-bot-model-picker>
+                  <span className="truncate">{modelButtonText}</span>
+                  <ChevronDown className="size-3.5 shrink-0 text-ink-3" strokeWidth={1.6} />
+                </Button>
+              )}
+            >
+              {(close) => (
+                <>
+                  <MenuItem
+                    selected={mossBotProviderId === null}
+                    hint={mainLang ? mainLang.name : '未配置'}
+                    onSelect={() => {
+                      close()
+                      void onSelectProvider(null)
+                    }}
+                  >
+                    跟随助手和漫画
+                  </MenuItem>
+                  {providers.map((provider) => (
+                    <MenuItem
+                      key={provider.id}
+                      selected={mossBotProviderId === provider.id}
+                      hint={provider.model}
+                      onSelect={() => {
+                        close()
+                        void onSelectProvider(provider.id)
+                      }}
+                    >
+                      {provider.name}
+                    </MenuItem>
+                  ))}
+                  <MenuGap />
+                  <MenuItem
+                    onSelect={() => {
+                      close()
+                      onOpenProviderDialog()
+                    }}
+                  >
+                    连接语言模型…
+                  </MenuItem>
+                </>
+              )}
+            </Popover>
+
+            {workers.length > 0 ? (
+              <Popover
+                align="end"
+                label="后台创作助手"
+                trigger={({ toggle, ...triggerProps }) => (
+                  <Button {...triggerProps} size="xs" tone="ghost" onClick={toggle} data-moss-bot-workers>
+                    <Workflow className="size-3.5" strokeWidth={1.6} />
+                    {workers.length}
+                  </Button>
+                )}
+              >
+                {(close) => (
+                  <>
+                    {workers.map((worker) => (
+                      <MenuItem
+                        key={worker.id}
+                        hint={worker.status === 'running' ? '执行中' : '查看'}
+                        onSelect={() => {
+                          close()
+                          onSelectThread(worker.id)
+                        }}
+                      >
+                        {worker.title}
+                      </MenuItem>
+                    ))}
+                  </>
+                )}
+              </Popover>
+            ) : null}
+
+            <IconButton label="技能与规范" className="size-7" onClick={onOpenSkills} data-moss-bot-skills-btn>
+              <BookOpen className="size-4" strokeWidth={1.6} />
+            </IconButton>
+            <IconButton label="长期记忆" className="size-7" onClick={onOpenMemory} data-moss-bot-memory-btn>
+              <Brain className="size-4" strokeWidth={1.6} />
+            </IconButton>
+            <IconButton label="清空对话" className="size-7" onClick={() => setConfirmReset(true)} data-moss-bot-reset-btn>
+              <RotateCcw className="size-3.5" strokeWidth={1.6} />
+            </IconButton>
+          </>
+        )}
+      </header>
+
+      {/* Setup notices */}
+      {!runtime.ompFound ? (
+        <div className="px-3 pb-2">
+          <Notice
+            tone="warn"
+            title="未检测到 omp"
+            action={
+              <Button size="xs" onClick={() => onOpenSettings('features')}>
+                去设置
+              </Button>
+            }
+          >
+            请先安装 omp，或在设置 › 功能 › Moss Bot 中指定路径。
+          </Notice>
+        </div>
+      ) : !runtime.providerId ? (
+        <div className="px-3 pb-2">
+          <Notice
+            tone="warn"
+            title="还没有连接语言模型"
+            action={
+              <Button size="xs" onClick={onOpenProviderDialog}>
+                连接模型
+              </Button>
+            }
+          >
+            连接后即可对话，默认可与助手和漫画共用。
+          </Notice>
+        </div>
+      ) : runtime.error ? (
+        <div className="px-3 pb-2">
+          <Notice
+            tone="danger"
+            title="配置需要检查"
+            action={
+              <Button size="xs" onClick={() => onOpenSettings('llm')}>
+                去检查
+              </Button>
+            }
+          >
+            {runtime.error}
+          </Notice>
+        </div>
+      ) : null}
+
+      {/* Conversation stream */}
+      <div ref={scrollRef} className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 py-2" data-moss-bot-messages>
+        {messages.length === 0 ? (
+          <div className="my-auto flex flex-col gap-3">
+            <EmptyState
+              size="section"
+              title={isWorker ? '后台任务已就绪' : '你好，我是 Moss Bot'}
+              description={
+                isWorker
+                  ? '这里显示该后台创作助手的执行过程与成果。'
+                  : '告诉我你想画什么或想整理什么灵感，我会一边对话一边把配方和成果贴到右侧画板。'
+              }
+            />
+            {!isWorker && ready ? (
+              <div className="flex flex-col gap-1.5">
+                {QUICK_PROMPTS.map((sample) => (
+                  <button
+                    key={sample}
+                    type="button"
+                    onClick={() => onDraftChange(sample)}
+                    className="rounded-lg bg-surface px-3 py-2 text-left text-caption text-ink-2 transition-colors hover:bg-well hover:text-ink"
+                  >
+                    {sample}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ) : (
+          messages.map((message) => {
+            const isUser = message.role === 'user'
+            return (
+              <div
+                key={message.id}
+                data-moss-bot-message={message.role}
+                className={cn(
+                  'flex flex-col gap-1.5 rounded-xl px-3 py-2.5',
+                  isUser ? 'ml-6 bg-accent-soft text-ink' : 'mr-2 bg-surface text-ink',
+                )}
+              >
+                {message.attachments?.length ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {message.attachments.map((att) => (
+                      <img
+                        key={att.path}
+                        src={cloverUrl(att.path)}
+                        alt={att.name}
+                        className="size-16 rounded-md bg-image-placeholder object-cover"
+                      />
+                    ))}
+                  </div>
+                ) : null}
+
+                {!isUser && message.tools?.length ? <BotToolTrace steps={message.tools} durationMs={message.durationMs} /> : null}
+
+                {isUser ? (
+                  <p className="selectable whitespace-pre-wrap text-ui text-ink [overflow-wrap:anywhere]">{message.text}</p>
+                ) : message.text ? (
+                  <MarkdownBody {...safeReplyImages}>{message.text}</MarkdownBody>
+                ) : running ? (
+                  <LoadingRow label="正在思考…" className="py-0" />
+                ) : null}
+
+                {!isUser && message.refs?.length ? (
+                  <div className="mt-1 flex flex-wrap gap-1.5">
+                    {message.refs.map((ref) => (
+                      <Button key={`${ref.kind}-${ref.id}`} size="xs" tone="secondary" onClick={() => onOpenRef(ref)}>
+                        {ref.kind === 'sticky' ? (
+                          <StickyNote className="size-3.5" strokeWidth={1.6} />
+                        ) : ref.kind === 'worker' ? (
+                          <Workflow className="size-3.5" strokeWidth={1.6} />
+                        ) : (
+                          <PencilLine className="size-3.5" strokeWidth={1.6} />
+                        )}
+                        <span className="max-w-[160px] truncate">{ref.title}</span>
+                      </Button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            )
+          })
+        )}
+      </div>
+
+      {/* Inline approval dock strictly for Moss Bot */}
+      {pendingApprovals.length > 0 ? (
+        <div className="shrink-0 px-3 pb-2">
+          <ApprovalDock pending={pendingApprovals} resolving={resolvingApprovals} onResolve={onResolveApproval} />
+        </div>
+      ) : null}
+
+      {/* Composer */}
+      <div className="shrink-0 px-3 pb-3 pt-1">
+        {attachments.length > 0 ? (
+          <div className="mb-2 flex flex-wrap gap-1.5">
+            {attachments.map((att) => (
+              <div key={att.path} className="flex items-center gap-1.5 rounded-lg bg-surface py-1 pl-1.5 pr-1">
+                <img src={cloverUrl(att.path)} alt={att.name} className="size-7 rounded object-cover" />
+                <span className="max-w-[110px] truncate text-caption text-ink">{att.name}</span>
+                <IconButton label={`移除 ${att.name}`} className="size-7" onClick={() => onRemoveAttachment(att.path)}>
+                  <X className="size-3.5" strokeWidth={1.6} />
+                </IconButton>
+              </div>
+            ))}
+          </div>
+        ) : null}
+
+        <div className="flex flex-col gap-2 rounded-xl bg-raised p-2">
+          <Textarea
+            aria-label="发给 Moss Bot 的消息"
+            rows={2}
+            value={draft}
+            onChange={(event) => onDraftChange(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                if (ready) void submit()
+              }
+            }}
+            placeholder={
+              !ready
+                ? '先完成上方的引擎与模型配置即可开始对话…'
+                : running
+                  ? '回复中，可输入内容直接追加纠偏…'
+                  : '和 Moss Bot 聊聊想法，或让它整理画板、调用创作能力…'
+            }
+          />
+          <div className="flex items-center gap-1.5">
+            <IconButton label="添加参考图" className="size-7" disabled={!ready} onClick={() => void onPickAttachment()}>
+              <ImagePlus className="size-4" strokeWidth={1.6} />
+            </IconButton>
+            <Popover
+              align="start"
+              label="操作许可模式"
+              trigger={({ toggle, ...triggerProps }) => {
+                const current = PERMISSION_OPTIONS.find((item) => item.value === permissionMode) ?? PERMISSION_OPTIONS[3]!
+                return (
+                  <Button
+                    {...triggerProps}
+                    size="xs"
+                    tone="ghost"
+                    onClick={toggle}
+                    data-moss-bot-permission-picker
+                    title={`${current.label}：${current.hint}`}
+                  >
+                    <Shield className={cn('size-3.5', permissionMode !== 'auto' && 'text-accent')} strokeWidth={1.6} />
+                    <span>{current.shortLabel}</span>
+                    <ChevronDown className="size-3 text-ink-3" strokeWidth={1.6} />
+                  </Button>
+                )
+              }}
+            >
+              {(close) => (
+                <>
+                  {PERMISSION_OPTIONS.map((opt) => (
+                    <MenuItem
+                      key={opt.value}
+                      selected={permissionMode === opt.value}
+                      hint={opt.hint}
+                      onSelect={() => {
+                        close()
+                        void onSelectPermissionMode(opt.value)
+                      }}
+                    >
+                      {opt.label}
+                    </MenuItem>
+                  ))}
+                </>
+              )}
+            </Popover>
+            <span className="min-w-0 flex-1 truncate text-micro text-ink-2">
+              {ready ? `${runtime.activeToolCount} 能力 · ${enabledSkillCount} 技能` : ''}
+            </span>
+            {running ? (
+              <Button size="xs" tone="ghost" onClick={() => void onStop()} data-moss-bot-stop>
+                <Square className="size-3.5" strokeWidth={1.6} />
+                停止
+              </Button>
+            ) : null}
+            {!runtime.ompFound ? (
+              <Button size="sm" tone="primary" onClick={() => onOpenSettings('features')}>
+                去设置
+              </Button>
+            ) : !runtime.providerId ? (
+              <Button size="sm" tone="primary" onClick={onOpenProviderDialog}>
+                连接模型
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                tone="primary"
+                disabled={!draft.trim() || submitting || Boolean(runtime.error)}
+                onClick={() => void submit()}
+                data-moss-bot-send
+              >
+                <Send className="size-3.5" strokeWidth={1.6} />
+                {running ? '追加纠偏' : '发送'}
+              </Button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <ConfirmDialog
+        open={confirmReset}
+        title="清空 Moss Bot 对话？"
+        description="会清空当前对话与后台任务记录，右侧画板的便利贴和长期记忆都会保留。"
+        confirmLabel="清空对话"
+        onClose={() => setConfirmReset(false)}
+        onConfirm={() => {
+          setConfirmReset(false)
+          void onReset()
+        }}
+      />
+    </aside>
+  )
+}
