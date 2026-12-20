@@ -5,6 +5,7 @@ import { basename, dirname, extname, join, relative, resolve } from 'node:path'
 import { protocol, shell } from 'electron'
 import type { GalleryDetail, GalleryGeneration, GalleryItem, GalleryPage, JobRecord, Settings } from '@shared/types'
 import { revealInFileManager } from '../lib/fileManager'
+import { isNetworkPath, pathLinksToNetwork } from '../lib/localPath'
 import { isInside, paths } from '../lib/paths'
 import { getSettings } from './settings'
 import { listJobs } from './supervisor'
@@ -450,18 +451,25 @@ const STUDIO_PICTURE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp'])
  * folder (or swapped in after the check) cannot hand out a file from elsewhere.
  */
 export async function studioPicturePath(file: string): Promise<string | null> {
+  if (isNetworkPath(file) || (await pathLinksToNetwork(file))) return null
   let real: string
   try {
     real = await realpath(file)
   } catch {
     return null
   }
+  if (isNetworkPath(real)) return null
   if (!STUDIO_PICTURE_EXT.has(extname(real).toLowerCase())) return null
   const previews = await realpath(previewsDir()).catch(() => null)
   if (previews && isInside(previews, real) && real !== previews) return real
   // A training's pictures and its sample pictures (a remote run's are copied into the same folder).
   const training = await realpath(paths.training()).catch(() => null)
   if (training && isInside(training, real) && real !== training) return real
+  // Pictures explicitly imported into Moss Bot's isolated asset folder (only while Moss Bot is enabled).
+  if (getSettings().mossBotEnabled === true) {
+    const mossBotAssets = await realpath(paths.mossBotAssets()).catch(() => null)
+    if (mossBotAssets && isInside(mossBotAssets, real) && real !== mossBotAssets) return real
+  }
   const projects = await realpath(projectsRootDir()).catch(() => null)
   if (!projects || !isInside(projects, real)) return null
   // Re-anchor on the lexical root so the id/assets shape is checked on the resolved path.
@@ -475,6 +483,7 @@ export function registerGalleryProtocol(): void {
       if (url.hostname !== 'local') return new Response('Not found', { status: 404 })
       const file = url.searchParams.get('path')
       if (!file) return new Response('Missing path', { status: 400 })
+      if (isNetworkPath(file) || (await pathLinksToNetwork(file))) return new Response('Forbidden', { status: 403 })
       const settings = getSettings()
       const roots = await galleryRoots(settings)
       const listed = roots.some((root) => isInside(root, file)) || file === settings.homeBackground

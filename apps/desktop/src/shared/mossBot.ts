@@ -1,0 +1,240 @@
+/** Shared contracts for Moss Bot standalone mode (ADR-0018). */
+
+export type MossBotStickyKind = 'note' | 'prompt' | 'image' | 'checklist' | 'task' | 'custom'
+
+/**
+ * Execution permission posture enforced in the main process for Moss Bot:
+ * - `readonly`: read-only analysis; blocks all writes on Studio, apps, and Moss Bot's board/skills.
+ * - `plan`: organize sticky notes freely while Studio/app writes return dry-run proposals (`mode: 'advanced'`).
+ * - `confirm`: reads auto-run; every mutating action requires approval via the Moss Bot approval dock.
+ * - `auto`: standard autonomous execution; `policyFloor: 'approval'` and destructive actions still require approval.
+ */
+export type MossBotPermissionMode = 'readonly' | 'plan' | 'confirm' | 'auto'
+
+export type MossBotSkillSource = 'moss-studio' | 'moss-bot' | 'custom'
+
+export interface MossBotSkill {
+  slug: string
+  name: string
+  description: string
+  content: string
+  enabled: boolean
+  builtin: boolean
+  source: MossBotSkillSource
+  updatedAt: string
+}
+
+/** Tonal surface tokens allowed by audit.browser.js; never raw hex colors. */
+export type MossBotStickyTone = 'surface' | 'accent' | 'ok' | 'warn' | 'danger'
+
+export interface MossBotChecklistItem {
+  id: string
+  text: string
+  done: boolean
+}
+
+export interface MossBotStickyField {
+  id: string
+  label: string
+  value: string
+  multiline?: boolean
+}
+
+export interface MossBotStickyTemplateField {
+  label: string
+  placeholder?: string
+  multiline?: boolean
+}
+
+export interface MossBotStickyTemplate {
+  id: string
+  name: string
+  badge: string
+  tone: MossBotStickyTone
+  fields: MossBotStickyTemplateField[]
+  defaultBody?: string
+  builtin?: boolean
+}
+
+export interface MossBotStickyCard {
+  id: string
+  kind: MossBotStickyKind
+  title: string
+  /** Concise preview text shown while the sticky card is collapsed. */
+  summary: string
+  /** Full editable body shown when expanded (Markdown, notes, or full prompt). */
+  body: string
+  tone: MossBotStickyTone
+  x: number
+  y: number
+  w: number
+  h: number
+  expanded: boolean
+  pinned?: boolean
+  /** Controlled local picture path (gallery, project asset, or moss-bot asset). */
+  imagePath?: string
+  /** Optional link to a Studio project or canvas for one-click jump or generation. */
+  studioProjectId?: string
+  studioCanvasId?: string
+  /** Optional negative prompt or generation hints for `prompt` cards. */
+  negativePrompt?: string
+  sizeHint?: string
+  checklist?: MossBotChecklistItem[]
+  /** Custom type badge shown on the card tag (e.g. 角色卡、分镜、色板). */
+  badge?: string
+  /** Structured key/value fields for custom or template-driven sticky cards. */
+  fields?: MossBotStickyField[]
+  /** Source template id when created from a reusable sticky template. */
+  templateId?: string
+  /** Worker thread id for `task` cards. */
+  threadId?: string
+  taskStatus?: 'idle' | 'running' | 'done' | 'error'
+  createdAt: string
+  updatedAt: string
+}
+
+export interface MossBotStickyLink {
+  id: string
+  fromId: string
+  toId: string
+  label?: string
+}
+
+export interface MossBotBoard {
+  schemaVersion: 1
+  id: string
+  title: string
+  revision: number
+  cards: MossBotStickyCard[]
+  links: MossBotStickyLink[]
+  createdAt: string
+  updatedAt: string
+}
+
+export interface MossBotBoardSummary {
+  id: string
+  title: string
+  cardCount: number
+  updatedAt: string
+}
+
+export interface MossBotToolStep {
+  id: string
+  name: string
+  label: string
+  status: 'running' | 'ok' | 'error'
+  summary?: string
+  startedAt: string
+  durationMs?: number
+}
+
+export interface MossBotAttachment {
+  path: string
+  name: string
+  width?: number
+  height?: number
+}
+
+export interface MossBotCardRef {
+  kind: 'sticky' | 'worker' | 'studio'
+  id: string
+  title: string
+  subtitle?: string
+  status?: 'running' | 'done' | 'error'
+}
+
+export interface MossBotMessage {
+  id: string
+  threadId: string
+  role: 'user' | 'assistant' | 'system'
+  text: string
+  createdAt: string
+  attachments?: MossBotAttachment[]
+  tools?: MossBotToolStep[]
+  refs?: MossBotCardRef[]
+  durationMs?: number
+  error?: boolean
+}
+
+export interface MossBotThread {
+  id: string
+  title: string
+  role: 'concierge' | 'worker'
+  projectKey?: string
+  status: 'idle' | 'running' | 'error'
+  sessionId: string
+  createdAt: string
+  updatedAt: string
+  lastError?: string
+}
+
+export interface MossBotMemoryTopic {
+  slug: string
+  title: string
+  content: string
+  updatedAt: string
+}
+
+export interface MossBotMemoryOverview {
+  profile: string
+  topics: MossBotMemoryTopic[]
+}
+
+export interface MossBotRuntimeInfo {
+  ompFound: boolean
+  ompPath: string | null
+  ompVersion: string | null
+  providerId: string | null
+  providerName: string | null
+  model: string | null
+  followsMainModel: boolean
+  activeToolCount: number
+  runningThreads: number
+  error?: string
+}
+
+export interface MossBotState {
+  streamId: string
+  seq: number
+  runtime: MossBotRuntimeInfo
+  permissionMode: MossBotPermissionMode
+  activeThreadId: string
+  threads: MossBotThread[]
+  messages: Record<string, MossBotMessage[]>
+  activeBoardId: string
+  boards: MossBotBoardSummary[]
+  board: MossBotBoard
+  templates: MossBotStickyTemplate[]
+  skills: MossBotSkill[]
+  memory: MossBotMemoryOverview
+}
+
+export type MossBotEventPayload =
+  | { kind: 'message-start'; threadId: string; message: MossBotMessage }
+  | { kind: 'message-delta'; threadId: string; messageId: string; delta: string }
+  | { kind: 'tool-step'; threadId: string; messageId: string; step: MossBotToolStep }
+  | { kind: 'message-done'; threadId: string; message: MossBotMessage }
+  | { kind: 'thread-updated'; thread: MossBotThread }
+  | { kind: 'board-updated'; board: MossBotBoard; boards: MossBotBoardSummary[]; switchActive?: boolean }
+  | { kind: 'templates-updated'; templates: MossBotStickyTemplate[] }
+  | { kind: 'skills-updated'; skills: MossBotSkill[] }
+  | { kind: 'permission-updated'; permissionMode: MossBotPermissionMode }
+  | { kind: 'memory-updated'; memory: MossBotMemoryOverview }
+  | { kind: 'runtime-updated'; runtime: MossBotRuntimeInfo }
+  | { kind: 'error'; threadId?: string; message: string }
+
+/** Monotonic event envelope compatible with future remote WS `last_seq` replay. */
+export interface MossBotEventEnvelope {
+  streamId: string
+  seq: number
+  timestamp: string
+  payload: MossBotEventPayload
+}
+
+export interface MossBotSendInput {
+  threadId?: string
+  message: string
+  attachments?: string[]
+  /** When true on a running thread, steer the active turn instead of queuing. */
+  steer?: boolean
+}

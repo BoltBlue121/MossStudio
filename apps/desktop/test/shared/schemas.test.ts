@@ -189,7 +189,15 @@ const cases = {
       'lowest LAN port': { lanWebPort: 1024 },
       'null LAN port': { lanWebPort: null },
       'concurrency 1': { modelDownloadConcurrency: 1 },
-      'feature toggles': { remoteHostsEnabled: true, trainingEnabled: false, engineAutoUpdate: true, toolHubEnabled: true },
+      'feature toggles': {
+        remoteHostsEnabled: true,
+        trainingEnabled: false,
+        engineAutoUpdate: true,
+        toolHubEnabled: true,
+        mossBotEnabled: true,
+        mossBotProviderId: 'p1',
+        mossBotOmpPath: null,
+      },
       'per-GPU engines': {
         engineDeviceOverrides: { 'GPU-1': 'cu13-sm75-system-cuda', 'vk-1002-744c-0': 'hip', 'vk-8086-56a0-0': 'vulkan' },
       },
@@ -201,6 +209,7 @@ const cases = {
     },
     rejects: {
       'non-boolean tool hub switch': { toolHubEnabled: 'true' },
+      'non-boolean moss bot switch': { mossBotEnabled: 'true' },
       'unknown theme': { theme: 'blue' },
       'null theme': { theme: null },
       'concurrency 0': { modelDownloadConcurrency: 0 },
@@ -1192,6 +1201,155 @@ const cases = {
       'uppercase scheme': { url: 'HTTPS://example.com' },
     },
   },
+
+  mossBotSend: {
+    valid: { message: '画一张雨夜街景' },
+    accepts: { 'with thread and steer': { threadId: 'th_main', message: '改成暖色', steer: true, attachments: ['/tmp/a.png'] } },
+    rejects: { empty: { message: '' }, extra: { message: 'hi', role: 'admin' } },
+  },
+
+  mossBotStop: {
+    valid: {},
+    accepts: { 'for a thread': { threadId: 'th_main' } },
+    rejects: { 'empty thread': { threadId: '' }, extra: { force: true } },
+  },
+
+  mossBotBoardCreate: {
+    valid: { title: '海报构思板' },
+    rejects: { blank: { title: '   ' }, extra: { title: 'a', id: 'x' } },
+  },
+
+  mossBotBoardId: {
+    valid: { boardId: 'board-main' },
+    rejects: { empty: { boardId: '' }, extra: { boardId: 'a', force: true } },
+  },
+
+  mossBotCardUpsert: {
+    valid: { card: { kind: 'note', title: '角色设定', body: '银发金瞳' } },
+    accepts: {
+      'expanded checklist': {
+        boardId: 'b1',
+        card: { id: 'c1', expanded: true, tone: 'accent', checklist: [{ id: 'i1', text: '构图', done: true }] },
+      },
+      'custom structured sticky card': {
+        card: {
+          kind: 'custom',
+          badge: '角色卡',
+          title: '海港少女',
+          templateId: 'tpl-character',
+          fields: [{ id: 'f1', label: '发色', value: '银白长发', multiline: false }],
+        },
+      },
+    },
+    rejects: {
+      'bad tone': { card: { tone: 'yellow' } },
+      'bad width': { card: { w: 40 } },
+      'extra field key': { card: { fields: [{ id: 'f1', label: 'a', value: 'b', secret: true }] } },
+      extra: { card: {}, nope: 1 },
+    },
+  },
+
+  mossBotCardDelete: {
+    valid: { cardId: 'c1' },
+    rejects: { empty: { cardId: '' }, extra: { cardId: 'c1', hard: true } },
+  },
+
+  mossBotLinkToggle: {
+    valid: { fromId: 'c1', toId: 'c2' },
+    accepts: { labelled: { boardId: 'b1', fromId: 'c1', toId: 'c2', label: '参考' } },
+    rejects: { 'missing to': { fromId: 'c1' }, extra: { fromId: 'c1', toId: 'c2', weight: 1 } },
+  },
+
+  mossBotImportImage: {
+    valid: { path: '/tmp/ref.png' },
+    rejects: { blank: { path: ' ' }, extra: { path: '/tmp/a.png', copy: false } },
+  },
+
+  mossBotTemplateSave: {
+    valid: { name: '角色卡模板', badge: '角色卡', fields: [{ label: '外貌特征' }] },
+    accepts: {
+      'full custom template': {
+        id: 'tpl-custom-1',
+        name: '分镜卡片',
+        badge: '分镜',
+        tone: 'warn',
+        fields: [{ label: '景别', placeholder: '特写 / 远景', multiline: true }],
+        defaultBody: '默认说明',
+      },
+    },
+    rejects: {
+      'blank name': { name: ' ', badge: '角色卡', fields: [] },
+      'blank badge': { name: '角色卡', badge: ' ', fields: [] },
+      extra: { name: 'a', badge: 'b', fields: [], builtin: true },
+    },
+  },
+
+  mossBotTemplateDelete: {
+    valid: { id: 'tpl-custom-1' },
+    rejects: { blank: { id: ' ' }, extra: { id: 'tpl-1', force: true } },
+  },
+
+  mossBotSkillSave: {
+    valid: { name: '角色一致性', description: '检查发色与服装锚点', content: '# 规则\n保持发色一致' },
+    accepts: {
+      'with slug and enabled': {
+        slug: 'char-check',
+        name: '角色一致性',
+        description: '检查发色与服装锚点',
+        content: '# 规则\n保持发色一致',
+        enabled: false,
+      },
+    },
+    rejects: {
+      'blank content': { name: 'a', description: 'b', content: ' ' },
+      extra: { name: 'a', description: 'b', content: 'c', builtin: true },
+    },
+  },
+
+  mossBotSkillToggle: {
+    valid: { slug: 'moss-promptcraft', enabled: false },
+    rejects: { 'blank slug': { slug: ' ', enabled: true }, extra: { slug: 'a', enabled: true, force: 1 } },
+  },
+
+  mossBotSkillDelete: {
+    valid: { slug: 'char-check' },
+    rejects: { blank: { slug: ' ' }, extra: { slug: 'a', all: true } },
+  },
+
+  mossBotPermissionSet: {
+    valid: { mode: 'auto' },
+    accepts: { readonly: { mode: 'readonly' }, plan: { mode: 'plan' }, confirm: { mode: 'confirm' } },
+    rejects: { unknown: { mode: 'yolo' }, extra: { mode: 'auto', bypassFloor: true } },
+  },
+
+  mossBotMemorySaveProfile: {
+    valid: { profile: '偏好柔和赛璐璐光影' },
+    rejects: { extra: { profile: 'a', user: 'x' } },
+  },
+
+  mossBotMemorySaveTopic: {
+    valid: { title: '常用画风', content: '干净细线稿' },
+    accepts: { 'with slug': { slug: 'style-a', title: '常用画风', content: '干净细线稿' } },
+    rejects: { 'blank title': { title: ' ', content: 'x' }, extra: { title: 'a', content: 'b', secret: true } },
+  },
+
+  mossBotMemoryForgetTopic: {
+    valid: { slug: 'style-a' },
+    rejects: { blank: { slug: ' ' }, extra: { slug: 'a', all: true } },
+  },
+
+  mossBotResolveApproval: {
+    valid: { id: 'a1', decision: 'approve' },
+    accepts: { reject: { id: 'a1', decision: 'reject' } },
+    rejects: { unknown: { id: 'a1', decision: 'always' }, extra: { id: 'a1', decision: 'approve', source: 'x' } },
+  },
+
+  mossBotEventsSince: {
+    valid: {},
+    output: { seq: 0 },
+    accepts: { positive: { seq: 42 } },
+    rejects: { negative: { seq: -1 }, extra: { seq: 1, limit: 10 } },
+  },
 } satisfies Record<keyof Schemas, SchemaCase>
 
 const schemaFor = (name: keyof Schemas) => schemas[name] as unknown as z.ZodType
@@ -1223,6 +1381,25 @@ const STRICT = new Set<keyof Schemas>([
   'agentHubSend',
   'agentHubResolveApproval',
   'capabilitiesExecute',
+  'mossBotSend',
+  'mossBotStop',
+  'mossBotBoardCreate',
+  'mossBotBoardId',
+  'mossBotCardUpsert',
+  'mossBotCardDelete',
+  'mossBotLinkToggle',
+  'mossBotImportImage',
+  'mossBotTemplateSave',
+  'mossBotTemplateDelete',
+  'mossBotSkillSave',
+  'mossBotSkillToggle',
+  'mossBotSkillDelete',
+  'mossBotPermissionSet',
+  'mossBotMemorySaveProfile',
+  'mossBotMemorySaveTopic',
+  'mossBotMemoryForgetTopic',
+  'mossBotResolveApproval',
+  'mossBotEventsSince',
 ])
 
 describe('schemas table', () => {

@@ -599,10 +599,13 @@ export const schemas = {
       gbcEnabled: z.boolean(),
       toolHubEnabled: z.boolean(),
       externalAgentsEnabled: z.boolean(),
+      mossBotEnabled: z.boolean(),
       externalImageEditEnabled: z.boolean(),
       workerHostsEnabled: z.boolean(),
       gbcProviderId: z.string().min(1).max(120).nullable(),
       languageProviderId: z.string().min(1).max(120).nullable(),
+      mossBotProviderId: z.string().min(1).max(120).nullable(),
+      mossBotOmpPath: z.string().max(4096).nullable(),
       gbcVersionId: z.string().min(1).max(160).nullable(),
       gbcDetector: z.enum(['owlv2', 'sam3']),
       gbcLanguage: z.enum(['auto', 'zh', 'en']),
@@ -1129,6 +1132,192 @@ export const schemas = {
   openPath: z.object({ path: pathLike }),
 
   openExternal: z.object({ url: urlLike }),
+
+  mossBotSend: z
+    .object({
+      threadId: z.string().min(1).max(120).optional(),
+      message: z.string().min(1).max(40_000),
+      attachments: z.array(pathLike).max(8).optional(),
+      steer: z.boolean().optional(),
+    })
+    .strict(),
+
+  mossBotStop: z
+    .object({
+      threadId: z.string().min(1).max(120).optional(),
+    })
+    .strict(),
+
+  mossBotBoardCreate: z
+    .object({
+      title: z.string().trim().min(1).max(120),
+    })
+    .strict(),
+
+  mossBotBoardId: z
+    .object({
+      boardId: z.string().min(1).max(120),
+    })
+    .strict(),
+
+  mossBotCardUpsert: z
+    .object({
+      boardId: z.string().min(1).max(120).optional(),
+      card: z
+        .object({
+          id: z.string().min(1).max(120).optional(),
+          kind: z.enum(['note', 'prompt', 'image', 'checklist', 'task', 'custom']).optional(),
+          title: z.string().max(200).optional(),
+          summary: z.string().max(1000).optional(),
+          body: z.string().max(40_000).optional(),
+          tone: z.enum(['surface', 'accent', 'ok', 'warn', 'danger']).optional(),
+          x: z.number().finite().min(-100_000).max(100_000).optional(),
+          y: z.number().finite().min(-100_000).max(100_000).optional(),
+          w: z.number().finite().min(180).max(1200).optional(),
+          h: z.number().finite().min(100).max(1200).optional(),
+          expanded: z.boolean().optional(),
+          pinned: z.boolean().optional(),
+          imagePath: pathLike.optional(),
+          studioProjectId: z.string().max(120).optional(),
+          studioCanvasId: z.string().max(120).optional(),
+          negativePrompt: z.string().max(10_000).optional(),
+          sizeHint: z.string().max(64).optional(),
+          checklist: z
+            .array(z.object({ id: z.string().min(1).max(64), text: z.string().max(400), done: z.boolean() }).strict())
+            .max(100)
+            .optional(),
+          badge: z.string().max(40).optional(),
+          fields: z
+            .array(
+              z
+                .object({
+                  id: z.string().min(1).max(64),
+                  label: z.string().max(60),
+                  value: z.string().max(4000),
+                  multiline: z.boolean().optional(),
+                })
+                .strict(),
+            )
+            .max(24)
+            .optional(),
+          templateId: z.string().max(80).optional(),
+          threadId: z.string().max(120).optional(),
+          taskStatus: z.enum(['idle', 'running', 'done', 'error']).optional(),
+        })
+        .strict(),
+    })
+    .strict(),
+
+  mossBotCardDelete: z
+    .object({
+      boardId: z.string().min(1).max(120).optional(),
+      cardId: z.string().min(1).max(120),
+    })
+    .strict(),
+
+  mossBotLinkToggle: z
+    .object({
+      boardId: z.string().min(1).max(120).optional(),
+      fromId: z.string().min(1).max(120),
+      toId: z.string().min(1).max(120),
+      label: z.string().max(80).optional(),
+    })
+    .strict(),
+
+  mossBotImportImage: z
+    .object({
+      path: pathLike,
+    })
+    .strict(),
+
+  mossBotTemplateSave: z
+    .object({
+      id: z.string().trim().min(1).max(80).optional(),
+      name: z.string().trim().min(1).max(60),
+      badge: z.string().trim().min(1).max(32),
+      tone: z.enum(['surface', 'accent', 'ok', 'warn', 'danger']).optional(),
+      fields: z
+        .array(
+          z
+            .object({
+              label: z.string().trim().min(1).max(60),
+              placeholder: z.string().max(120).optional(),
+              multiline: z.boolean().optional(),
+            })
+            .strict(),
+        )
+        .max(20),
+      defaultBody: z.string().max(10_000).optional(),
+    })
+    .strict(),
+
+  mossBotTemplateDelete: z
+    .object({
+      id: z.string().trim().min(1).max(80),
+    })
+    .strict(),
+
+  mossBotSkillSave: z
+    .object({
+      slug: z.string().trim().min(1).max(80).optional(),
+      name: z.string().trim().min(1).max(80),
+      description: z.string().trim().min(1).max(240),
+      content: z.string().trim().min(1).max(40_000),
+      enabled: z.boolean().optional(),
+    })
+    .strict(),
+
+  mossBotSkillToggle: z
+    .object({
+      slug: z.string().trim().min(1).max(80),
+      enabled: z.boolean(),
+    })
+    .strict(),
+
+  mossBotSkillDelete: z
+    .object({
+      slug: z.string().trim().min(1).max(80),
+    })
+    .strict(),
+
+  mossBotPermissionSet: z
+    .object({
+      mode: z.enum(['readonly', 'plan', 'confirm', 'auto']),
+    })
+    .strict(),
+
+  mossBotMemorySaveProfile: z
+    .object({
+      profile: z.string().max(20_000),
+    })
+    .strict(),
+
+  mossBotMemorySaveTopic: z
+    .object({
+      slug: z.string().trim().min(1).max(120).optional(),
+      title: z.string().trim().min(1).max(120),
+      content: z.string().max(40_000),
+    })
+    .strict(),
+
+  mossBotMemoryForgetTopic: z
+    .object({
+      slug: z.string().trim().min(1).max(120),
+    })
+    .strict(),
+
+  mossBotResolveApproval: z
+    .object({
+      id: z.string().min(1).max(120),
+      decision: z.enum(['approve', 'reject']),
+    })
+    .strict(),
+
+  mossBotEventsSince: z
+    .object({
+      seq: z.number().int().min(0).default(0),
+    })
+    .strict(),
 }
 
 export type Schemas = typeof schemas

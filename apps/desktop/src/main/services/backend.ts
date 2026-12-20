@@ -122,8 +122,8 @@ export async function startBackend(): Promise<BackendInfo> {
   info = await ready
   if (info.ready) {
     unsubscribe = onEmit((channel, payload) => {
-      // Local agent conversations and approval requests must never reach LAN clients.
-      if (channel === Events.agentHubEvent || channel === Events.capabilityApproval) return
+      // Local agent and Moss Bot conversations and approval requests must never reach LAN clients.
+      if (channel === Events.agentHubEvent || channel === Events.mossBotEvent || channel === Events.capabilityApproval) return
       try {
         child?.postMessage({ type: 'event', channel, payload })
       } catch {
