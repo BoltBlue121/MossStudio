@@ -87,6 +87,9 @@ const nativeMemoryUpdateProfileSchema = z
     clear: z.boolean().optional(),
   })
   .strict()
+  .refine((value) => value.clear === true || (typeof value.text === 'string' && value.text.trim().length > 0), {
+    message: '请提供非空创作画像内容，或明确设置 clear: true 以清空',
+  })
 const nativeMemoryForgetSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('topic'), slug: z.string().trim().min(1).max(120) }).strict(),
   z.object({ kind: z.literal('lesson'), id: z.string().regex(/^les-[a-z0-9-]{1,32}$/, '经验编号无效') }).strict(),
@@ -99,7 +102,6 @@ const nativeSkillManageSchema = z.discriminatedUnion('action', [
       name: z.string().trim().min(1).max(80),
       description: z.string().trim().min(1).max(240),
       content: z.string().trim().min(1).max(40_000),
-      enabled: z.boolean().optional(),
     })
     .strict(),
   z.object({ action: z.literal('toggle'), slug: z.string().trim().min(1).max(80), enabled: z.boolean() }).strict(),
@@ -836,7 +838,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
       execute: async (args, ctx) => {
         assertNotAborted(ctx.signal)
         const parsed = nativeMemoryUpdateProfileSchema.parse(args)
-        const nextText = parsed.clear ? '' : (parsed.text ?? '')
+        const nextText = parsed.clear === true ? '' : parsed.text!.trim()
         const blocked = await guardSelfEdit(
           {
             actionId: 'moss_bot.self_edit.memory.profile',
@@ -926,7 +928,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
       name: 'moss_bot_skill_manage',
       label: '管理自定义与提炼技能',
       description:
-        '仅在用户开启「编辑模式」后可用：保存/修订、启停或删除自定义与记忆提炼技能（严禁编辑或删除内置技能内容；启用提炼草稿需用户审批）。',
+        '仅在用户开启「编辑模式」后可用：保存/修订（始终存为停用草稿，需单独 toggle 审批启用）、启停或删除自定义与记忆提炼技能（严禁编辑或删除内置技能内容）。',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -937,7 +939,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
           name: { type: 'string' },
           description: { type: 'string' },
           content: { type: 'string' },
-          enabled: { type: 'boolean' },
+          enabled: { type: 'boolean', description: '仅用于 toggle 操作；save 始终存为停用草稿' },
         },
       },
       loadMode: 'essential',
@@ -963,7 +965,9 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
             argsPreview: JSON.stringify({
               action: parsed.action,
               slug: targetSlug,
-              ...(parsed.action === 'save' ? { name: parsed.name, description: parsed.description } : {}),
+              ...(parsed.action === 'save'
+                ? { name: parsed.name, description: parsed.description, contentPreview: parsed.content.slice(0, 300), enabled: false }
+                : {}),
               ...(parsed.action === 'toggle' ? { enabled: parsed.enabled } : {}),
             }),
             planPreview: parsed,
@@ -978,8 +982,8 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
               name: parsed.name,
               description: parsed.description,
               content: parsed.content,
-              // New skills or edited drafts stay disabled until explicitly enabled by the user.
-              enabled: parsed.enabled ?? false,
+              // Always save as a disabled draft so enabling requires a separate explicit `toggle` approval.
+              enabled: false,
             },
             options.dispatcher,
           )

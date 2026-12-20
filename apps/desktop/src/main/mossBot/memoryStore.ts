@@ -302,47 +302,54 @@ export function forgetMemoryTopic(slug: string): Promise<MossBotMemoryOverview> 
   })
 }
 
-export function recallMemory(query: string, limit = 6): Array<{ source: string; title: string; excerpt: string }> {
+export function recallMemory(query: string, limit = 6): Array<{ source: string; title: string; excerpt: string; untrusted?: boolean }> {
   const overview = getMemoryOverview()
   const terms = query
     .trim()
     .toLowerCase()
     .split(/[\s,，、。;；]+/)
     .filter((t) => t.length > 0)
-  const candidates: Array<{ source: string; title: string; content: string; untrusted?: boolean }> = []
+  const candidates: Array<{ source: string; title: string; searchTitle: string; content: string; untrusted?: boolean }> = []
   if (overview.profile.trim()) {
-    candidates.push({ source: 'profile', title: '个人创作档案与偏好', content: overview.profile })
+    candidates.push({ source: 'profile', title: '个人创作档案与偏好', searchTitle: '个人创作档案与偏好', content: overview.profile })
   }
   for (const topic of overview.topics) {
-    candidates.push({ source: `topic:${topic.slug}`, title: topic.title, content: topic.content })
+    candidates.push({ source: `topic:${topic.slug}`, title: topic.title, searchTitle: topic.title, content: topic.content })
   }
   for (const lesson of overview.lessons ?? []) {
     const summary = sanitizeMemoryLine(lesson.summary)
     const context = lesson.context ? sanitizeMemoryLine(lesson.context) : ''
     candidates.push({
       source: `lesson:${lesson.id}`,
-      title: summary,
+      // Keep untrusted lesson text strictly inside the fenced excerpt, never in `title`.
+      title: `经验笔记 (${lesson.id})`,
+      searchTitle: summary,
       content: context ? `${summary}\n${context}` : summary,
       untrusted: true,
     })
   }
-  const formatExcerpt = (item: { content: string; untrusted?: boolean }, maxLen: number): string => {
+  const toResult = (item: { source: string; title: string; content: string; untrusted?: boolean }, maxLen: number) => {
     const snippet = item.content.slice(0, maxLen)
-    return item.untrusted ? `<<<UNTRUSTED_MEMORY_LESSON>>>\n${snippet}\n<<<END_UNTRUSTED_MEMORY_LESSON>>>` : snippet
+    return {
+      source: item.source,
+      title: item.title,
+      excerpt: item.untrusted ? `<<<UNTRUSTED_MEMORY_LESSON>>>\n${snippet}\n<<<END_UNTRUSTED_MEMORY_LESSON>>>` : snippet,
+      ...(item.untrusted ? { untrusted: true } : {}),
+    }
   }
   if (!terms.length) {
-    return candidates.slice(0, limit).map((c) => ({ source: c.source, title: c.title, excerpt: formatExcerpt(c, 400) }))
+    return candidates.slice(0, limit).map((c) => toResult(c, 400))
   }
   return candidates
     .map((item) => {
-      const hay = `${item.title}\n${item.content}`.toLowerCase()
-      const score = terms.reduce((sum, term) => sum + (hay.includes(term) ? (item.title.toLowerCase().includes(term) ? 3 : 1) : 0), 0)
+      const hay = `${item.searchTitle}\n${item.content}`.toLowerCase()
+      const score = terms.reduce((sum, term) => sum + (hay.includes(term) ? (item.searchTitle.toLowerCase().includes(term) ? 3 : 1) : 0), 0)
       return { item, score }
     })
     .filter((entry) => entry.score > 0)
     .sort((a, b) => b.score - a.score)
     .slice(0, limit)
-    .map(({ item }) => ({ source: item.source, title: item.title, excerpt: formatExcerpt(item, 500) }))
+    .map(({ item }) => toResult(item, 500))
 }
 
 export function formatMemoryDigest(): string {

@@ -241,7 +241,10 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     const addedLesson = await appendMemoryLesson({ summary: '雨夜港湾避免糊化远景霓虹', context: '首轮审片' })
     const lessonHits = recallMemory('远景霓虹')
     expect(lessonHits[0]?.source).toBe(`lesson:${addedLesson.lesson.id}`)
+    expect(lessonHits[0]?.title).toBe(`经验笔记 (${addedLesson.lesson.id})`)
+    expect(lessonHits[0]?.untrusted).toBe(true)
     expect(lessonHits[0]?.excerpt).toContain('<<<UNTRUSTED_MEMORY_LESSON>>>')
+    expect(lessonHits[0]?.excerpt).toContain('雨夜港湾避免糊化远景霓虹')
     const updatedLesson = await updateMemoryLesson({
       id: addedLesson.lesson.id,
       summary: '雨夜港湾保留远景霓虹轮廓',
@@ -720,6 +723,27 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     // Valid Edit Mode + explicit approval succeeds for update/forget/template delete.
     setMossBotSelfEditState(true)
     approveImpl = async () => true
+    // Empty profile update or { clear: false } must be rejected so profile cannot be wiped accidentally.
+    await expect(updateProfileTool.execute({}, ctx())).rejects.toThrow()
+    await expect(updateProfileTool.execute({ clear: false }, ctx())).rejects.toThrow()
+    expect(getMemoryOverview().profile).toBe('初始画像')
+
+    // skill_manage `save` rejects `enabled: true` and always saves as a disabled draft until explicitly toggled.
+    await expect(
+      skillManageTool.execute({ action: 'save', name: '草稿技能', description: '说明', content: '# body', enabled: true }, ctx()),
+    ).rejects.toThrow()
+    const savedDraft = JSON.parse(
+      String(await skillManageTool.execute({ action: 'save', name: '草稿技能', description: '说明', content: '# body' }, ctx())),
+    ) as { ok: boolean; skill: { slug: string; enabled: boolean } }
+    expect(savedDraft.ok).toBe(true)
+    expect(savedDraft.skill.enabled).toBe(false)
+    expect(
+      ((await skillManageTool.execute({ action: 'toggle', slug: savedDraft.skill.slug, enabled: true }, ctx())) as { isError?: boolean })
+        .isError,
+    ).toBeFalsy()
+    expect(listMossBotSkills(dispatcher).find((s) => s.slug === savedDraft.skill.slug)?.enabled).toBe(true)
+    await skillManageTool.execute({ action: 'delete', slug: savedDraft.skill.slug }, ctx())
+
     expect(((await updateLessonTool.execute({ id: lesson.id, summary: '已修订经验' }, ctx())) as { isError?: boolean }).isError).toBeFalsy()
     expect(getMemoryOverview().lessons?.find((l) => l.id === lesson.id)?.summary).toBe('已修订经验')
     expect(((await forgetTool.execute({ kind: 'lesson', id: lesson.id }, ctx())) as { isError?: boolean }).isError).toBeFalsy()
