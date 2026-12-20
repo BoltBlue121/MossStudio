@@ -49,6 +49,8 @@ export const Ipc = {
   mossBotImportImage: 'moss-bot:import-image',
   mossBotTemplateSave: 'moss-bot:template-save',
   mossBotTemplateDelete: 'moss-bot:template-delete',
+  mossBotTemplateOverrideSave: 'moss-bot:template-override-save',
+  mossBotTemplateOverrideReset: 'moss-bot:template-override-reset',
   mossBotSkillSave: 'moss-bot:skill-save',
   mossBotSkillDistill: 'moss-bot:skill-distill',
   mossBotSkillToggle: 'moss-bot:skill-toggle',

@@ -467,6 +467,10 @@ export function registerIpc(): void {
   })
   handleMossBot(Ipc.mossBotTemplateSave, schemas.mossBotTemplateSave, (input) => mossBotTemplates.save(input))
   handleMossBot(Ipc.mossBotTemplateDelete, schemas.mossBotTemplateDelete, ({ id }) => mossBotTemplates.remove(id))
+  handleMossBot(Ipc.mossBotTemplateOverrideSave, schemas.mossBotTemplateOverrideSave, ({ id, ...patch }) =>
+    mossBotTemplates.saveOverride(id, patch),
+  )
+  handleMossBot(Ipc.mossBotTemplateOverrideReset, schemas.mossBotTemplateOverrideReset, ({ id }) => mossBotTemplates.resetOverride(id))
   handleMossBot(Ipc.mossBotSkillSave, schemas.mossBotSkillSave, (input) => mossBotSkills.save(input, capabilities))
   handleMossBot(Ipc.mossBotSkillDistill, schemas.mossBotSkillDistill, (input) => mossBotSkills.distill(input, capabilities))
   handleMossBot(Ipc.mossBotSkillToggle, schemas.mossBotSkillToggle, ({ slug, enabled }) =>

@@ -1262,6 +1262,38 @@ export const schemas = {
     })
     .strict(),
 
+  mossBotTemplateOverrideSave: z
+    .object({
+      id: z.string().trim().min(1).max(80),
+      name: z.string().trim().min(1).max(60).optional(),
+      badge: z.string().trim().min(1).max(32).optional(),
+      tone: z.enum(['surface', 'accent', 'ok', 'warn', 'danger']).optional(),
+      description: z.string().max(160).optional(),
+      icon: z.string().trim().min(1).max(40).optional(),
+      hidden: z.boolean().optional(),
+      fields: z
+        .array(
+          z
+            .object({
+              label: z.string().trim().min(1).max(60),
+              placeholder: z.string().max(120).optional(),
+              multiline: z.boolean().optional(),
+              fieldType: z.enum(['text', 'textarea', 'tags', 'checklist']).optional(),
+            })
+            .strict(),
+        )
+        .max(20)
+        .optional(),
+      defaultBody: z.string().max(10_000).optional(),
+    })
+    .strict(),
+
+  mossBotTemplateOverrideReset: z
+    .object({
+      id: z.string().trim().min(1).max(80),
+    })
+    .strict(),
+
   mossBotSkillSave: z
     .object({
       slug: z.string().trim().min(1).max(80).optional(),

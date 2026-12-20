@@ -1295,6 +1295,31 @@ const cases = {
     rejects: { blank: { id: ' ' }, extra: { id: 'tpl-1', force: true } },
   },
 
+  mossBotTemplateOverrideSave: {
+    valid: { id: 'tpl-studio-gen', hidden: true },
+    accepts: {
+      'with presentation': {
+        id: 'tpl-studio-gen',
+        name: '我的配方',
+        badge: '配方',
+        tone: 'accent',
+        description: '自定义说明',
+        fields: [{ label: '提示词', multiline: true, fieldType: 'textarea' }],
+      },
+    },
+    rejects: {
+      blank: { id: ' ' },
+      'immutable featureId': { id: 'tpl-studio-gen', featureId: 'studio.runs' },
+      'immutable category': { id: 'tpl-studio-gen', category: 'custom' },
+      extra: { id: 'tpl-studio-gen', extra: true },
+    },
+  },
+
+  mossBotTemplateOverrideReset: {
+    valid: { id: 'tpl-studio-gen' },
+    rejects: { blank: { id: ' ' }, extra: { id: 'tpl-studio-gen', all: true } },
+  },
+
   mossBotSkillSave: {
     valid: { name: '角色一致性', description: '检查发色与服装锚点', content: '# 规则\n保持发色一致' },
     accepts: {
@@ -1458,6 +1483,8 @@ const STRICT = new Set<keyof Schemas>([
   'mossBotImportImage',
   'mossBotTemplateSave',
   'mossBotTemplateDelete',
+  'mossBotTemplateOverrideSave',
+  'mossBotTemplateOverrideReset',
   'mossBotSkillSave',
   'mossBotSkillDistill',
   'mossBotSkillToggle',

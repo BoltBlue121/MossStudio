@@ -54,6 +54,10 @@ export interface MossBotStickyTemplateField {
   fieldType?: MossBotStickyFieldType
 }
 
+export type MossBotStickyTemplateCategory = 'studio' | 'bot' | 'custom'
+export type MossBotManagementPanel = 'memory' | 'skills' | 'templates' | 'console'
+export type MossBotFeatureFlag = 'externalImageEditEnabled' | 'gbcEnabled' | 'trainingEnabled' | 'remoteHostsEnabled'
+
 export interface MossBotStickyTemplate {
   id: string
   name: string
@@ -61,6 +65,15 @@ export interface MossBotStickyTemplate {
   tone: MossBotStickyTone
   description?: string
   icon?: string
+  category?: MossBotStickyTemplateCategory
+  /** Immutable capability pack or app surface represented by a built-in sticky kind. */
+  featureId?: string
+  /** Optional feature flag gating the backing MossStudio feature. */
+  featureFlag?: MossBotFeatureFlag
+  /** When true, hidden from the dock quick-create picker (still usable & editable in manager). */
+  hidden?: boolean
+  /** True when a built-in sticky kind currently carries a persisted user presentation override. */
+  hasOverride?: boolean
   fields: MossBotStickyTemplateField[]
   defaultBody?: string
   builtin?: boolean

@@ -9,115 +9,271 @@ import { pushMossBotEvent } from './stateStore'
 const MAX_CUSTOM_TEMPLATES = 40
 const VALID_TONES = new Set<MossBotStickyTone>(['surface', 'accent', 'ok', 'warn', 'danger'])
 
+/** Legacy built-in IDs mapped to their canonical replacements so older boards stay 100% readable. */
+export const LEGACY_TEMPLATE_ALIASES: Readonly<Record<string, string>> = {
+  'tpl-character': 'tpl-studio-gen',
+  'tpl-storyboard': 'tpl-studio-regions',
+  'tpl-palette': 'tpl-studio-style',
+  'tpl-style-mood': 'tpl-studio-style',
+  'tpl-scene-brief': 'tpl-studio-wire',
+  'tpl-review-note': 'tpl-review',
+}
+
 export const BUILTIN_STICKY_TEMPLATES: readonly MossBotStickyTemplate[] = [
+  // ---- 11 real MossStudio capability stickies ----
   {
-    id: 'tpl-character',
-    name: '角色设定',
-    badge: '角色卡',
+    id: 'tpl-studio-gen',
+    name: '画面配方',
+    badge: '生成',
     tone: 'accent',
-    icon: 'user',
-    description: '固化角色外貌、服装、配色与触发词锚点',
+    icon: 'sparkles',
+    category: 'studio',
+    featureId: 'studio.board.cards',
+    description: '对应画板出图卡片：描述、尺寸、步数与模型，一键新建画面或应用到选中画面',
     builtin: true,
     fields: [
-      { label: '外貌特征', placeholder: '发型、瞳色、体型、标志性细节' },
-      { label: '服装配饰', placeholder: '主服装、配色、道具与材质' },
-      { label: '气质氛围', placeholder: '表情、情绪、画面风格倾向' },
-      { label: '触发词 / LoRA', placeholder: '可选触发词或常用权重', fieldType: 'tags' },
+      { label: '画面描述', placeholder: '主体、场景、光影与构图（建议英文）', multiline: true, fieldType: 'textarea' },
+      { label: '画幅尺寸', placeholder: '如 1024×1024 或 832×1216' },
+      { label: '模型 / 步数', placeholder: '如 base · 20 步' },
+      { label: '避开内容', placeholder: '不希望出现的元素或备注' },
     ],
   },
   {
-    id: 'tpl-storyboard',
-    name: '分镜镜头',
-    badge: '分镜',
+    id: 'tpl-studio-regions',
+    name: '空间布局',
+    badge: '区域',
     tone: 'warn',
     icon: 'clapperboard',
-    description: '规划景别、机位、动作与镜头衔接节拍',
+    category: 'studio',
+    featureId: 'studio.board.regions',
+    description: '对应区域控制与文字框：人物/物体位置与画面精确文字内容',
     builtin: true,
     fields: [
-      { label: '景别机位', placeholder: '如特写、低角度仰拍、35mm' },
-      { label: '主体动作', placeholder: '角色姿态、视线方向、互动' },
-      { label: '光影环境', placeholder: '时间段、光源、色温与天气' },
-      { label: '镜头备注', placeholder: '情绪节拍或衔接要求', multiline: true, fieldType: 'textarea' },
+      { label: '主体站位', placeholder: '前景/中景/背景人物与动作位置', multiline: true, fieldType: 'textarea' },
+      { label: '物体布局', placeholder: '关键道具或环境区块范围', multiline: true, fieldType: 'textarea' },
+      { label: '画面文字', placeholder: '需要准确渲染的标题或对白' },
+      { label: '景别机位', placeholder: '特写 / 中景 / 低角度仰拍' },
+    ],
+  },
+  {
+    id: 'tpl-studio-style',
+    name: '风格与 LoRA',
+    badge: '风格',
+    tone: 'accent',
+    icon: 'palette',
+    category: 'studio',
+    featureId: 'studio.cards.create_style',
+    description: '对应风格卡片与 LoRA 列表：共享画风描述、配色与触发词权重',
+    builtin: true,
+    fields: [
+      { label: '共享画风', placeholder: '笔触、色调与质感描述', multiline: true, fieldType: 'textarea' },
+      { label: 'LoRA 与权重', placeholder: '如 cel-shade:0.8', fieldType: 'tags' },
+      { label: '主辅配色', placeholder: '如冷蓝暗部 + 暖橙高光' },
+      { label: '触发词', placeholder: '可选触发词列表', fieldType: 'tags' },
+    ],
+  },
+  {
+    id: 'tpl-studio-upscale',
+    name: '高清放大',
+    badge: '放大',
+    tone: 'ok',
+    icon: 'maximize',
+    category: 'studio',
+    featureId: 'studio.cards.create_upscale',
+    description: '对应放大节点：设置 1.5x/2x 倍率、重绘幅度与源画面',
+    builtin: true,
+    fields: [
+      { label: '放大倍率', placeholder: '1.5 或 2' },
+      { label: '重绘幅度', placeholder: '0.25 贴近 / 0.4 适中 / 0.55 更多细节' },
+      { label: '源画面', placeholder: '选中画板上有图的卡片' },
+      { label: '细节要求', placeholder: '可选补充描述' },
+    ],
+  },
+  {
+    id: 'tpl-studio-wire',
+    name: '参考与连线',
+    badge: '参考',
+    tone: 'surface',
+    icon: 'link',
+    category: 'studio',
+    featureId: 'studio.board.wires',
+    description: '对应输入连线与作品库选图：起始图、控制图、参考图与风格连接',
+    builtin: true,
+    fields: [
+      { label: '连线角色', placeholder: 'init / control / reference / style' },
+      { label: '控制类型', placeholder: 'depth / canny / pose（控制图用）' },
+      { label: '重绘强度', placeholder: '0–1，起始图默认 0.6' },
+      { label: '参考说明', placeholder: '需要借鉴构图、配色还是姿态' },
+    ],
+  },
+  {
+    id: 'tpl-image-edit',
+    name: '外接重绘',
+    badge: '重绘',
+    tone: 'danger',
+    icon: 'wand',
+    category: 'studio',
+    featureId: 'image.edit',
+    featureFlag: 'externalImageEditEnabled',
+    description: '对应外接重绘渠道：指定源图、编辑指令与重绘目标（可能产生外部费用）',
+    builtin: true,
+    fields: [
+      { label: '修改指令', placeholder: '清晰描述要重绘或替换的局部内容', multiline: true, fieldType: 'textarea' },
+      { label: '源图说明', placeholder: '项目内或作品库图片路径/标题' },
+      { label: '渠道偏好', placeholder: '留空使用默认首渠道' },
+    ],
+  },
+  {
+    id: 'tpl-gbc-parse',
+    name: '看图拆区域',
+    badge: '解析',
+    tone: 'warn',
+    icon: 'scan',
+    category: 'studio',
+    featureId: 'studio.gbc.parse',
+    featureFlag: 'gbcEnabled',
+    description: '对应 KohakuGBC 拆图：选择检测器、程序与控制预设生成区域框',
+    builtin: true,
+    fields: [
+      { label: '检测器', placeholder: 'sam3（插画）或 owlv2（照片）' },
+      { label: '解析模式', placeholder: 'standard 单图 / nest 多格' },
+      { label: '输出预设', placeholder: 'small / mid / large' },
+      { label: '目标去向', placeholder: 'studio 画板 / training 训练集' },
+    ],
+  },
+  {
+    id: 'tpl-manga',
+    name: '漫画连载',
+    badge: '漫画',
+    tone: 'warn',
+    icon: 'book-open',
+    category: 'studio',
+    featureId: 'manga.series',
+    description: '对应漫画页：规划连载系列、分格章节、角色锚点与对白气泡',
+    builtin: true,
+    fields: [
+      { label: '系列 / 章节', placeholder: '如《雾港》第 1 话' },
+      { label: '分格规划', placeholder: '各格景别与剧情推进', multiline: true, fieldType: 'textarea' },
+      { label: '角色锚点', placeholder: '保持一致的发色与服装词', fieldType: 'tags' },
+      { label: '对白气泡', placeholder: '台词与情绪标记', multiline: true, fieldType: 'textarea' },
+    ],
+  },
+  {
+    id: 'tpl-training',
+    name: 'LoRA 训练',
+    badge: '训练',
+    tone: 'ok',
+    icon: 'cpu',
+    category: 'studio',
+    featureId: 'training.jobs',
+    featureFlag: 'trainingEnabled',
+    description: '对应训练页：角色/风格/物体类型、触发词、数据集说明与运行主机',
+    builtin: true,
+    fields: [
+      { label: '训练类型', placeholder: 'character / style / object' },
+      { label: '触发词', placeholder: 'ASCII 字母、数字、_ 或 -' },
+      { label: '数据集备注', placeholder: '图片数量、角度与打标要求', multiline: true, fieldType: 'textarea' },
+      { label: '训练主机 / 档位', placeholder: 'local 或远端主机 · 步数档位' },
+    ],
+  },
+  {
+    id: 'tpl-remote-host',
+    name: '远程算力',
+    badge: '远端',
+    tone: 'surface',
+    icon: 'server',
+    category: 'studio',
+    featureId: 'remote.hosts',
+    featureFlag: 'remoteHostsEnabled',
+    description: '对应远程主机与 Worker 节点：目标主机、GPU 备注与远端 LoRA 清单',
+    builtin: true,
+    fields: [
+      { label: '目标主机', placeholder: 'local 或已配置的 SSH/Worker 主机' },
+      { label: '算力备注', placeholder: '显存、队列与推荐模型' },
+      { label: '远端 LoRA', placeholder: '需要检查或登记的 LoRA', fieldType: 'tags' },
     ],
   },
   {
     id: 'tpl-review',
-    name: '审片对比',
+    name: '审片记录',
     badge: '审片',
     tone: 'ok',
     icon: 'check-circle',
-    description: '记录成图版本对比、缺陷与下一轮修正方案',
+    category: 'studio',
+    featureId: 'system.reviews',
+    description: '对应成图评审记录：版本/任务号、画面观察、缺陷清单与下轮改法',
     builtin: true,
     fields: [
-      { label: '版本 / 种子', placeholder: '模型、LoRA 或 seed 编号' },
-      { label: '满意之处', placeholder: '需要保留的构图、配色或细节' },
-      { label: '待修正问题', placeholder: '手部、比例、穿模或偏题点', multiline: true, fieldType: 'textarea' },
-      { label: '下一轮改法', placeholder: '具体提示词或参数调整' },
+      { label: '版本 / 任务号', placeholder: 'jobId、模型或种子编号' },
+      { label: '画面观察', placeholder: '构图、光影、氛围做得好的地方', multiline: true, fieldType: 'textarea' },
+      { label: '待修问题', placeholder: '手部、比例、穿模或偏题点', multiline: true, fieldType: 'textarea' },
+      { label: '下轮改法', placeholder: '具体描述词、区域或参数调整' },
     ],
   },
+  // ---- 4 Bot management index cards ----
   {
-    id: 'tpl-palette',
-    name: '色板氛围',
-    badge: '色板',
-    tone: 'surface',
-    icon: 'palette',
-    description: '整理主辅色、笔触质感与渲染关键词',
-    builtin: true,
-    fields: [
-      { label: '主色调', placeholder: '如黄昏暖金、雨夜霓虹蓝' },
-      { label: '辅色点缀', placeholder: '高光与局部对比色' },
-      { label: '材质笔触', placeholder: '赛璐璐平涂、厚涂或胶片颗粒' },
-      { label: '参考关键词', placeholder: '风格与渲染描述词', fieldType: 'tags' },
-    ],
-  },
-  {
-    id: 'tpl-style-mood',
-    name: '视觉风格卡',
-    badge: '风格',
+    id: 'tpl-bot-memory',
+    name: '长期记忆页',
+    badge: '记忆',
     tone: 'accent',
-    icon: 'sparkles',
-    description: '沉淀画风方向、光影语言与风格参考词',
+    icon: 'brain',
+    category: 'bot',
+    featureId: 'bot.memory',
+    description: '跨所有项目共享的全局记忆索引卡：点开在左侧直接搜索、编辑或提升为主题',
     builtin: true,
-    fields: [
-      { label: '配色方案', placeholder: '冷暖比例、主对比色与饱和度' },
-      { label: '艺术风格', placeholder: '平涂、厚涂、水彩或赛博胶片' },
-      { label: '光影语言', placeholder: '逆光、丁达尔、霓虹反射' },
-      { label: '参考关键词', placeholder: '可直接复用的风格词组', fieldType: 'tags' },
-    ],
+    fields: [],
   },
   {
-    id: 'tpl-scene-brief',
-    name: '场景设定卡',
-    badge: '场景',
+    id: 'tpl-bot-skills',
+    name: '技能手册页',
+    badge: '技能',
     tone: 'ok',
-    icon: 'map-pin',
-    description: '记录地点空间、时间天气、氛围与关键道具',
+    icon: 'book-marked',
+    category: 'bot',
+    featureId: 'bot.skills',
+    description: '内置规范、记忆提炼草稿与自定义技能索引卡：点开在左侧直接启停与管理',
     builtin: true,
-    fields: [
-      { label: '地点空间', placeholder: '如老港区防波堤、便利店转角' },
-      { label: '时间天气', placeholder: '如梅雨黄昏、晴朗午后、薄雾' },
-      { label: '情绪氛围', placeholder: '宁静、压抑、热闹或复古怀旧' },
-      { label: '关键道具', placeholder: '路灯、招牌、雨伞等画面锚点', multiline: true, fieldType: 'textarea' },
-    ],
+    fields: [],
   },
   {
-    id: 'tpl-review-note',
-    name: '修改批注卡',
-    badge: '批注',
-    tone: 'danger',
-    icon: 'flag',
-    description: '标记画面修改问题、优先级与验收状态',
+    id: 'tpl-bot-templates',
+    name: '便利贴目录页',
+    badge: '种类',
+    tone: 'warn',
+    icon: 'layout-grid',
+    category: 'bot',
+    featureId: 'bot.templates',
+    description: '管理全部 MossStudio 功能便签、Bot 管理页与自定义模板：显隐、编辑与恢复默认',
     builtin: true,
-    fields: [
-      { label: '问题描述', placeholder: '具体需要修正的位置与表现', multiline: true, fieldType: 'textarea' },
-      { label: '优先级', placeholder: '高 / 中 / 低' },
-      { label: '修正方案', placeholder: '局部重绘、调整描述或换种' },
-      { label: '目标状态', placeholder: '待处理 / 修改中 / 已验收' },
-    ],
+    fields: [],
+  },
+  {
+    id: 'tpl-bot-console',
+    name: 'Bot 控制台',
+    badge: '控制',
+    tone: 'surface',
+    icon: 'sliders',
+    category: 'bot',
+    featureId: 'bot.console',
+    description: '查看并切换模型、操作许可模式、会话编辑模式与清空对话',
+    builtin: true,
+    fields: [],
   },
 ]
 
 const BUILTIN_IDS = new Set(BUILTIN_STICKY_TEMPLATES.map((t) => t.id))
+const PROTECTED_IDS = new Set([...BUILTIN_IDS, ...Object.keys(LEGACY_TEMPLATE_ALIASES)])
+
+export interface BuiltinTemplateOverride {
+  name?: string
+  badge?: string
+  tone?: MossBotStickyTone
+  description?: string
+  icon?: string
+  hidden?: boolean
+  fields?: MossBotStickyTemplateField[]
+  defaultBody?: string
+}
 
 let templateWriteChain: Promise<void> = Promise.resolve()
 
@@ -133,23 +289,34 @@ function withTemplateLock<T>(fn: () => Promise<T>): Promise<T> {
 interface StoredTemplates {
   schemaVersion: 1
   templates: MossBotStickyTemplate[]
+  builtinOverrides?: Record<string, BuiltinTemplateOverride>
 }
 
-function readCustomTemplates(): MossBotStickyTemplate[] {
+function readStore(): { templates: MossBotStickyTemplate[]; builtinOverrides: Record<string, BuiltinTemplateOverride> } {
   const file = paths.mossBotTemplates()
-  if (!existsSync(file)) return []
+  if (!existsSync(file)) return { templates: [], builtinOverrides: {} }
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<StoredTemplates>
-    if (parsed.schemaVersion === 1 && Array.isArray(parsed.templates)) {
-      return parsed.templates.filter(
-        (t): t is MossBotStickyTemplate =>
-          Boolean(t) &&
-          typeof t.id === 'string' &&
-          !BUILTIN_IDS.has(t.id) &&
-          typeof t.name === 'string' &&
-          typeof t.badge === 'string' &&
-          Array.isArray(t.fields),
-      )
+    if (parsed.schemaVersion === 1) {
+      const templates = Array.isArray(parsed.templates)
+        ? parsed.templates.filter(
+            (t): t is MossBotStickyTemplate =>
+              Boolean(t) &&
+              typeof t.id === 'string' &&
+              !PROTECTED_IDS.has(t.id) &&
+              typeof t.name === 'string' &&
+              typeof t.badge === 'string' &&
+              Array.isArray(t.fields),
+          )
+        : []
+      const builtinOverrides: Record<string, BuiltinTemplateOverride> = {}
+      if (parsed.builtinOverrides && typeof parsed.builtinOverrides === 'object') {
+        for (const [id, raw] of Object.entries(parsed.builtinOverrides)) {
+          if (!BUILTIN_IDS.has(id) || !raw || typeof raw !== 'object') continue
+          builtinOverrides[id] = raw
+        }
+      }
+      return { templates, builtinOverrides }
     }
   } catch {
     try {
@@ -158,17 +325,56 @@ function readCustomTemplates(): MossBotStickyTemplate[] {
       // ignore if locked
     }
   }
-  return []
+  return { templates: [], builtinOverrides: {} }
 }
 
-async function writeCustomTemplates(templates: readonly MossBotStickyTemplate[]): Promise<void> {
+async function writeStore(
+  templates: readonly MossBotStickyTemplate[],
+  builtinOverrides: Record<string, BuiltinTemplateOverride>,
+): Promise<void> {
   mkdirSync(paths.mossBot(), { recursive: true })
-  const payload: StoredTemplates = { schemaVersion: 1, templates: [...templates] }
+  const payload: StoredTemplates = {
+    schemaVersion: 1,
+    templates: [...templates],
+    ...(Object.keys(builtinOverrides).length ? { builtinOverrides } : {}),
+  }
   await writeFileAtomic(paths.mossBotTemplates(), JSON.stringify(payload, null, 2))
 }
 
+function sanitizeFields(fields: readonly MossBotStickyTemplateField[]): MossBotStickyTemplateField[] {
+  return fields
+    .map((f) => ({
+      label: f.label.trim().slice(0, 60),
+      ...(f.placeholder?.trim() ? { placeholder: f.placeholder.trim().slice(0, 120) } : {}),
+      ...(f.multiline || f.fieldType === 'textarea' ? { multiline: true } : {}),
+      ...(f.fieldType ? { fieldType: f.fieldType } : {}),
+    }))
+    .filter((f) => f.label.length > 0)
+    .slice(0, 20)
+}
+
+function applyBuiltinOverride(base: MossBotStickyTemplate, override?: BuiltinTemplateOverride): MossBotStickyTemplate {
+  const cloned: MossBotStickyTemplate = { ...base, fields: base.fields.map((f) => ({ ...f })) }
+  if (!override || !Object.keys(override).length) return cloned
+  return {
+    ...cloned,
+    ...(override.name?.trim() ? { name: override.name.trim().slice(0, 60) } : {}),
+    ...(override.badge?.trim() ? { badge: override.badge.trim().slice(0, 32) } : {}),
+    ...(override.tone && VALID_TONES.has(override.tone) ? { tone: override.tone } : {}),
+    ...(override.description !== undefined ? { description: override.description.trim().slice(0, 160) } : {}),
+    ...(override.icon?.trim() ? { icon: override.icon.trim().slice(0, 40) } : {}),
+    ...(override.hidden !== undefined ? { hidden: Boolean(override.hidden) } : {}),
+    ...(Array.isArray(override.fields) ? { fields: sanitizeFields(override.fields) } : {}),
+    ...(override.defaultBody !== undefined ? { defaultBody: override.defaultBody.slice(0, 10_000) } : {}),
+    hasOverride: true,
+  }
+}
+
 export function listStickyTemplates(): MossBotStickyTemplate[] {
-  return [...BUILTIN_STICKY_TEMPLATES.map((t) => ({ ...t, fields: t.fields.map((f) => ({ ...f })) })), ...readCustomTemplates()]
+  const { templates, builtinOverrides } = readStore()
+  const builtins = BUILTIN_STICKY_TEMPLATES.map((t) => applyBuiltinOverride(t, builtinOverrides[t.id]))
+  const customs = templates.map((t) => ({ ...t, category: 'custom' as const, builtin: false }))
+  return [...builtins, ...customs]
 }
 
 export function saveStickyTemplate(input: {
@@ -182,10 +388,10 @@ export function saveStickyTemplate(input: {
   defaultBody?: string
 }): Promise<{ template: MossBotStickyTemplate; templates: MossBotStickyTemplate[] }> {
   return withTemplateLock(async () => {
-    const custom = readCustomTemplates()
+    const { templates: custom, builtinOverrides } = readStore()
     const requestedId = input.id?.trim()
-    if (requestedId && BUILTIN_IDS.has(requestedId)) {
-      throw codedError('E_TEMPLATE_BUILTIN', '内置模板不能直接覆盖，请另存为新模板')
+    if (requestedId && PROTECTED_IDS.has(requestedId)) {
+      throw codedError('E_TEMPLATE_BUILTIN', '内置便利贴种类不能直接覆盖，请另存为新种类或使用种类编辑功能')
     }
     const id = requestedId && /^[a-zA-Z0-9_-]{1,80}$/.test(requestedId) ? requestedId : `tpl-${randomUUID().slice(0, 8)}`
     const idx = custom.findIndex((t) => t.id === id)
@@ -197,30 +403,64 @@ export function saveStickyTemplate(input: {
       name: input.name.trim().slice(0, 60) || '自定义模板',
       badge: input.badge.trim().slice(0, 32) || '自定义',
       tone: input.tone && VALID_TONES.has(input.tone) ? input.tone : 'surface',
+      category: 'custom',
       ...(input.description?.trim() ? { description: input.description.trim().slice(0, 160) } : {}),
       ...(input.icon?.trim() ? { icon: input.icon.trim().slice(0, 40) } : {}),
-      fields: input.fields
-        .map((f) => ({
-          label: f.label.trim().slice(0, 60),
-          ...(f.placeholder?.trim() ? { placeholder: f.placeholder.trim().slice(0, 120) } : {}),
-          ...(f.multiline || f.fieldType === 'textarea' ? { multiline: true } : {}),
-          ...(f.fieldType ? { fieldType: f.fieldType } : {}),
-        }))
-        .filter((f) => f.label.length > 0)
-        .slice(0, 20),
+      fields: sanitizeFields(input.fields),
       ...(input.defaultBody?.trim() ? { defaultBody: input.defaultBody.slice(0, 10_000) } : {}),
     }
     const next = idx >= 0 ? custom.map((t, i) => (i === idx ? template : t)) : [template, ...custom]
-    await writeCustomTemplates(next)
+    await writeStore(next, builtinOverrides)
     return { template, templates: listStickyTemplates() }
   })
 }
 
 export function deleteStickyTemplate(id: string): Promise<MossBotStickyTemplate[]> {
   return withTemplateLock(async () => {
-    if (BUILTIN_IDS.has(id)) throw codedError('E_TEMPLATE_BUILTIN', '内置模板不能删除')
-    const next = readCustomTemplates().filter((t) => t.id !== id)
-    await writeCustomTemplates(next)
+    if (PROTECTED_IDS.has(id)) throw codedError('E_TEMPLATE_BUILTIN', '内置便利贴种类不能删除，可在种类管理中隐藏')
+    const { templates: custom, builtinOverrides } = readStore()
+    const next = custom.filter((t) => t.id !== id)
+    await writeStore(next, builtinOverrides)
+    return listStickyTemplates()
+  })
+}
+
+/** Human-only sparse override for built-in sticky presentation/default fields (immutable bindings stay intact). */
+export function saveBuiltinTemplateOverride(
+  id: string,
+  patch: BuiltinTemplateOverride,
+): Promise<{ template: MossBotStickyTemplate; templates: MossBotStickyTemplate[] }> {
+  return withTemplateLock(async () => {
+    if (!BUILTIN_IDS.has(id)) throw codedError('E_TEMPLATE_NOT_FOUND', '找不到这个内置便利贴种类')
+    const { templates: custom, builtinOverrides } = readStore()
+    const current = builtinOverrides[id] ?? {}
+    const nextOverride: BuiltinTemplateOverride = {
+      ...current,
+      ...(patch.name !== undefined ? { name: patch.name.trim().slice(0, 60) } : {}),
+      ...(patch.badge !== undefined ? { badge: patch.badge.trim().slice(0, 32) } : {}),
+      ...(patch.tone !== undefined && VALID_TONES.has(patch.tone) ? { tone: patch.tone } : {}),
+      ...(patch.description !== undefined ? { description: patch.description.trim().slice(0, 160) } : {}),
+      ...(patch.icon !== undefined ? { icon: patch.icon.trim().slice(0, 40) } : {}),
+      ...(patch.hidden !== undefined ? { hidden: Boolean(patch.hidden) } : {}),
+      ...(patch.fields !== undefined ? { fields: sanitizeFields(patch.fields) } : {}),
+      ...(patch.defaultBody !== undefined ? { defaultBody: patch.defaultBody.slice(0, 10_000) } : {}),
+    }
+    const nextOverrides = { ...builtinOverrides, [id]: nextOverride }
+    await writeStore(custom, nextOverrides)
+    const templates = listStickyTemplates()
+    const template = templates.find((t) => t.id === id)!
+    return { template, templates }
+  })
+}
+
+export function resetBuiltinTemplateOverride(id: string): Promise<MossBotStickyTemplate[]> {
+  return withTemplateLock(async () => {
+    if (!BUILTIN_IDS.has(id)) throw codedError('E_TEMPLATE_NOT_FOUND', '找不到这个内置便利贴种类')
+    const { templates: custom, builtinOverrides } = readStore()
+    if (!(id in builtinOverrides)) return listStickyTemplates()
+    const nextOverrides = { ...builtinOverrides }
+    delete nextOverrides[id]
+    await writeStore(custom, nextOverrides)
     return listStickyTemplates()
   })
 }
@@ -233,6 +473,16 @@ export const mossBotTemplates = {
   },
   async remove(id: string) {
     const templates = await deleteStickyTemplate(id)
+    pushMossBotEvent({ kind: 'templates-updated', templates })
+    return templates
+  },
+  async saveOverride(id: string, patch: BuiltinTemplateOverride) {
+    const res = await saveBuiltinTemplateOverride(id, patch)
+    pushMossBotEvent({ kind: 'templates-updated', templates: res.templates })
+    return res
+  },
+  async resetOverride(id: string) {
+    const templates = await resetBuiltinTemplateOverride(id)
     pushMossBotEvent({ kind: 'templates-updated', templates })
     return templates
   },
