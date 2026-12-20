@@ -12,6 +12,7 @@ import { mergeLoraMeta } from './services/loraProfiles'
 import { resolveAdapterFile } from './services/models'
 import type { CapabilityId } from '@shared/capabilities'
 import { createBuiltinMainDispatcher, listCapabilityAudit } from './capabilities'
+import { agentPicturePath } from './capabilities/agentPaths'
 import {
   getActiveMcpServer,
   getMcpServerState,
@@ -27,6 +28,21 @@ import { listLoraProfiles, saveLoraProfile, cachedSafetensorsTriggers } from './
 import { isNetworkPath, pathLinksToNetwork } from './lib/localPath'
 import { agentHub, attachCapabilityApproval, capabilityApprovalQueue, stopAgentHub } from './agentHub'
 import { assertExternalAgentsOn, externalAgentsOn } from './externalAgents'
+import {
+  configureMossBotHost,
+  getMossBotState,
+  invalidateMossBotSessions,
+  listMossBotEventsSince,
+  mossBotBoards,
+  mossBotMemory,
+  mossBotSkills,
+  mossBotTemplates,
+  resetMossBotConversation,
+  sendMossBotMessage,
+  setMossBotPermissionModeState,
+  stopMossBot,
+  stopMossBotThread,
+} from './mossBot'
 import { randomUUID } from 'node:crypto'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
 import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs'
@@ -240,6 +256,13 @@ function grantPickedImages(filePaths: readonly string[]): void {
   }
 }
 
+async function assertMossBotImportAllowed(filePath: string): Promise<void> {
+  const exp = pickedImageGrants.get(filePath)
+  if (exp && exp > Date.now()) return
+  // Already inside an authorized local picture root (gallery, project assets, or moss-bot assets).
+  await agentPicturePath(filePath, 'moss-bot')
+}
+
 /** Tool calls are executed by the renderer (it owns the Studio state); main only relays. */
 const pendingToolCalls = new Map<string, { senderId: number; resolve: (result: AiToolResult) => void }>()
 
@@ -419,12 +442,44 @@ export function registerIpc(): void {
   handle(Ipc.imageEditCancel, schemas.imageEditCancel, ({ runId }) => cancelImageEdit(runId))
   const capabilities = createBuiltinMainDispatcher()
   attachCapabilityApproval(capabilities)
+  configureMossBotHost({
+    dispatcher: capabilities,
+    runInRenderer: (call, mode, conversationId) => runToolInStudioWindow(call, mode, conversationId, { silentMount: true }),
+  })
 
-  // 设置 › 功能 › Moss Bot gates scoped approvals for Moss Bot callers.
+  // 设置 › 功能 › Moss Bot gates every channel of the standalone Moss Bot mode and its scoped approvals.
+  handleMossBot(Ipc.mossBotState, null, () => getMossBotState())
+  handleMossBot(Ipc.mossBotSend, schemas.mossBotSend, (input) => sendMossBotMessage(input))
+  handleMossBot(Ipc.mossBotStop, schemas.mossBotStop, ({ threadId }) => stopMossBotThread(threadId))
+  handleMossBot(Ipc.mossBotReset, null, () => resetMossBotConversation())
+  handleMossBot(Ipc.mossBotBoardCreate, schemas.mossBotBoardCreate, ({ title }) => mossBotBoards.create(title))
+  handleMossBot(Ipc.mossBotBoardSelect, schemas.mossBotBoardId, ({ boardId }) => mossBotBoards.select(boardId))
+  handleMossBot(Ipc.mossBotBoardDelete, schemas.mossBotBoardId, ({ boardId }) => mossBotBoards.remove(boardId))
+  handleMossBot(Ipc.mossBotCardUpsert, schemas.mossBotCardUpsert, ({ card, boardId }) => mossBotBoards.upsertCard(card, boardId))
+  handleMossBot(Ipc.mossBotCardDelete, schemas.mossBotCardDelete, ({ cardId, boardId }) => mossBotBoards.deleteCard(cardId, boardId))
+  handleMossBot(Ipc.mossBotLinkToggle, schemas.mossBotLinkToggle, ({ fromId, toId, label, boardId }) =>
+    mossBotBoards.toggleLink(fromId, toId, label, boardId),
+  )
+  handleMossBot(Ipc.mossBotImportImage, schemas.mossBotImportImage, async ({ path }) => {
+    await assertMossBotImportAllowed(path)
+    return mossBotBoards.importImage(path)
+  })
+  handleMossBot(Ipc.mossBotTemplateSave, schemas.mossBotTemplateSave, (input) => mossBotTemplates.save(input))
+  handleMossBot(Ipc.mossBotTemplateDelete, schemas.mossBotTemplateDelete, ({ id }) => mossBotTemplates.remove(id))
+  handleMossBot(Ipc.mossBotSkillSave, schemas.mossBotSkillSave, (input) => mossBotSkills.save(input, capabilities))
+  handleMossBot(Ipc.mossBotSkillToggle, schemas.mossBotSkillToggle, ({ slug, enabled }) =>
+    mossBotSkills.toggle(slug, enabled, capabilities),
+  )
+  handleMossBot(Ipc.mossBotSkillDelete, schemas.mossBotSkillDelete, ({ slug }) => mossBotSkills.remove(slug, capabilities))
+  handleMossBot(Ipc.mossBotPermissionSet, schemas.mossBotPermissionSet, ({ mode }) => setMossBotPermissionModeState(mode))
+  handleMossBot(Ipc.mossBotMemorySaveProfile, schemas.mossBotMemorySaveProfile, ({ profile }) => mossBotMemory.saveProfile(profile))
+  handleMossBot(Ipc.mossBotMemorySaveTopic, schemas.mossBotMemorySaveTopic, (input) => mossBotMemory.saveTopic(input))
+  handleMossBot(Ipc.mossBotMemoryForgetTopic, schemas.mossBotMemoryForgetTopic, ({ slug }) => mossBotMemory.forgetTopic(slug))
   handleMossBot(Ipc.mossBotApprovals, null, () => capabilityApprovalQueue.listPending('moss-bot'))
   handleMossBot(Ipc.mossBotResolveApproval, schemas.mossBotResolveApproval, ({ id, decision }) =>
     capabilityApprovalQueue.resolve(id, decision, ['moss-bot']),
   )
+  handleMossBot(Ipc.mossBotEventsSince, schemas.mossBotEventsSince, ({ seq }) => listMossBotEventsSince(seq))
 
   // 设置 › 功能 › 外部 Agent gates every channel of the MCP server, the 协同 panel and its approvals.
   handleExternal(Ipc.agentHubBackends, null, () => agentHub.backends())
@@ -518,10 +573,27 @@ export function registerIpc(): void {
 
   handle(Ipc.aiProvidersList, null, () => listProviders())
 
-  handle(Ipc.aiProviderSave, schemas.aiProviderSave, (input) => connectProvider(input))
+  handle(Ipc.aiProviderSave, schemas.aiProviderSave, (input) => {
+    const saved = connectProvider(input)
+    const settings = getSettings()
+    if (
+      settings.mossBotEnabled &&
+      (!settings.mossBotProviderId || settings.mossBotProviderId === saved.id || settings.languageProviderId === saved.id)
+    ) {
+      void invalidateMossBotSessions().catch((error: unknown) => console.warn('[moss-bot]', error))
+    }
+    return saved
+  })
 
   handle(Ipc.aiProviderRemove, schemas.projectId, ({ id }) => {
     disconnectProvider(id)
+    const settings = getSettings()
+    if (
+      settings.mossBotEnabled &&
+      (!settings.mossBotProviderId || settings.mossBotProviderId === id || settings.languageProviderId === id)
+    ) {
+      void invalidateMossBotSessions().catch((error: unknown) => console.warn('[moss-bot]', error))
+    }
     return true
   })
 
@@ -856,7 +928,19 @@ export function registerIpc(): void {
       await syncExternalAgents(settings).catch((error: unknown) => console.warn('[mcp]', error))
     }
     if (before.mossBotEnabled && !settings.mossBotEnabled) {
-      capabilityApprovalQueue.clear('moss-bot')
+      await stopMossBot().catch((error: unknown) => console.warn('[moss-bot]', error))
+    } else if (
+      settings.mossBotEnabled &&
+      (before.mossBotProviderId !== settings.mossBotProviderId ||
+        before.languageProviderId !== settings.languageProviderId ||
+        before.mossBotOmpPath !== settings.mossBotOmpPath ||
+        before.externalImageEditEnabled !== settings.externalImageEditEnabled ||
+        before.gbcEnabled !== settings.gbcEnabled ||
+        before.trainingEnabled !== settings.trainingEnabled ||
+        before.remoteHostsEnabled !== settings.remoteHostsEnabled ||
+        before.workerHostsEnabled !== settings.workerHostsEnabled)
+    ) {
+      await invalidateMossBotSessions().catch((error: unknown) => console.warn('[moss-bot]', error))
     }
     if (workerHostsOn(before) && !workerHostsOn(settings)) {
       await stopAllWorkerHostTunnels()

@@ -64,6 +64,7 @@ import { registerIpc, syncExternalAgents } from './ipc'
 import { configurePasswordStore } from './lib/passwordStore'
 import { stopMcpServer } from './mcp'
 import { stopAgentHub } from './agentHub'
+import { stopMossBot } from './mossBot'
 import { configureInstallModeSwitches, registerUninstallIpc, runInstallMode } from './install/app'
 import { applyAppUserModelId } from './install/identity'
 import { acquireAppLock } from './install/singleInstance'
@@ -2016,7 +2017,7 @@ app.on('before-quit', (event) => {
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       await Promise.race([
-        Promise.allSettled([stopMcpServer(), stopAgentHub(), cancelAllRemoteWorkerJobs()]),
+        Promise.allSettled([stopMcpServer(), stopAgentHub(), stopMossBot(), cancelAllRemoteWorkerJobs()]),
         new Promise<void>((resolve) => {
           timer = setTimeout(resolve, QUIT_CLEANUP_MS)
         }),
