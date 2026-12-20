@@ -38,6 +38,8 @@ import {
   conciergePrompt,
   flushMossBotPersistence,
   getMossBotPermissionMode,
+  getMossBotSelfEditEnabled,
+  getMossBotSelfEditGeneration,
   getMossBotStreamCursor,
   listMossBotEventsSince,
   loadMossBotState,
@@ -45,6 +47,7 @@ import {
   pushMossBotEvent,
   replaceMossBotMessage,
   resetMossBotStateStore,
+  setMossBotSelfEditState,
   updateMossBotThread,
   workerPrompt,
 } from './stateStore'
@@ -151,6 +154,7 @@ export async function getMossBotState(): Promise<MossBotState> {
     seq: cursor.seq,
     runtime,
     permissionMode: state.permissionMode,
+    selfEditEnabled: getMossBotSelfEditEnabled(),
     activeThreadId: state.activeThreadId,
     threads: state.threads.map((t) => ({ ...t })),
     messages: mergedMessages,
@@ -314,6 +318,8 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
       role: thread.role,
       boardId,
       getPermissionMode: getMossBotPermissionMode,
+      getSelfEditEnabled: getMossBotSelfEditEnabled,
+      getSelfEditGeneration: getMossBotSelfEditGeneration,
       runInRenderer: boundRendererRunner,
       onBoardChanged: (board, boards) => pushMossBotEvent({ kind: 'board-updated', board, boards }),
       onMemoryChanged: (memory) => pushMossBotEvent({ kind: 'memory-updated', memory }),
@@ -357,6 +363,7 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
       capabilityDirectory: toolBundle.capabilityDirectory,
       skillDirectory: toolBundle.skillDirectory,
       permissionMode: getMossBotPermissionMode(),
+      selfEditEnabled: getMossBotSelfEditEnabled(),
     }
     const rpcArgs = buildOmpRpcArgs({
       providerKey: dirs.providerKey,
@@ -689,6 +696,7 @@ export async function invalidateMossBotSessions(): Promise<void> {
 /** Disable or quit Moss Bot cleanly: kill every `omp` tree, flush state, and drop only `'moss-bot'` approvals. */
 export async function stopMossBot(): Promise<void> {
   lifecycleGen += 1
+  setMossBotSelfEditState(false)
   capabilityApprovalQueue.clear('moss-bot')
   await Promise.all([...sessions.values()].map((slot) => releaseSlot(slot, 'Moss Bot 已停止。')))
   await flushMossBotPersistence()

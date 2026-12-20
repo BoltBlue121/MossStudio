@@ -66,5 +66,17 @@ export function createCapabilityApprovalQueue(options: {
       }
       if (changed || !source) broadcast()
     },
+    clearMatching(predicate: (info: PendingCapabilityApproval) => boolean): void {
+      let changed = false
+      for (const [id, item] of [...pending.entries()]) {
+        if (!predicate(item.info)) continue
+        pending.delete(id)
+        clearTimeout(item.timer)
+        item.release()
+        item.settle(false)
+        changed = true
+      }
+      if (changed) broadcast()
+    },
   }
 }

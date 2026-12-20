@@ -1362,6 +1362,12 @@ const cases = {
     rejects: { unknown: { mode: 'yolo' }, extra: { mode: 'auto', bypassFloor: true } },
   },
 
+  mossBotSelfEditSet: {
+    valid: { enabled: true },
+    accepts: { off: { enabled: false } },
+    rejects: { string: { enabled: 'true' }, extra: { enabled: true, persist: true } },
+  },
+
   mossBotMemorySaveProfile: {
     valid: { profile: '偏好柔和赛璐璐光影' },
     rejects: { extra: { profile: 'a', user: 'x' } },
@@ -1457,6 +1463,7 @@ const STRICT = new Set<keyof Schemas>([
   'mossBotSkillToggle',
   'mossBotSkillDelete',
   'mossBotPermissionSet',
+  'mossBotSelfEditSet',
   'mossBotMemorySaveProfile',
   'mossBotMemorySaveTopic',
   'mossBotMemoryForgetTopic',

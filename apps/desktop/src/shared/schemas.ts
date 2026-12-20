@@ -1305,6 +1305,12 @@ export const schemas = {
     })
     .strict(),
 
+  mossBotSelfEditSet: z
+    .object({
+      enabled: z.boolean(),
+    })
+    .strict(),
+
   mossBotMemorySaveProfile: z
     .object({
       profile: z.string().max(20_000),

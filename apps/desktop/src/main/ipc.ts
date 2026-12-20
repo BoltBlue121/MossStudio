@@ -40,6 +40,7 @@ import {
   resetMossBotConversation,
   sendMossBotMessage,
   setMossBotPermissionModeState,
+  setMossBotSelfEditState,
   stopMossBot,
   stopMossBotThread,
 } from './mossBot'
@@ -473,6 +474,7 @@ export function registerIpc(): void {
   )
   handleMossBot(Ipc.mossBotSkillDelete, schemas.mossBotSkillDelete, ({ slug }) => mossBotSkills.remove(slug, capabilities))
   handleMossBot(Ipc.mossBotPermissionSet, schemas.mossBotPermissionSet, ({ mode }) => setMossBotPermissionModeState(mode))
+  handleMossBot(Ipc.mossBotSelfEditSet, schemas.mossBotSelfEditSet, ({ enabled }) => setMossBotSelfEditState(enabled))
   handleMossBot(Ipc.mossBotMemorySaveProfile, schemas.mossBotMemorySaveProfile, ({ profile }) => mossBotMemory.saveProfile(profile))
   handleMossBot(Ipc.mossBotMemorySaveTopic, schemas.mossBotMemorySaveTopic, (input) => mossBotMemory.saveTopic(input))
   handleMossBot(Ipc.mossBotMemoryForgetTopic, schemas.mossBotMemoryForgetTopic, ({ slug }) => mossBotMemory.forgetTopic(slug))

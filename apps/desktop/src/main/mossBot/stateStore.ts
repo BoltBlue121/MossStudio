@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs'
 import { Events } from '@shared/channels'
 import type { MossBotEventEnvelope, MossBotEventPayload, MossBotMessage, MossBotPermissionMode, MossBotThread } from '@shared/mossBot'
+import { capabilityApprovalQueue } from '../agentHub'
 import { writeFileAtomic } from '../lib/atomicWrite'
 import { emit } from '../lib/events'
 import { paths } from '../lib/paths'
@@ -50,10 +51,13 @@ export interface MossBotPromptContext {
   capabilityDirectory?: string
   skillDirectory?: string
   permissionMode?: MossBotPermissionMode
+  selfEditEnabled?: boolean
 }
 
 let streamId = `mb_${randomUUID().slice(0, 8)}`
 let seq = 0
+let selfEditEnabled = false
+let selfEditGeneration = 0
 let persistChain: Promise<void> = Promise.resolve()
 const eventLog: MossBotEventEnvelope[] = []
 let stateCache: PersistedMossBotState | null = null
@@ -61,10 +65,15 @@ let stateCache: PersistedMossBotState | null = null
 export function conciergePrompt(ctx: MossBotPromptContext = {}): string {
   const digest = formatMemoryDigest()
   const modeHint = PERMISSION_PROMPT_HINTS[ctx.permissionMode ?? getMossBotPermissionMode()]
+  const selfEditHint =
+    (ctx.selfEditEnabled ?? selfEditEnabled)
+      ? '当前【编辑模式】已开启：你可以协助用户整理、精简或删除全局长期记忆（创作画像/主题/经验）、管理自定义与提炼技能（内置技能仍不可修改或删除），或删除自定义便利贴模板；每次自我修改都会向用户发起单次确认卡。'
+      : '当前【编辑模式】未开启：你仍可随时查看全局记忆清单、技能清单与便利贴模板；如需代用户重写创作画像、编辑/删除记忆、管理/启用技能或删除自定义模板，请提示用户在聊天底部开启「编辑模式」。'
   return [
     '你是 Moss Bot，MossStudio 的独立创作伙伴与主调度助手。请用自然简洁的中文交流，不要暴露内部工具名或 JSON 结构。',
     '核心工作方式：你在右侧对话栏协助用户，左侧是创作参数面板，中间是共享的无限画板（同时承载原生画面卡片与便利贴卡片）。',
     modeHint,
+    selfEditHint,
     '所有已启用的 MossStudio 正常模式能力都可直接调用；如某项可选能力当前关闭，请如实说明开关状态并指引用户在「设置 › 功能」开启，绝不编造数据或误调无关工具。',
     '把重要灵感、画面配方、成品图、分镜清单整理成画板上的便利贴（支持 note / prompt / image / checklist / task / custom 自定义结构化卡片，custom 卡支持自定义 badge 标签与结构化 fields 字段，也可通过模板工具读取或保存可复用模板），并用连线把便利贴之间或便利贴与原生画面卡片串起来。',
     '在协作中发现可复用的修正经验或审美规则时，可用经验沉淀工具记录；当长期记忆、主题记忆与经验足够丰富时，可用记忆提炼技能工具把它们整理成「待启用草稿」技能（默认停用，并标注来源与提炼依据），提醒用户在「技能与规范」里审阅后启用。',
@@ -153,12 +162,34 @@ export function getMossBotPermissionMode(): MossBotPermissionMode {
   return loadMossBotState().permissionMode
 }
 
+export function getMossBotSelfEditEnabled(): boolean {
+  return selfEditEnabled
+}
+
+export function getMossBotSelfEditGeneration(): number {
+  return selfEditGeneration
+}
+
+export function setMossBotSelfEditState(enabled: boolean): boolean {
+  if (selfEditEnabled === enabled) return enabled
+  selfEditEnabled = enabled
+  selfEditGeneration += 1
+  if (!enabled) {
+    capabilityApprovalQueue.clearMatching((info) => info.source === 'moss-bot' && info.actionId.startsWith('moss_bot.self_edit.'))
+  }
+  pushMossBotEvent({ kind: 'self-edit-updated', selfEditEnabled: enabled })
+  return enabled
+}
+
 export function setMossBotPermissionModeState(mode: MossBotPermissionMode): MossBotPermissionMode {
   const state = loadMossBotState()
   if (state.permissionMode === mode) return mode
   state.permissionMode = mode
   persistMossBotState()
   pushMossBotEvent({ kind: 'permission-updated', permissionMode: mode })
+  if ((mode === 'readonly' || mode === 'plan') && selfEditEnabled) {
+    setMossBotSelfEditState(false)
+  }
   return mode
 }
 
@@ -234,6 +265,7 @@ export function replaceMossBotMessage(threadId: string, message: MossBotMessage)
 
 export async function resetMossBotStateStore(): Promise<void> {
   const preservedMode = stateCache?.permissionMode ?? 'auto'
+  setMossBotSelfEditState(false)
   stateCache = makeInitialState(preservedMode)
   streamId = `mb_${randomUUID().slice(0, 8)}`
   seq = 0

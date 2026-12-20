@@ -17,10 +17,28 @@ import type { MainCapabilityDispatcher } from '../capabilities/dispatcher'
 import { codedError } from '../lib/codedError'
 import { getSettings } from '../services/settings'
 import { deleteStickyCard, listBoards, toggleStickyLink, upsertStickyCard } from './boardStore'
-import { appendMemoryLesson, appendMemoryProfileNote, recallMemory, saveMemoryTopic } from './memoryStore'
+import {
+  appendMemoryLesson,
+  appendMemoryProfileNote,
+  forgetMemoryLesson,
+  forgetMemoryTopic,
+  getMemoryOverview,
+  recallMemory,
+  saveMemoryProfile,
+  saveMemoryTopic,
+  updateMemoryLesson,
+} from './memoryStore'
 import type { OmpHostToolDef } from './ompRpcClient'
-import { buildSkillDirectoryPrompt, listMossBotSkills, readMossBotSkill, saveDistilledSkill, saveMossBotSkill } from './skillStore'
-import { listStickyTemplates, saveStickyTemplate } from './templateStore'
+import {
+  buildSkillDirectoryPrompt,
+  deleteMossBotSkill,
+  listMossBotSkills,
+  readMossBotSkill,
+  saveDistilledSkill,
+  saveMossBotSkill,
+  toggleMossBotSkill,
+} from './skillStore'
+import { deleteStickyTemplate, listStickyTemplates, saveStickyTemplate } from './templateStore'
 
 const EXCLUDED_PACKS: readonly CapabilityId[] = ['studio.ask']
 
@@ -63,6 +81,30 @@ const nativeMemoryLessonSchema = z
     context: z.string().max(600).optional(),
   })
   .strict()
+const nativeMemoryUpdateProfileSchema = z
+  .object({
+    text: z.string().max(20_000).optional(),
+    clear: z.boolean().optional(),
+  })
+  .strict()
+const nativeMemoryForgetSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('topic'), slug: z.string().trim().min(1).max(120) }).strict(),
+  z.object({ kind: z.literal('lesson'), id: z.string().regex(/^les-[a-z0-9-]{1,32}$/, '经验编号无效') }).strict(),
+])
+const nativeSkillManageSchema = z.discriminatedUnion('action', [
+  z
+    .object({
+      action: z.literal('save'),
+      slug: z.string().trim().min(1).max(80).optional(),
+      name: z.string().trim().min(1).max(80),
+      description: z.string().trim().min(1).max(240),
+      content: z.string().trim().min(1).max(40_000),
+      enabled: z.boolean().optional(),
+    })
+    .strict(),
+  z.object({ action: z.literal('toggle'), slug: z.string().trim().min(1).max(80), enabled: z.boolean() }).strict(),
+  z.object({ action: z.literal('delete'), slug: z.string().trim().min(1).max(80) }).strict(),
+])
 
 /** Encode dotted capability ids (`studio.cards.create`) into safe tool names (`studio__cards__create`). */
 export function capabilityWireName(id: string): string {
@@ -77,6 +119,9 @@ export interface MossBotToolBridgeOptions {
   boardId?: string
   /** Dynamic getter so tightening permission mode takes effect immediately on the next tool call. */
   getPermissionMode?: () => MossBotPermissionMode
+  /** Dynamic getters for ephemeral session-scoped Edit Mode (never persisted or model-mutable). */
+  getSelfEditEnabled?: () => boolean
+  getSelfEditGeneration?: () => number
   requestApproval?: typeof capabilityApprovalQueue.requestApproval
   runInRenderer: (call: AiToolCall, mode: 'auto' | 'advanced', conversationId?: string) => Promise<AiToolResult>
   onBoardChanged: (board: MossBotBoard, boards: MossBotBoardSummary[]) => void
@@ -169,6 +214,8 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
   })
   const settings = getSettings()
   const getPermissionMode = options.getPermissionMode ?? (() => 'auto' as const)
+  const getSelfEditEnabled = options.getSelfEditEnabled ?? (() => false)
+  const getSelfEditGeneration = options.getSelfEditGeneration ?? (() => 0)
   const requestApproval = options.requestApproval ?? capabilityApprovalQueue.requestApproval.bind(capabilityApprovalQueue)
   const allowed = new Set<string>(projected.actions.map((action) => action.id))
   const enabledSkillSig = listMossBotSkills(options.dispatcher)
@@ -176,7 +223,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
     .map((s) => `${s.slug}@${s.updatedAt}`)
     .sort()
     .join(',')
-  const policySignature = `${[...allowed].sort().join(',')}|wh:${settings.workerHostsEnabled === true ? 1 : 0}|pm:${getPermissionMode()}|sk:${enabledSkillSig}`
+  const policySignature = `${[...allowed].sort().join(',')}|wh:${settings.workerHostsEnabled === true ? 1 : 0}|pm:${getPermissionMode()}|se:${getSelfEditEnabled() ? 1 : 0}|sk:${enabledSkillSig}`
   const capabilityDirectory = buildCapabilityDirectory(options.dispatcher, settings)
   const skillDirectory = buildSkillDirectoryPrompt(options.dispatcher)
 
@@ -209,6 +256,72 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
       )
       if (!approved || signal.aborted) {
         return { content: JSON.stringify({ ok: false, error: '操作未获批准', requiresApproval: true }), isError: true }
+      }
+    }
+    return null
+  }
+
+  async function guardSelfEdit(
+    meta: { actionId: string; title: string; summary: string; argsPreview: string; planPreview: Record<string, unknown> },
+    signal: AbortSignal,
+  ): Promise<{ content: string; isError?: boolean } | null> {
+    const mode = getPermissionMode()
+    if (mode === 'readonly') {
+      return {
+        content: JSON.stringify({
+          ok: false,
+          error: '当前为只读模式，请切换到确认/自主模式并开启「编辑模式」',
+          permissionMode: mode,
+        }),
+        isError: true,
+      }
+    }
+    if (!getSelfEditEnabled()) {
+      return {
+        content: JSON.stringify({
+          ok: false,
+          error: '请先在聊天底部开启「编辑模式」',
+          selfEditRequired: true,
+        }),
+        isError: true,
+      }
+    }
+    if (mode === 'plan') {
+      return {
+        content: JSON.stringify({
+          ok: true,
+          proposed: true,
+          action: meta.actionId,
+          summary: meta.summary,
+          preview: meta.planPreview,
+        }),
+        isError: false,
+      }
+    }
+    const capturedGen = getSelfEditGeneration()
+    const approved = await requestApproval(
+      {
+        actionId: meta.actionId,
+        packId: 'moss_bot.self_edit',
+        title: meta.title,
+        summary: meta.summary,
+        argsPreview: meta.argsPreview.slice(0, 2000),
+        source: 'moss-bot',
+      },
+      signal,
+    )
+    if (!approved || signal.aborted) {
+      return { content: JSON.stringify({ ok: false, error: '操作未获批准', requiresApproval: true }), isError: true }
+    }
+    const afterMode = getPermissionMode()
+    if (!getSelfEditEnabled() || getSelfEditGeneration() !== capturedGen || afterMode === 'readonly' || afterMode === 'plan') {
+      return {
+        content: JSON.stringify({
+          ok: false,
+          error: '编辑模式状态已变更，本次审批已失效，请重新确认后再试',
+          selfEditInvalidated: true,
+        }),
+        isError: true,
       }
     }
     return null
@@ -682,6 +795,243 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
         assertNotAborted(ctx.signal)
         const { query } = nativeMemoryRecallSchema.parse(args)
         return JSON.stringify({ matches: recallMemory(query) })
+      },
+    },
+    {
+      name: 'moss_bot_memory_list',
+      label: '列出全局记忆清单',
+      description: '结构化列出跨项目共享的全局长期记忆（个人资料、主题记忆与经验沉淀的完整 ID/slug 与内容，用于审阅去重）。',
+      parameters: { type: 'object', additionalProperties: false, properties: {} },
+      loadMode: 'essential',
+      execute: (_args, ctx) => {
+        assertNotAborted(ctx.signal)
+        const overview = getMemoryOverview()
+        return JSON.stringify({
+          scope: 'global',
+          profile: overview.profile,
+          topics: overview.topics.map((t) => ({ slug: t.slug, title: t.title, content: t.content, updatedAt: t.updatedAt })),
+          lessons: (overview.lessons ?? []).map((l) => ({
+            id: l.id,
+            summary: l.summary,
+            ...(l.context ? { context: l.context } : {}),
+            createdAt: l.createdAt,
+            untrusted: true,
+          })),
+        })
+      },
+    },
+    {
+      name: 'moss_bot_memory_update_profile',
+      label: '重写或清空创作画像',
+      description: '仅在用户开启「编辑模式」后可用：重写、整理或清空全局创作画像（profile.md）。每次执行均需用户确认卡批准。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          text: { type: 'string', description: '整理后的创作画像全文' },
+          clear: { type: 'boolean', description: '为 true 时清空创作画像' },
+        },
+      },
+      loadMode: 'essential',
+      execute: async (args, ctx) => {
+        assertNotAborted(ctx.signal)
+        const parsed = nativeMemoryUpdateProfileSchema.parse(args)
+        const nextText = parsed.clear ? '' : (parsed.text ?? '')
+        const blocked = await guardSelfEdit(
+          {
+            actionId: 'moss_bot.self_edit.memory.profile',
+            title: parsed.clear ? '清空全局创作画像' : '更新全局创作画像',
+            summary: parsed.clear ? '清空跨所有项目共享的创作画像' : `更新全局创作画像（${nextText.length} 字符）`,
+            argsPreview: JSON.stringify({ clear: Boolean(parsed.clear), length: nextText.length, preview: nextText.slice(0, 300) }),
+            planPreview: { clear: Boolean(parsed.clear), text: nextText.slice(0, 600) },
+          },
+          ctx.signal,
+        )
+        if (blocked) return blocked
+        const overview = await saveMemoryProfile(nextText)
+        options.onMemoryChanged(overview)
+        return JSON.stringify({ ok: true, cleared: Boolean(parsed.clear), length: overview.profile.length })
+      },
+    },
+    {
+      name: 'moss_bot_memory_update_lesson',
+      label: '编辑经验沉淀',
+      description: '仅在用户开启「编辑模式」后可用：修订或合并一条已有的经验沉淀记录（按 id 更新）。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['id', 'summary'],
+        properties: {
+          id: { type: 'string', description: '经验编号，如 les-1234abcd' },
+          summary: { type: 'string' },
+          context: { type: 'string' },
+        },
+      },
+      loadMode: 'essential',
+      execute: async (args, ctx) => {
+        assertNotAborted(ctx.signal)
+        const parsed = schemas.mossBotMemoryLessonUpdate.parse(args)
+        const blocked = await guardSelfEdit(
+          {
+            actionId: 'moss_bot.self_edit.memory.lesson_update',
+            title: '更新经验沉淀',
+            summary: `修订经验「${parsed.id}」为：${parsed.summary.slice(0, 60)}`,
+            argsPreview: JSON.stringify(parsed),
+            planPreview: parsed,
+          },
+          ctx.signal,
+        )
+        if (blocked) return blocked
+        const res = await updateMemoryLesson(parsed)
+        options.onMemoryChanged(res.overview)
+        return JSON.stringify({ ok: true, lesson: res.lesson })
+      },
+    },
+    {
+      name: 'moss_bot_memory_forget',
+      label: '移除记忆条目',
+      description: '仅在用户开启「编辑模式」后可用：按 slug 删除过期主题记忆，或按 id 删除过期经验沉淀。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['kind'],
+        properties: {
+          kind: { type: 'string', enum: ['topic', 'lesson'] },
+          slug: { type: 'string' },
+          id: { type: 'string' },
+        },
+      },
+      loadMode: 'essential',
+      execute: async (args, ctx) => {
+        assertNotAborted(ctx.signal)
+        const parsed = nativeMemoryForgetSchema.parse(args)
+        const target = parsed.kind === 'topic' ? parsed.slug : parsed.id
+        const blocked = await guardSelfEdit(
+          {
+            actionId: 'moss_bot.self_edit.memory.forget',
+            title: parsed.kind === 'topic' ? '删除主题记忆' : '删除经验沉淀',
+            summary: `删除全局${parsed.kind === 'topic' ? '主题记忆' : '经验沉淀'}「${target}」`,
+            argsPreview: JSON.stringify(parsed),
+            planPreview: parsed,
+          },
+          ctx.signal,
+        )
+        if (blocked) return blocked
+        const overview = parsed.kind === 'topic' ? await forgetMemoryTopic(parsed.slug) : await forgetMemoryLesson(parsed.id)
+        options.onMemoryChanged(overview)
+        return JSON.stringify({ ok: true, removed: parsed })
+      },
+    },
+    {
+      name: 'moss_bot_skill_manage',
+      label: '管理自定义与提炼技能',
+      description:
+        '仅在用户开启「编辑模式」后可用：保存/修订、启停或删除自定义与记忆提炼技能（严禁编辑或删除内置技能内容；启用提炼草稿需用户审批）。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['action'],
+        properties: {
+          action: { type: 'string', enum: ['save', 'toggle', 'delete'] },
+          slug: { type: 'string' },
+          name: { type: 'string' },
+          description: { type: 'string' },
+          content: { type: 'string' },
+          enabled: { type: 'boolean' },
+        },
+      },
+      loadMode: 'essential',
+      execute: async (args, ctx) => {
+        assertNotAborted(ctx.signal)
+        const parsed = nativeSkillManageSchema.parse(args)
+        const targetSlug = parsed.slug ?? parsed.action
+        const existing = parsed.slug ? readMossBotSkill(parsed.slug, options.dispatcher) : null
+        if ((parsed.action === 'save' || parsed.action === 'delete') && existing?.builtin) {
+          return { content: JSON.stringify({ ok: false, error: '内置技能受保护，不能编辑或删除' }), isError: true }
+        }
+        const summary =
+          parsed.action === 'save'
+            ? `保存技能「${parsed.name}」`
+            : parsed.action === 'toggle'
+              ? `${parsed.enabled ? '启用' : '停用'}技能「${existing?.name ?? parsed.slug}」`
+              : `删除技能「${existing?.name ?? parsed.slug}」`
+        const blocked = await guardSelfEdit(
+          {
+            actionId: `moss_bot.self_edit.skill.${parsed.action}`,
+            title: parsed.action === 'delete' ? '删除技能' : parsed.action === 'toggle' ? '切换技能状态' : '保存技能',
+            summary,
+            argsPreview: JSON.stringify({
+              action: parsed.action,
+              slug: targetSlug,
+              ...(parsed.action === 'save' ? { name: parsed.name, description: parsed.description } : {}),
+              ...(parsed.action === 'toggle' ? { enabled: parsed.enabled } : {}),
+            }),
+            planPreview: parsed,
+          },
+          ctx.signal,
+        )
+        if (blocked) return blocked
+        if (parsed.action === 'save') {
+          const res = await saveMossBotSkill(
+            {
+              slug: parsed.slug,
+              name: parsed.name,
+              description: parsed.description,
+              content: parsed.content,
+              // New skills or edited drafts stay disabled until explicitly enabled by the user.
+              enabled: parsed.enabled ?? false,
+            },
+            options.dispatcher,
+          )
+          options.onSkillsChanged?.(res.skills)
+          return JSON.stringify({
+            ok: true,
+            action: 'save',
+            skill: { slug: res.skill.slug, name: res.skill.name, enabled: res.skill.enabled },
+          })
+        }
+        if (parsed.action === 'toggle') {
+          const skills = await toggleMossBotSkill(parsed.slug, parsed.enabled, options.dispatcher)
+          options.onSkillsChanged?.(skills)
+          return JSON.stringify({ ok: true, action: 'toggle', slug: parsed.slug, enabled: parsed.enabled })
+        }
+        const skills = await deleteMossBotSkill(parsed.slug, options.dispatcher)
+        options.onSkillsChanged?.(skills)
+        return JSON.stringify({ ok: true, action: 'delete', slug: parsed.slug })
+      },
+    },
+    {
+      name: 'moss_bot_template_delete',
+      label: '删除自定义便利贴模板',
+      description: '仅在用户开启「编辑模式」后可用：删除用户自定义的便利贴模板（内置模板受保护不可删除）。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['id'],
+        properties: { id: { type: 'string' } },
+      },
+      loadMode: 'essential',
+      execute: async (args, ctx) => {
+        assertNotAborted(ctx.signal)
+        const { id } = schemas.mossBotTemplateDelete.parse(args)
+        const target = listStickyTemplates().find((tpl) => tpl.id === id)
+        if (target?.builtin) {
+          return { content: JSON.stringify({ ok: false, error: '内置模板受保护，不能删除' }), isError: true }
+        }
+        const blocked = await guardSelfEdit(
+          {
+            actionId: 'moss_bot.self_edit.template.delete',
+            title: '删除自定义便利贴模板',
+            summary: target ? `删除自定义模板「${target.name}」` : `删除自定义模板「${id}」`,
+            argsPreview: JSON.stringify({ id }),
+            planPreview: { id, name: target?.name },
+          },
+          ctx.signal,
+        )
+        if (blocked) return blocked
+        const templates = await deleteStickyTemplate(id)
+        options.onTemplatesChanged?.(templates)
+        return JSON.stringify({ ok: true, deleted: id })
       },
     },
     {

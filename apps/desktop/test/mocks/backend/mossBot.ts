@@ -34,6 +34,7 @@ export interface MockMossBotState {
   ompVersion: string | null
   activeToolCount: number
   permissionMode: MossBotPermissionMode
+  selfEditEnabled: boolean
   activeThreadId: string
   threads: MossBotThread[]
   messages: Record<string, MossBotMessage[]>
@@ -66,6 +67,7 @@ export function mossBotStateFixture(patch: Partial<MockMossBotState> = {}): Mock
     ompVersion: '19.6.0',
     activeToolCount: 38,
     permissionMode: 'auto',
+    selfEditEnabled: false,
     activeThreadId: 'th_main',
     threads: [
       {
@@ -249,6 +251,7 @@ function snapshotOf(state: MockBackendState): MossBotState {
     seq: mb.seq,
     runtime: runtimeFor(state),
     permissionMode: mb.permissionMode,
+    selfEditEnabled: mb.selfEditEnabled,
     activeThreadId: mb.activeThreadId,
     threads: mb.threads,
     messages: mb.messages,
@@ -371,6 +374,7 @@ export function addMossBotHandlers(
     Ipc.mossBotReset,
     gated((_, { state }) => {
       const mb = state.mossBot
+      mb.selfEditEnabled = false
       mb.messages = { th_main: [] }
       mb.threads = mb.threads.filter((t) => t.id === 'th_main')
       mb.activeThreadId = 'th_main'
@@ -651,7 +655,21 @@ export function addMossBotHandlers(
       const { mode } = schemas.mossBotPermissionSet.parse(payload)
       context.state.mossBot.permissionMode = mode
       push(context, { kind: 'permission-updated', permissionMode: mode })
+      if ((mode === 'readonly' || mode === 'plan') && context.state.mossBot.selfEditEnabled) {
+        context.state.mossBot.selfEditEnabled = false
+        push(context, { kind: 'self-edit-updated', selfEditEnabled: false })
+      }
       return mode
+    }),
+  )
+
+  register(
+    Ipc.mossBotSelfEditSet,
+    gated((payload, context) => {
+      const { enabled } = schemas.mossBotSelfEditSet.parse(payload)
+      context.state.mossBot.selfEditEnabled = enabled
+      push(context, { kind: 'self-edit-updated', selfEditEnabled: enabled })
+      return enabled
     }),
   )
 

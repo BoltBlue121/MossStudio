@@ -216,6 +216,8 @@ export interface MossBotState {
   seq: number
   runtime: MossBotRuntimeInfo
   permissionMode: MossBotPermissionMode
+  /** Ephemeral session-scoped toggle enabling guarded self-edit tools (never persisted). */
+  selfEditEnabled: boolean
   activeThreadId: string
   threads: MossBotThread[]
   messages: Record<string, MossBotMessage[]>
@@ -237,6 +239,7 @@ export type MossBotEventPayload =
   | { kind: 'templates-updated'; templates: MossBotStickyTemplate[] }
   | { kind: 'skills-updated'; skills: MossBotSkill[] }
   | { kind: 'permission-updated'; permissionMode: MossBotPermissionMode }
+  | { kind: 'self-edit-updated'; selfEditEnabled: boolean }
   | { kind: 'memory-updated'; memory: MossBotMemoryOverview }
   | { kind: 'runtime-updated'; runtime: MossBotRuntimeInfo }
   | { kind: 'error'; threadId?: string; message: string }

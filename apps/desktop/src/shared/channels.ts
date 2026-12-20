@@ -54,6 +54,7 @@ export const Ipc = {
   mossBotSkillToggle: 'moss-bot:skill-toggle',
   mossBotSkillDelete: 'moss-bot:skill-delete',
   mossBotPermissionSet: 'moss-bot:permission-set',
+  mossBotSelfEditSet: 'moss-bot:self-edit-set',
   mossBotMemorySaveProfile: 'moss-bot:memory-save-profile',
   mossBotMemorySaveTopic: 'moss-bot:memory-save-topic',
   mossBotMemoryForgetTopic: 'moss-bot:memory-forget-topic',

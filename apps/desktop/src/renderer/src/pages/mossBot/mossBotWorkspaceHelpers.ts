@@ -131,6 +131,8 @@ export function applyBotEvent(state: MossBotState, envelope: MossBotEventEnvelop
       return { ...state, seq: envelope.seq, skills: payload.skills }
     case 'permission-updated':
       return { ...state, seq: envelope.seq, permissionMode: payload.permissionMode }
+    case 'self-edit-updated':
+      return { ...state, seq: envelope.seq, selfEditEnabled: payload.selfEditEnabled }
     case 'memory-updated':
       return { ...state, seq: envelope.seq, memory: payload.memory }
     case 'runtime-updated':
