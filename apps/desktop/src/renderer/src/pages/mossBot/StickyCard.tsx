@@ -16,7 +16,7 @@ import type { MossBotChecklistItem, MossBotStickyCard, MossBotStickyKind } from 
 import { openImagePreview } from '../../components/common/ImageLightbox'
 import { Button, IconButton, Pill, cn } from '../../components/ui'
 import { cloverUrl } from '../../lib/clover'
-import { stickyDimensions } from './boardMath'
+import { EXPANDED_MIN_HEIGHT, stickyDimensions } from './boardMath'
 import { getBotManagementPanel, getTemplateToneBar, getTemplateToneHeader } from './stickyMeta'
 
 const KIND_META: Record<MossBotStickyKind, { label: string; Icon: typeof StickyNote }> = {
@@ -48,6 +48,8 @@ export interface StickyCardProps {
   recentlyUpdated?: boolean
   /** Reactive summary rendered strictly on Bot management index cards (never persisted to board JSON). */
   liveSummary?: StickyLiveSummary
+  /** Live explicit height while the user drags the resize grip. */
+  resizingHeight?: number
   onSelect: () => void
   onStartDrag: (event: PointerEvent<HTMLElement>) => void
   onStartResize: (event: PointerEvent<HTMLElement>) => void
@@ -68,6 +70,7 @@ export function StickyCard({
   linkingFrom,
   recentlyUpdated = false,
   liveSummary,
+  resizingHeight,
   onSelect,
   onStartDrag,
   onStartResize,
@@ -76,7 +79,8 @@ export function StickyCard({
   onSendToBot,
   onOpenWorker,
 }: StickyCardProps): React.JSX.Element {
-  const { w, h } = stickyDimensions(card)
+  const { w } = stickyDimensions(card)
+  const minHeightPx = resizingHeight !== undefined ? resizingHeight : card.h > EXPANDED_MIN_HEIGHT ? card.h : card.expanded ? 140 : 112
   const { label, Icon } = KIND_META[card.kind]
   const displayBadge = card.badge?.trim() || label
   const managementPanel = getBotManagementPanel(card.templateId)
@@ -106,7 +110,7 @@ export function StickyCard({
         event.stopPropagation()
         onSelect()
       }}
-      style={{ transform: `translate3d(${card.x}px, ${card.y}px, 0)`, width: `${w}px`, minHeight: `${h}px` }}
+      style={{ transform: `translate3d(${card.x}px, ${card.y}px, 0)`, width: `${w}px`, minHeight: `${minHeightPx}px` }}
       className={cn(
         'studio-sticky-note group absolute left-0 top-0 flex flex-col bg-surface transition-shadow',
         isIndexCard ? 'rounded-l-sm rounded-r-xl pl-2' : 'rounded-xl',

@@ -1369,7 +1369,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
             setLeftMode((prev) => ({ kind: 'frame', frameId, pinned: prev.kind === 'closed' ? false : prev.pinned }))
           }
         }}
-        className={cn('relative min-w-120 flex-1 overflow-hidden', botActive && 'studio-notebook-page my-2.5 ml-3 rounded-l-2xl')}
+        className={cn('relative min-w-120 flex-1 overflow-clip', botActive && 'studio-notebook-page my-2.5 ml-3 rounded-l-2xl')}
       >
         {botActive ? (
           <>

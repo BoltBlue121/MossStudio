@@ -298,6 +298,23 @@
   box-shadow: var(--shadow-float);
 }
 
+.studio-bot-bookmarks {
+  transition:
+    opacity 220ms var(--bot-ease),
+    transform 240ms var(--bot-ease);
+}
+
+.studio-bookmark-tab {
+  box-shadow:
+    0 1px 2px color-mix(in srgb, var(--ink) 8%, transparent),
+    0 3px 8px color-mix(in srgb, var(--ink) 8%, transparent);
+  transition:
+    height 180ms var(--bot-ease),
+    padding 180ms var(--bot-ease),
+    background-color 160ms var(--bot-ease),
+    box-shadow 180ms var(--bot-ease);
+}
+
 .studio-washi-tape {
   opacity: 0.92;
   box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 10%, transparent);
@@ -366,7 +383,9 @@ html[data-ui-animation='off']
     .studio-bot-world,
     .studio-sidebar-morph,
     .studio-bot-cabin-animating,
-    .studio-bot-dock
+    .studio-bot-dock,
+    .studio-bot-bookmarks,
+    .studio-bookmark-tab
   ) {
   transition: none;
   transition-delay: 0ms;
@@ -398,7 +417,9 @@ html[data-ui-animation='off']
       .studio-bot-world,
       .studio-sidebar-morph,
       .studio-bot-cabin-animating,
-      .studio-bot-dock
+      .studio-bot-dock,
+      .studio-bot-bookmarks,
+      .studio-bookmark-tab
     ) {
     transition: none;
     transition-delay: 0ms;

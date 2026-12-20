@@ -92,7 +92,47 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     expect(await page.locator('aside[aria-label="生成设置"]').getAttribute('data-collapsed')).toBe('true')
     expect(await page.locator('[data-bot-cabin]').getAttribute('data-open')).toBe('true')
     await page.locator('[data-bot-board-toolbar]').waitFor()
+    await page.locator('[data-bot-bookmarks]').waitFor()
     await page.locator('[data-moss-bot-header]').waitFor()
+
+    // Top-edge peeking notebook bookmarks sit flush at top-0 above Toolbar without overlapping,
+    // and stay fixed in viewport coordinates when zooming/panning the infinite canvas.
+    const bookmarksBar = page.locator('[data-bot-bookmarks]')
+    const toolbar = page.getByRole('toolbar', { name: '画布工具' })
+    const memoryTab = page.locator('[data-bot-bookmark="memory"]')
+    const skillsTab = page.locator('[data-bot-bookmark="skills"]')
+    const templatesTab = page.locator('[data-bot-bookmark="templates"]')
+    const consoleTab = page.locator('[data-bot-bookmark="console"]')
+    await memoryTab.waitFor()
+    await skillsTab.waitFor()
+    await templatesTab.waitFor()
+    await consoleTab.waitFor()
+    const beforeTabBox = await memoryTab.boundingBox()
+    const toolbarBox = await toolbar.boundingBox()
+    expect(beforeTabBox).not.toBeNull()
+    expect(toolbarBox).not.toBeNull()
+    expect(beforeTabBox!.y + beforeTabBox!.height).toBeLessThanOrEqual(toolbarBox!.y)
+    await toolbar.getByRole('button', { name: '放大' }).click()
+    await page.mouse.move(toolbarBox!.x + 40, toolbarBox!.y + 160)
+    await page.mouse.down({ button: 'middle' })
+    await page.mouse.move(toolbarBox!.x + 140, toolbarBox!.y + 220)
+    await page.mouse.up({ button: 'middle' })
+    await settle(page, 100)
+    const afterTabBox = await memoryTab.boundingBox()
+    expect(afterTabBox).not.toBeNull()
+    expect(Math.round(afterTabBox!.y)).toBe(Math.round(beforeTabBox!.y))
+    expect(Math.round(afterTabBox!.x)).toBe(Math.round(beforeTabBox!.x))
+    expect(await bookmarksBar.getAttribute('data-open')).toBe('true')
+    await toolbar.getByRole('button', { name: '适应窗口' }).first().click()
+    await settle(page, 80)
+
+    // Clicking a top peeking bookmark opens the matching Left Sidebar panel, and clicking it again closes it.
+    await consoleTab.click()
+    await page.locator('[data-left-panel="console"]').waitFor()
+    expect(await consoleTab.getAttribute('aria-pressed')).toBe('true')
+    await consoleTab.click()
+    await expect.poll(() => page.locator('aside[aria-label="生成设置"]').getAttribute('data-collapsed')).toBe('true')
+    expect(await consoleTab.getAttribute('aria-pressed')).toBe('false')
 
     // Clicking a native canvas card auto-reveals the floating left details sidebar; manual toggle pins/collapses deterministically.
     const nativeCard = page.locator('article[data-canvas-card="canvas-poster"]')
@@ -157,6 +197,8 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     expect(await ideaCard.getAttribute('data-sticky-expanded')).toBe('false')
     await ideaCard.click()
     await page.locator('[data-left-panel="sticky"]').waitFor()
+    await toolbar.getByRole('button', { name: '适应窗口' }).first().click()
+    await settle(page, 80)
     await ideaCard.locator('[data-sticky-toggle-expand]').click()
     await expect.poll(() => ideaCard.getAttribute('data-sticky-expanded')).toBe('true')
     expect(await ideaCard.locator('input, textarea').count()).toBe(0)
@@ -176,8 +218,9 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     await checkInput.press('Enter')
     await expect.poll(() => page.locator('[data-moss-bot-board]').textContent()).toContain('检查光影与人物比例')
 
-    // Create a canonical MossStudio feature sticky (画面配方) from the dock, edit fields in Left Sidebar, and save as custom kind.
+    // Create a canonical MossStudio feature sticky (画面配方) from the dock (Bot index tabs live strictly at top edge, not in dock picker).
     await page.locator('[data-add-sticky="custom"]').click()
+    expect(await page.locator('[data-template-item^="tpl-bot-"]').count()).toBe(0)
     await page.locator('[data-template-item="tpl-studio-gen"]').click()
     const leftInspector = page.locator('[data-left-panel="sticky"]')
     await leftInspector.waitFor()
@@ -187,6 +230,22 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     const descField = leftInspector.getByLabel('画面描述').first()
     await descField.fill('sunset over quiet harbor, flat anime cel shading')
     await descField.blur()
+    // Expanded display-only sticky hugs its content instead of forcing a bloated 460px white void,
+    // and clicking it must never scroll the viewport-pinned top bookmarks or Toolbar out of view.
+    await toolbar.getByRole('button', { name: '适应窗口' }).first().click()
+    await settle(page, 80)
+    const createdSticky = page.locator('article[data-sticky-card]').last()
+    expect(await createdSticky.getAttribute('data-sticky-expanded')).toBe('true')
+    const expandedBox = await createdSticky.boundingBox()
+    expect(expandedBox).not.toBeNull()
+    expect(expandedBox!.height).toBeLessThan(300)
+    await createdSticky.locator('[data-sticky-toggle-expand]').click()
+    await expect.poll(() => createdSticky.getAttribute('data-sticky-expanded')).toBe('false')
+    await createdSticky.locator('[data-sticky-toggle-expand]').click()
+    await expect.poll(() => createdSticky.getAttribute('data-sticky-expanded')).toBe('true')
+    const pinnedAfterInteract = await memoryTab.boundingBox()
+    expect(pinnedAfterInteract).not.toBeNull()
+    expect(Math.round(pinnedAfterInteract!.y)).toBe(Math.round(beforeTabBox!.y))
     await leftInspector.locator('[data-sticky-save-template]').click()
     await expect.poll(() => app.calls('moss-bot:template-save').then((c) => c.length)).toBe(1)
 
@@ -294,18 +353,16 @@ describe('Moss Bot unified three-column board and dialogue', () => {
         id: 'tpl-studio-upscale',
       })
 
-    // Place a Bot Console index card on the notebook and verify live summary + clicking opens Left Sidebar console panel!
-    await tplPanel.locator('[data-template-manage-item="tpl-bot-console"]').getByRole('button', { name: '贴到画板' }).click()
-    const consoleCard = page.locator('article[data-sticky-index="console"]')
-    await consoleCard.waitFor()
-    expect(await consoleCard.locator('[data-sticky-live-summary]').textContent()).toContain('能力')
-    await consoleCard.click()
+    // Open Bot Console panel directly via the top peeking bookmark tab.
+    await page.locator('[data-bot-bookmark="console"]').click()
     await page.locator('[data-left-panel="console"]').waitFor()
+    expect(await page.locator('[data-bot-bookmark="console"]').getAttribute('aria-pressed')).toBe('true')
 
-    // Toggle Edit Mode on -> persistent banner -> 1-click exit.
+    // Toggle Edit Mode on -> persistent banner + warning dot on console bookmark -> 1-click exit.
     await page.locator('[data-moss-bot-self-edit-toggle]').click()
     await page.getByRole('dialog', { name: '开启编辑模式？' }).getByRole('button', { name: '开启编辑模式' }).click()
     await page.locator('[data-moss-bot-self-edit-banner]').waitFor()
+    await page.locator('[data-bot-bookmark-edit-dot]').waitFor()
     await page.locator('[data-moss-bot-self-edit-exit]').click()
     await expect.poll(() => page.locator('[data-moss-bot-self-edit-banner]').count()).toBe(0)
 
@@ -420,13 +477,22 @@ describe('Moss Bot visual rules', () => {
         await expectVisualRules(page, `moss-bot edit mode banner · ${theme} · ${size.width}x${size.height}`)
         await page.locator('[data-moss-bot-self-edit-exit]').click()
 
-        await page.locator('[data-moss-bot-memory-btn]').click()
+        await page.locator('[data-bot-bookmark="memory"]').click()
         await settle(page, 140)
+        const memTabBox = await page.locator('[data-bot-bookmark="memory"]').boundingBox()
+        const tbBox = await page.getByRole('toolbar', { name: '画布工具' }).boundingBox()
+        expect(memTabBox).not.toBeNull()
+        expect(tbBox).not.toBeNull()
+        expect(memTabBox!.y + memTabBox!.height).toBeLessThanOrEqual(tbBox!.y)
         await expectVisualRules(page, `moss-bot memory panel · ${theme} · ${size.width}x${size.height}`)
 
-        await page.locator('[data-moss-bot-skills-btn]').click()
+        await page.locator('[data-bot-bookmark="skills"]').click()
         await settle(page, 140)
         await expectVisualRules(page, `moss-bot skills panel · ${theme} · ${size.width}x${size.height}`)
+
+        await page.locator('[data-bot-bookmark="console"]').click()
+        await settle(page, 140)
+        await expectVisualRules(page, `moss-bot console panel · ${theme} · ${size.width}x${size.height}`)
 
         await page.locator('[data-add-sticky="custom"]').click()
         await settle(page, 80)
@@ -435,6 +501,8 @@ describe('Moss Bot visual rules', () => {
         await settle(page, 140)
         await expectVisualRules(page, `moss-bot template panel · ${theme} · ${size.width}x${size.height}`)
 
+        await page.getByRole('toolbar', { name: '画布工具' }).getByRole('button', { name: '适应窗口' }).first().click()
+        await settle(page, 80)
         await page.locator('article[data-sticky-card="sticky-idea"]').click()
         await settle(page, 140)
         await expectVisualRules(page, `moss-bot sticky inspector · ${theme} · ${size.width}x${size.height}`)

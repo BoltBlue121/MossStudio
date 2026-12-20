@@ -57,7 +57,6 @@ export function BotBoardToolbar({
   const [templateMenuOpen, setTemplateMenuOpen] = useState(false)
   const visibleTemplates = templates.filter((tpl) => !tpl.hidden)
   const studioTemplates = visibleTemplates.filter((tpl) => tpl.builtin && tpl.category !== 'bot')
-  const botTemplates = visibleTemplates.filter((tpl) => tpl.builtin && tpl.category === 'bot')
   const customTemplates = visibleTemplates.filter((tpl) => !tpl.builtin)
 
   return (
@@ -114,6 +113,8 @@ export function BotBoardToolbar({
         <Popover
           open={templateMenuOpen}
           onOpenChange={setTemplateMenuOpen}
+          side="top"
+          align="end"
           role="dialog"
           label="自定义便利贴模板"
           trigger={({ toggle, ...triggerProps }) => (
@@ -158,36 +159,6 @@ export function BotBoardToolbar({
                   </button>
                 )
               })}
-              {botTemplates.length ? (
-                <>
-                  <span className="mt-1 px-1.5 pt-1 text-micro font-medium text-ink-2">Bot 管理索引页</span>
-                  {botTemplates.map((tpl) => {
-                    const Icon = getTemplateIcon(tpl.icon)
-                    return (
-                      <button
-                        key={tpl.id}
-                        type="button"
-                        data-template-item={tpl.id}
-                        onClick={() => {
-                          onAddTemplateCard(tpl)
-                          close()
-                        }}
-                        className="flex items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-well"
-                      >
-                        <span className={cn('mt-1.5 size-2 shrink-0 rounded-full', getTemplateToneDot(tpl.tone))} aria-hidden="true" />
-                        <Icon className="mt-0.5 size-3.5 shrink-0 text-ink-2" strokeWidth={1.6} aria-hidden="true" />
-                        <span className="flex min-w-0 flex-1 flex-col">
-                          <span className="flex items-center justify-between gap-2 text-caption font-medium text-ink">
-                            <span className="truncate">{tpl.name}</span>
-                            <span className="shrink-0 text-micro font-normal text-ink-2">{tpl.badge}</span>
-                          </span>
-                          {tpl.description ? <span className="truncate text-micro text-ink-2">{tpl.description}</span> : null}
-                        </span>
-                      </button>
-                    )
-                  })}
-                </>
-              ) : null}
               {customTemplates.length ? (
                 <>
                   <span className="mt-1 px-1.5 pt-1 text-micro font-medium text-ink-2">自定义种类</span>
@@ -436,6 +407,7 @@ export function BotBoardWorld({
 
       {renderedCards.map((card) => {
         const panel = getBotManagementPanel(card.templateId)
+        const resizingHeight = dragState?.mode === 'resize' && dragState.cardId === card.id ? liveOverride[card.id]?.h : undefined
         return (
           <StickyCard
             key={card.id}
@@ -444,6 +416,7 @@ export function BotBoardWorld({
             linkingFrom={linkingFromId === card.id}
             recentlyUpdated={recentlyUpdatedIds?.has(card.id)}
             liveSummary={panel ? liveSummaries?.[panel] : undefined}
+            resizingHeight={resizingHeight}
             onSelect={() => {
               if (linkingFromId && linkingFromId !== card.id) {
                 onStartOrToggleLink(card.id)
@@ -470,6 +443,8 @@ export function BotBoardWorld({
             onStartResize={(event) => {
               if (event.button !== 0) return
               event.stopPropagation()
+              const el = event.currentTarget.closest('[data-sticky-card]') as HTMLElement | null
+              const measuredH = el ? Math.round(el.getBoundingClientRect().height / Math.max(0.05, zoomRef.current)) : card.h
               setDragState({
                 mode: 'resize',
                 pointerId: event.pointerId,
@@ -479,7 +454,7 @@ export function BotBoardWorld({
                 origX: card.x,
                 origY: card.y,
                 origW: card.w,
-                origH: card.h,
+                origH: Math.max(130, measuredH),
               })
             }}
             onUpdate={(patch) => onUpsertCard({ id: card.id, ...patch })}

@@ -19,10 +19,9 @@ export function stickyDimensions(
   card: Pick<MossBotStickyCard, 'w' | 'h' | 'expanded'> & Partial<Pick<MossBotStickyCard, 'kind' | 'fields'>>,
 ): { w: number; h: number } {
   if (!card.expanded) return { w: card.w, h: card.h }
-  const minH = card.fields?.length ? 460 : card.kind === 'prompt' ? 380 : EXPANDED_MIN_HEIGHT
   return {
     w: Math.max(card.w, EXPANDED_MIN_WIDTH),
-    h: Math.max(card.h, minH),
+    h: Math.max(card.h, EXPANDED_MIN_HEIGHT),
   }
 }
 

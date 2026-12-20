@@ -10,6 +10,7 @@ export function Popover({
   trigger,
   children,
   align = 'start',
+  side = 'bottom',
   className,
   rootClassName,
   label,
@@ -27,6 +28,7 @@ export function Popover({
   }) => ReactNode
   children: (close: () => void) => ReactNode
   align?: 'start' | 'center' | 'end'
+  side?: 'top' | 'bottom'
   className?: string
   /** The wrapper around trigger and panel, e.g. `flex w-full` for a trigger as wide as its field. */
   rootClassName?: string
@@ -76,7 +78,8 @@ export function Popover({
           role={role}
           aria-label={label}
           className={cn(
-            'absolute top-full z-50 mt-1.5 flex min-w-[200px] flex-col gap-0.5 rounded-xl bg-raised p-1.5 text-ink shadow-float',
+            'absolute z-50 flex min-w-[200px] flex-col gap-0.5 rounded-xl bg-raised p-1.5 text-ink shadow-float',
+            side === 'top' ? 'bottom-full mb-1.5' : 'top-full mt-1.5',
             align === 'start' && 'left-0',
             align === 'end' && 'right-0',
             align === 'center' && 'left-1/2 -translate-x-1/2',

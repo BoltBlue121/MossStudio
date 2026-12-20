@@ -1208,7 +1208,7 @@ export function Board(props: BoardProps): React.JSX.Element {
       data-board
       data-panning={panning || undefined}
       className={cn(
-        'relative h-full min-h-0 overflow-hidden bg-board outline-none',
+        'relative h-full min-h-0 overflow-clip bg-board outline-none',
         (panning || spaceHeld || props.tool === 'pan') && 'cursor-grab',
         panning && 'cursor-grabbing',
       )}
@@ -1295,6 +1295,7 @@ export function Board(props: BoardProps): React.JSX.Element {
         minimap={minimapOn}
         onMinimap={setMinimapChoice}
         history={props.history}
+        botMode={props.botMode}
         toolHub={
           props.toolHubEnabled ? (
             <ToolHub
@@ -1316,6 +1317,7 @@ export function Board(props: BoardProps): React.JSX.Element {
           onClear={() => setMaskCommand((value) => ({ type: 'clear', n: (value?.n ?? 0) + 1 }))}
           onInvert={() => setMaskCommand((value) => ({ type: 'invert', n: (value?.n ?? 0) + 1 }))}
           onDone={() => props.onTool('select')}
+          botMode={props.botMode}
         />
       ) : null}
 

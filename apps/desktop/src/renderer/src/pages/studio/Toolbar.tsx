@@ -70,6 +70,7 @@ export function Toolbar({
   minimap,
   onMinimap,
   history,
+  botMode = false,
 }: {
   tool: BoardTool
   onTool: (tool: BoardTool) => void
@@ -80,6 +81,7 @@ export function Toolbar({
   minimap: boolean
   onMinimap: (on: boolean) => void
   history: BoardHistoryControls
+  botMode?: boolean
 }): React.JSX.Element {
   const keys = historyKeys()
   return (
@@ -87,7 +89,10 @@ export function Toolbar({
       role="toolbar"
       aria-label="画布工具"
       data-board-ui
-      className="absolute left-1/2 top-4 z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-[10px] bg-raised p-1 shadow-float"
+      className={cn(
+        'absolute left-1/2 z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-[10px] bg-raised p-1 shadow-float',
+        botMode ? 'top-12' : 'top-4',
+      )}
     >
       {toolHub}
       {TOOLS.map((item) => (
@@ -179,19 +184,24 @@ export function MaskBar({
   onClear,
   onInvert,
   onDone,
+  botMode = false,
 }: {
   brush: MaskBrush
   onBrush: (brush: MaskBrush) => void
   onClear: () => void
   onInvert: () => void
   onDone: () => void
+  botMode?: boolean
 }): React.JSX.Element {
   return (
     <div
       role="toolbar"
       aria-label="遮罩工具"
       data-board-ui
-      className="absolute left-1/2 top-[64px] z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-[10px] bg-raised p-1 shadow-float"
+      className={cn(
+        'absolute left-1/2 z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-[10px] bg-raised p-1 shadow-float',
+        botMode ? 'top-[96px]' : 'top-[64px]',
+      )}
     >
       <ToolButton
         on={brush.mode === 'paint'}

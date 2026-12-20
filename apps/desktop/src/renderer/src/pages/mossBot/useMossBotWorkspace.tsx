@@ -33,6 +33,7 @@ import { MossBotMemoryPanel } from './MossBotMemoryPanel'
 import { MossBotSkillPanel } from './MossBotSkillPanel'
 import { MossBotStickyInspector } from './MossBotStickyInspector'
 import { MossBotTemplatePanel, type TemplateOverrideInput, type TemplateSaveInput } from './MossBotTemplatePanel'
+import { MossBotTopBookmarks } from './MossBotTopBookmarks'
 import { getBotManagementPanel } from './stickyMeta'
 import type { StickyLiveSummary } from './StickyCard'
 import {
@@ -575,6 +576,18 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
     [onLeftModeChange, state?.board.cards],
   )
 
+  const toggleManagementPanel = useCallback(
+    (panel: MossBotManagementPanel) => {
+      if (leftMode.kind === 'management' && leftMode.panel === panel && !leftMode.editTemplateId) {
+        setSelectedCardId(null)
+        onLeftModeChange({ kind: 'closed' })
+        return
+      }
+      openManagementPanel(panel)
+    },
+    [leftMode, onLeftModeChange, openManagementPanel],
+  )
+
   const handleSelectStickyCard = useCallback(
     (cardId: string | null) => {
       setSelectedCardId(cardId)
@@ -901,27 +914,45 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
     />
   )
 
+  const activeManagementPanel = leftMode.kind === 'management' ? leftMode.panel : null
+  const permissionShortLabel = state ? PERMISSION_SHORT_LABEL[state.permissionMode] : ''
+  const memoryCount = state ? state.memory.topics.length + (state.memory.lessons?.length ?? 0) : 0
+  const enabledSkillCount = state ? state.skills.filter((s) => s.enabled).length : 0
+  const visibleTemplateCount = state ? state.templates.filter((t) => !t.hidden && t.category !== 'bot').length : 0
+
   const botOverlay = state ? (
-    <BotBoardToolbar
-      open={botMode}
-      stickyCount={state.board.cards.length}
-      stickiesVisible={stickiesVisible}
-      onToggleStickies={() => {
-        if (stickiesVisible) {
-          setLinkingFromId(null)
-          setSelectedCardId(null)
-        }
-        setStickiesVisible(!stickiesVisible)
-      }}
-      templates={state.templates}
-      linkingFromId={linkingFromId}
-      onCancelLink={() => setLinkingFromId(null)}
-      onAddQuickCard={(kind) => handleAddQuickCard(kind)}
-      onAddTemplateCard={(tpl) => handleAddTemplateCard(tpl)}
-      onImportImage={() => void handleImportBoardImage()}
-      onDeleteTemplate={handleDeleteTemplate}
-      onManageTemplates={() => openManagementPanel('templates')}
-    />
+    <>
+      <MossBotTopBookmarks
+        open={botMode}
+        activePanel={activeManagementPanel}
+        memoryCount={memoryCount}
+        enabledSkillCount={enabledSkillCount}
+        visibleTemplateCount={visibleTemplateCount}
+        permissionShortLabel={permissionShortLabel}
+        selfEditEnabled={state.selfEditEnabled}
+        onTogglePanel={toggleManagementPanel}
+      />
+      <BotBoardToolbar
+        open={botMode}
+        stickyCount={state.board.cards.length}
+        stickiesVisible={stickiesVisible}
+        onToggleStickies={() => {
+          if (stickiesVisible) {
+            setLinkingFromId(null)
+            setSelectedCardId(null)
+          }
+          setStickiesVisible(!stickiesVisible)
+        }}
+        templates={state.templates}
+        linkingFromId={linkingFromId}
+        onCancelLink={() => setLinkingFromId(null)}
+        onAddQuickCard={(kind) => handleAddQuickCard(kind)}
+        onAddTemplateCard={(tpl) => handleAddTemplateCard(tpl)}
+        onImportImage={() => void handleImportBoardImage()}
+        onDeleteTemplate={handleDeleteTemplate}
+        onManageTemplates={() => openManagementPanel('templates')}
+      />
+    </>
   ) : null
 
   const botWorld = ({ zoom }: { zoom: number }): React.ReactNode =>
@@ -1135,7 +1166,6 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
       : state.runtime.error
         ? 'error'
         : 'ok'
-  const permissionShortLabel = state ? PERMISSION_SHORT_LABEL[state.permissionMode] : ''
 
   return {
     chat,
