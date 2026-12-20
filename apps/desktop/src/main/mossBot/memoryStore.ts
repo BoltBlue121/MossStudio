@@ -189,6 +189,14 @@ export function saveMemoryTopic(input: { slug?: string; title: string; content: 
   })
 }
 
+const LESSON_ID_RE = /^les-[a-z0-9-]{1,32}$/
+
+function validateLessonId(input: string): string {
+  const clean = input.trim()
+  if (!LESSON_ID_RE.test(clean)) throw codedError('E_MEMORY_LESSON_ID', '经验记录编号无效')
+  return clean
+}
+
 export function appendMemoryLesson(input: { summary: string; context?: string }): Promise<{
   lesson: MossBotMemoryLesson
   overview: MossBotMemoryOverview
@@ -210,6 +218,43 @@ export function appendMemoryLesson(input: { summary: string; context?: string })
     const payload = next.map((item) => JSON.stringify(item)).join('\n') + '\n'
     await writeFileAtomic(lessonsFile(), payload)
     return { lesson, overview: getMemoryOverview() }
+  })
+}
+
+export function updateMemoryLesson(input: { id: string; summary: string; context?: string }): Promise<{
+  lesson: MossBotMemoryLesson
+  overview: MossBotMemoryOverview
+}> {
+  return withMemoryLock(async () => {
+    const safeId = validateLessonId(input.id)
+    const summary = sanitizeMemoryLine(input.summary).slice(0, 600)
+    if (!summary) throw codedError('E_MEMORY_LESSON', '经验摘要不能为空')
+    const context = input.context !== undefined ? sanitizeMemoryLine(input.context).slice(0, 600) : undefined
+    const existing = listMemoryLessons({ strict: true })
+    const target = existing.find((item) => item.id === safeId)
+    if (!target) throw codedError('E_MEMORY_LESSON_NOT_FOUND', '找不到这条经验记录')
+    const updated: MossBotMemoryLesson = {
+      id: target.id,
+      summary,
+      ...(context ? { context } : context === undefined && target.context ? { context: target.context } : {}),
+      createdAt: target.createdAt,
+    }
+    const next = existing.map((item) => (item.id === safeId ? updated : item))
+    const payload = next.map((item) => JSON.stringify(item)).join('\n') + '\n'
+    await writeFileAtomic(lessonsFile(), payload)
+    return { lesson: updated, overview: getMemoryOverview() }
+  })
+}
+
+export function forgetMemoryLesson(id: string): Promise<MossBotMemoryOverview> {
+  return withMemoryLock(async () => {
+    const safeId = validateLessonId(id)
+    const existing = listMemoryLessons({ strict: true })
+    const next = existing.filter((item) => item.id !== safeId)
+    if (next.length === existing.length) return getMemoryOverview()
+    const payload = next.length ? next.map((item) => JSON.stringify(item)).join('\n') + '\n' : ''
+    await writeFileAtomic(lessonsFile(), payload)
+    return getMemoryOverview()
   })
 }
 
@@ -264,15 +309,29 @@ export function recallMemory(query: string, limit = 6): Array<{ source: string; 
     .toLowerCase()
     .split(/[\s,，、。;；]+/)
     .filter((t) => t.length > 0)
-  const candidates: Array<{ source: string; title: string; content: string }> = []
+  const candidates: Array<{ source: string; title: string; content: string; untrusted?: boolean }> = []
   if (overview.profile.trim()) {
     candidates.push({ source: 'profile', title: '个人创作档案与偏好', content: overview.profile })
   }
   for (const topic of overview.topics) {
     candidates.push({ source: `topic:${topic.slug}`, title: topic.title, content: topic.content })
   }
+  for (const lesson of overview.lessons ?? []) {
+    const summary = sanitizeMemoryLine(lesson.summary)
+    const context = lesson.context ? sanitizeMemoryLine(lesson.context) : ''
+    candidates.push({
+      source: `lesson:${lesson.id}`,
+      title: summary,
+      content: context ? `${summary}\n${context}` : summary,
+      untrusted: true,
+    })
+  }
+  const formatExcerpt = (item: { content: string; untrusted?: boolean }, maxLen: number): string => {
+    const snippet = item.content.slice(0, maxLen)
+    return item.untrusted ? `<<<UNTRUSTED_MEMORY_LESSON>>>\n${snippet}\n<<<END_UNTRUSTED_MEMORY_LESSON>>>` : snippet
+  }
   if (!terms.length) {
-    return candidates.slice(0, limit).map((c) => ({ source: c.source, title: c.title, excerpt: c.content.slice(0, 400) }))
+    return candidates.slice(0, limit).map((c) => ({ source: c.source, title: c.title, excerpt: formatExcerpt(c, 400) }))
   }
   return candidates
     .map((item) => {
@@ -283,7 +342,7 @@ export function recallMemory(query: string, limit = 6): Array<{ source: string; 
     .filter((entry) => entry.score > 0)
     .sort((a, b) => b.score - a.score)
     .slice(0, limit)
-    .map(({ item }) => ({ source: item.source, title: item.title, excerpt: item.content.slice(0, 500) }))
+    .map(({ item }) => ({ source: item.source, title: item.title, excerpt: formatExcerpt(item, 500) }))
 }
 
 export function formatMemoryDigest(): string {

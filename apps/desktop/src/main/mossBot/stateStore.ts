@@ -14,7 +14,15 @@ import {
   toggleStickyLink,
   upsertStickyCard,
 } from './boardStore'
-import { forgetMemoryTopic, formatMemoryDigest, saveMemoryProfile, saveMemoryTopic } from './memoryStore'
+import {
+  appendMemoryLesson,
+  forgetMemoryLesson,
+  forgetMemoryTopic,
+  formatMemoryDigest,
+  saveMemoryProfile,
+  saveMemoryTopic,
+  updateMemoryLesson,
+} from './memoryStore'
 
 export const MAIN_THREAD_ID = 'th_main'
 const MAX_EVENT_LOG = 500
@@ -281,6 +289,21 @@ export const mossBotMemory = {
   },
   async forgetTopic(slug: string) {
     const memory = await forgetMemoryTopic(slug)
+    pushMossBotEvent({ kind: 'memory-updated', memory })
+    return memory
+  },
+  async addLesson(input: { summary: string; context?: string }) {
+    const res = await appendMemoryLesson(input)
+    pushMossBotEvent({ kind: 'memory-updated', memory: res.overview })
+    return res
+  },
+  async updateLesson(input: { id: string; summary: string; context?: string }) {
+    const res = await updateMemoryLesson(input)
+    pushMossBotEvent({ kind: 'memory-updated', memory: res.overview })
+    return res
+  },
+  async forgetLesson(id: string) {
+    const memory = await forgetMemoryLesson(id)
     pushMossBotEvent({ kind: 'memory-updated', memory })
     return memory
   },

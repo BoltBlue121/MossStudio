@@ -1378,6 +1378,27 @@ const cases = {
     rejects: { blank: { slug: ' ' }, extra: { slug: 'a', all: true } },
   },
 
+  mossBotMemoryLessonAdd: {
+    valid: { summary: '雨夜场景保持霓虹轮廓清晰' },
+    accepts: { 'with context': { summary: '雨夜场景保持霓虹轮廓清晰', context: '第一轮审片' } },
+    rejects: { blank: { summary: ' ' }, extra: { summary: 'ok', id: 'les-1' } },
+  },
+
+  mossBotMemoryLessonUpdate: {
+    valid: { id: 'les-abcd1234', summary: '更新后的经验总结' },
+    accepts: { 'with context': { id: 'les-abcd1234', summary: '更新后的经验总结', context: '第二轮审片' } },
+    rejects: {
+      'bad id': { id: '../escape', summary: 'x' },
+      blank: { id: 'les-abcd1234', summary: ' ' },
+      extra: { id: 'les-1', summary: 'a', extra: 1 },
+    },
+  },
+
+  mossBotMemoryLessonDelete: {
+    valid: { id: 'les-abcd1234' },
+    rejects: { 'bad id': { id: 'invalid' }, extra: { id: 'les-abcd1234', all: true } },
+  },
+
   mossBotResolveApproval: {
     valid: { id: 'a1', decision: 'approve' },
     accepts: { reject: { id: 'a1', decision: 'reject' } },
@@ -1439,6 +1460,9 @@ const STRICT = new Set<keyof Schemas>([
   'mossBotMemorySaveProfile',
   'mossBotMemorySaveTopic',
   'mossBotMemoryForgetTopic',
+  'mossBotMemoryLessonAdd',
+  'mossBotMemoryLessonUpdate',
+  'mossBotMemoryLessonDelete',
   'mossBotResolveApproval',
   'mossBotEventsSince',
 ])

@@ -476,6 +476,9 @@ export function registerIpc(): void {
   handleMossBot(Ipc.mossBotMemorySaveProfile, schemas.mossBotMemorySaveProfile, ({ profile }) => mossBotMemory.saveProfile(profile))
   handleMossBot(Ipc.mossBotMemorySaveTopic, schemas.mossBotMemorySaveTopic, (input) => mossBotMemory.saveTopic(input))
   handleMossBot(Ipc.mossBotMemoryForgetTopic, schemas.mossBotMemoryForgetTopic, ({ slug }) => mossBotMemory.forgetTopic(slug))
+  handleMossBot(Ipc.mossBotMemoryLessonAdd, schemas.mossBotMemoryLessonAdd, (input) => mossBotMemory.addLesson(input))
+  handleMossBot(Ipc.mossBotMemoryLessonUpdate, schemas.mossBotMemoryLessonUpdate, (input) => mossBotMemory.updateLesson(input))
+  handleMossBot(Ipc.mossBotMemoryLessonDelete, schemas.mossBotMemoryLessonDelete, ({ id }) => mossBotMemory.forgetLesson(id))
   handleMossBot(Ipc.mossBotApprovals, null, () => capabilityApprovalQueue.listPending('moss-bot'))
   handleMossBot(Ipc.mossBotResolveApproval, schemas.mossBotResolveApproval, ({ id, decision }) =>
     capabilityApprovalQueue.resolve(id, decision, ['moss-bot']),

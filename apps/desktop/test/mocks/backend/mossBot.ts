@@ -87,6 +87,8 @@ export function mossBotStateFixture(patch: Partial<MockMossBotState> = {}): Mock
         name: '角色设定',
         badge: '角色卡',
         tone: 'accent',
+        icon: 'user',
+        description: '固化角色外貌、服装、配色与触发词锚点',
         builtin: true,
         fields: [
           { label: '外貌特征', placeholder: '发型、瞳色' },
@@ -98,10 +100,77 @@ export function mossBotStateFixture(patch: Partial<MockMossBotState> = {}): Mock
         name: '分镜镜头',
         badge: '分镜',
         tone: 'warn',
+        icon: 'clapperboard',
+        description: '规划景别、机位、动作与镜头衔接节拍',
         builtin: true,
         fields: [
           { label: '景别机位', placeholder: '特写 / 仰拍' },
-          { label: '镜头备注', placeholder: '节奏衔接', multiline: true },
+          { label: '镜头备注', placeholder: '节奏衔接', multiline: true, fieldType: 'textarea' },
+        ],
+      },
+      {
+        id: 'tpl-review',
+        name: '审片对比',
+        badge: '审片',
+        tone: 'ok',
+        icon: 'check-circle',
+        description: '记录成图版本对比与下一轮修正方案',
+        builtin: true,
+        fields: [
+          { label: '版本 / 种子', placeholder: '模型或 seed 编号' },
+          { label: '下一轮改法', placeholder: '提示词或参数调整' },
+        ],
+      },
+      {
+        id: 'tpl-palette',
+        name: '色板氛围',
+        badge: '色板',
+        tone: 'surface',
+        icon: 'palette',
+        description: '整理主辅色、笔触质感与渲染关键词',
+        builtin: true,
+        fields: [
+          { label: '主色调', placeholder: '黄昏暖金' },
+          { label: '参考关键词', placeholder: '风格描述词', fieldType: 'tags' },
+        ],
+      },
+      {
+        id: 'tpl-style-mood',
+        name: '视觉风格卡',
+        badge: '风格',
+        tone: 'accent',
+        icon: 'sparkles',
+        description: '沉淀画风方向、光影语言与风格参考词',
+        builtin: true,
+        fields: [
+          { label: '配色方案', placeholder: '冷暖比例' },
+          { label: '艺术风格', placeholder: '平涂 / 厚涂' },
+        ],
+      },
+      {
+        id: 'tpl-scene-brief',
+        name: '场景设定卡',
+        badge: '场景',
+        tone: 'ok',
+        icon: 'map-pin',
+        description: '记录地点空间、时间天气与关键道具',
+        builtin: true,
+        fields: [
+          { label: '地点空间', placeholder: '老港区防波堤' },
+          { label: '时间天气', placeholder: '梅雨黄昏' },
+        ],
+      },
+      {
+        id: 'tpl-review-note',
+        name: '修改批注卡',
+        badge: '批注',
+        tone: 'danger',
+        icon: 'flag',
+        description: '标记画面修改问题、优先级与验收状态',
+        builtin: true,
+        fields: [
+          { label: '问题描述', placeholder: '具体修改点', multiline: true, fieldType: 'textarea' },
+          { label: '目标状态', placeholder: '待处理 / 已验收' },
         ],
       },
     ],
@@ -480,6 +549,8 @@ export function addMossBotHandlers(
         name: parsed.name,
         badge: parsed.badge,
         tone: parsed.tone ?? 'surface',
+        ...(parsed.description ? { description: parsed.description } : {}),
+        ...(parsed.icon ? { icon: parsed.icon } : {}),
         fields: parsed.fields,
         ...(parsed.defaultBody ? { defaultBody: parsed.defaultBody } : {}),
       }
@@ -614,6 +685,65 @@ export function addMossBotHandlers(
       context.state.mossBot.memory = {
         ...context.state.mossBot.memory,
         topics: context.state.mossBot.memory.topics.filter((t) => t.slug !== slug),
+      }
+      push(context, { kind: 'memory-updated', memory: context.state.mossBot.memory })
+      return context.state.mossBot.memory
+    }),
+  )
+
+  register(
+    Ipc.mossBotMemoryLessonAdd,
+    gated((payload, context) => {
+      const { summary, context: lessonContext } = schemas.mossBotMemoryLessonAdd.parse(payload)
+      const existing = context.state.mossBot.memory.lessons ?? []
+      const lesson = {
+        id: `les-${(context.state.mossBot.seq + 1).toString(16).padStart(8, '0')}`,
+        summary,
+        ...(lessonContext?.trim() ? { context: lessonContext.trim() } : {}),
+        createdAt: FIXTURE_NOW,
+      }
+      context.state.mossBot.memory = { ...context.state.mossBot.memory, lessons: [lesson, ...existing] }
+      push(context, { kind: 'memory-updated', memory: context.state.mossBot.memory })
+      return { lesson, overview: context.state.mossBot.memory }
+    }),
+  )
+
+  register(
+    Ipc.mossBotMemoryLessonUpdate,
+    gated((payload, context) => {
+      const { id, summary, context: lessonContext } = schemas.mossBotMemoryLessonUpdate.parse(payload)
+      const existing = context.state.mossBot.memory.lessons ?? []
+      const target = existing.find((item) => item.id === id)
+      if (!target) throw fail('E_MEMORY_LESSON_NOT_FOUND', '找不到这条经验记录')
+      const updated = {
+        id: target.id,
+        summary,
+        ...(lessonContext !== undefined
+          ? lessonContext.trim()
+            ? { context: lessonContext.trim() }
+            : {}
+          : target.context
+            ? { context: target.context }
+            : {}),
+        createdAt: target.createdAt,
+      }
+      context.state.mossBot.memory = {
+        ...context.state.mossBot.memory,
+        lessons: existing.map((item) => (item.id === id ? updated : item)),
+      }
+      push(context, { kind: 'memory-updated', memory: context.state.mossBot.memory })
+      return { lesson: updated, overview: context.state.mossBot.memory }
+    }),
+  )
+
+  register(
+    Ipc.mossBotMemoryLessonDelete,
+    gated((payload, context) => {
+      const { id } = schemas.mossBotMemoryLessonDelete.parse(payload)
+      const existing = context.state.mossBot.memory.lessons ?? []
+      context.state.mossBot.memory = {
+        ...context.state.mossBot.memory,
+        lessons: existing.filter((item) => item.id !== id),
       }
       push(context, { kind: 'memory-updated', memory: context.state.mossBot.memory })
       return context.state.mossBot.memory

@@ -37,17 +37,21 @@ export interface MossBotChecklistItem {
   done: boolean
 }
 
+export type MossBotStickyFieldType = 'text' | 'textarea' | 'tags' | 'checklist'
+
 export interface MossBotStickyField {
   id: string
   label: string
   value: string
   multiline?: boolean
+  fieldType?: MossBotStickyFieldType
 }
 
 export interface MossBotStickyTemplateField {
   label: string
   placeholder?: string
   multiline?: boolean
+  fieldType?: MossBotStickyFieldType
 }
 
 export interface MossBotStickyTemplate {
@@ -55,6 +59,8 @@ export interface MossBotStickyTemplate {
   name: string
   badge: string
   tone: MossBotStickyTone
+  description?: string
+  icon?: string
   fields: MossBotStickyTemplateField[]
   defaultBody?: string
   builtin?: boolean

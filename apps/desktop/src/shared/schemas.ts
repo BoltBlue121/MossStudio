@@ -1196,6 +1196,7 @@ export const schemas = {
                   label: z.string().max(60),
                   value: z.string().max(4000),
                   multiline: z.boolean().optional(),
+                  fieldType: z.enum(['text', 'textarea', 'tags', 'checklist']).optional(),
                 })
                 .strict(),
             )
@@ -1237,6 +1238,8 @@ export const schemas = {
       name: z.string().trim().min(1).max(60),
       badge: z.string().trim().min(1).max(32),
       tone: z.enum(['surface', 'accent', 'ok', 'warn', 'danger']).optional(),
+      description: z.string().max(160).optional(),
+      icon: z.string().trim().min(1).max(40).optional(),
       fields: z
         .array(
           z
@@ -1244,6 +1247,7 @@ export const schemas = {
               label: z.string().trim().min(1).max(60),
               placeholder: z.string().max(120).optional(),
               multiline: z.boolean().optional(),
+              fieldType: z.enum(['text', 'textarea', 'tags', 'checklist']).optional(),
             })
             .strict(),
         )
@@ -1318,6 +1322,27 @@ export const schemas = {
   mossBotMemoryForgetTopic: z
     .object({
       slug: z.string().trim().min(1).max(120),
+    })
+    .strict(),
+
+  mossBotMemoryLessonAdd: z
+    .object({
+      summary: z.string().trim().min(1).max(600),
+      context: z.string().max(600).optional(),
+    })
+    .strict(),
+
+  mossBotMemoryLessonUpdate: z
+    .object({
+      id: z.string().regex(/^les-[a-z0-9-]{1,32}$/, '经验编号无效'),
+      summary: z.string().trim().min(1).max(600),
+      context: z.string().max(600).optional(),
+    })
+    .strict(),
+
+  mossBotMemoryLessonDelete: z
+    .object({
+      id: z.string().regex(/^les-[a-z0-9-]{1,32}$/, '经验编号无效'),
     })
     .strict(),
 
