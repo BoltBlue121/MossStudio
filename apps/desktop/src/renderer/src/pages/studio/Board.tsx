@@ -180,6 +180,8 @@ export interface BoardProps {
   /** 画面 that 拆成区域 is filling, by id. */
   parsing: Readonly<Record<string, ParseView>>
   onStopParse: (canvasId: string) => void
+  /** True while viewing the unified board in Bot mode (reveals dot-grid backdrop). */
+  botMode?: boolean
   /** Optional Bot-mode overlay rendered in the board viewport (e.g. sticky quick-add bar). */
   botOverlay?: React.ReactNode
   /** Optional Bot-mode world layer rendered inside the transformed board world. */
@@ -224,6 +226,20 @@ export function Board(props: BoardProps): React.JSX.Element {
    */
   const viewRef = useRef(view)
   const world = useRef<HTMLDivElement>(null)
+  const dotPatternRef = useRef<SVGPatternElement>(null)
+  const syncDotGrid = useCallback((next: View): void => {
+    const pattern = dotPatternRef.current
+    if (!pattern) return
+    // Keep fractional spacing (halving/doubling only at octave bounds) so dots stay world-aligned across zoom levels.
+    let spacing = 28 * next.zoom
+    while (spacing < 16) spacing *= 2
+    const offsetX = ((next.pan.x % spacing) + spacing) % spacing
+    const offsetY = ((next.pan.y % spacing) + spacing) % spacing
+    pattern.setAttribute('width', String(spacing))
+    pattern.setAttribute('height', String(spacing))
+    pattern.setAttribute('x', String(offsetX))
+    pattern.setAttribute('y', String(offsetY))
+  }, [])
   /** Who draws from the live view without re-rendering (the minimap). */
   const viewListeners = useRef(new Set<() => void>())
   const subscribeView = useCallback((listener: () => void) => {
@@ -233,16 +249,24 @@ export function Board(props: BoardProps): React.JSX.Element {
   const showView = (next: View): void => {
     viewRef.current = next
     if (world.current) world.current.style.transform = worldTransform(next)
+    syncDotGrid(next)
     for (const listener of viewListeners.current) listener()
   }
-  const changeView = useCallback((update: View | ((current: View) => View)) => {
-    const next = typeof update === 'function' ? update(viewRef.current) : update
-    // Written straight away too: React skips the style when it equals the last one it rendered, which a pan may have moved past.
-    viewRef.current = next
-    if (world.current) world.current.style.transform = worldTransform(next)
-    for (const listener of viewListeners.current) listener()
-    setView(next)
-  }, [])
+  const changeView = useCallback(
+    (update: View | ((current: View) => View)) => {
+      const next = typeof update === 'function' ? update(viewRef.current) : update
+      // Written straight away too: React skips the style when it equals the last one it rendered, which a pan may have moved past.
+      viewRef.current = next
+      if (world.current) world.current.style.transform = worldTransform(next)
+      syncDotGrid(next)
+      for (const listener of viewListeners.current) listener()
+      setView(next)
+    },
+    [syncDotGrid],
+  )
+  useLayoutEffect(() => {
+    syncDotGrid(viewRef.current)
+  }, [syncDotGrid, props.botMode])
   const [panning, setPanning] = useState(false)
   const pan = useRef<{
     pointerId: number
@@ -1236,6 +1260,19 @@ export function Board(props: BoardProps): React.JSX.Element {
       onPaste={onPaste}
       onContextMenu={openMenu}
     >
+      <svg
+        aria-hidden="true"
+        data-bot-dot-grid
+        data-active={props.botMode ? 'true' : 'false'}
+        className={cn('studio-bot-grid pointer-events-none absolute inset-0 size-full', props.botMode ? 'opacity-100' : 'opacity-0')}
+      >
+        <defs>
+          <pattern ref={dotPatternRef} id="studio-bot-dots" width={28} height={28} patternUnits="userSpaceOnUse">
+            <circle cx={2} cy={2} r={1.35} fill="var(--well-strong)" />
+          </pattern>
+        </defs>
+        <rect width="100%" height="100%" fill="url(#studio-bot-dots)" />
+      </svg>
       <Toolbar
         tool={props.tool}
         onTool={props.onTool}

@@ -59,6 +59,7 @@ export interface StickyCardProps {
   card: MossBotStickyCard
   selected: boolean
   linkingFrom: boolean
+  recentlyUpdated?: boolean
   onSelect: () => void
   onStartDrag: (event: PointerEvent<HTMLElement>) => void
   onStartResize: (event: PointerEvent<HTMLElement>) => void
@@ -75,6 +76,7 @@ export function StickyCard({
   card,
   selected,
   linkingFrom,
+  recentlyUpdated = false,
   onSelect,
   onStartDrag,
   onStartResize,
@@ -191,6 +193,7 @@ export function StickyCard({
     <article
       data-sticky-card={card.id}
       data-sticky-expanded={card.expanded ? 'true' : 'false'}
+      data-sticky-pulse={recentlyUpdated ? 'true' : undefined}
       onPointerDown={(event) => {
         event.stopPropagation()
         onSelect()
@@ -200,7 +203,8 @@ export function StickyCard({
         'absolute left-0 top-0 flex flex-col overflow-hidden rounded-xl transition-shadow',
         selected ? 'z-30' : card.expanded ? 'z-20' : 'z-10',
         card.expanded ? 'bg-surface shadow-float' : 'bg-surface',
-        (selected || linkingFrom) && 'ring-2 ring-accent',
+        (selected || linkingFrom || recentlyUpdated) && 'ring-2 ring-accent',
+        recentlyUpdated && 'studio-bot-pulse',
       )}
     >
       <div className={cn('h-1 w-full shrink-0', TONE_BAR[card.tone])} aria-hidden="true" />

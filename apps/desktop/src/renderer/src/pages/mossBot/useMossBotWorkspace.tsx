@@ -31,10 +31,12 @@ import { MossBotMemorySheet } from './MossBotMemorySheet'
 import { MossBotSkillSheet } from './MossBotSkillSheet'
 import {
   DISTILL_PROMPT,
+  PERMISSION_SHORT_LABEL,
   applyBotEvent,
   buildQuickStickyDraft,
   buildTemplateStickyDraft,
   cardToUpsertInput,
+  diffStickyCardIds,
   findFreeStickySpot,
   formatCanvasSnippet,
   formatStickySnippet,
@@ -70,6 +72,8 @@ export interface MossBotWorkspaceBinding {
   onInterceptCardSelect: (canvasId: string) => boolean
   extraFitBounds: readonly Rect[]
   onBoardBackgroundClick: () => void
+  statusDot: 'ok' | 'warn' | 'error'
+  permissionShortLabel: string
   dialogs: React.ReactNode
 }
 
@@ -90,6 +94,42 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
   const [providerDialogOpen, setProviderDialogOpen] = useState(false)
   const [approvals, setApprovals] = useState<PendingApproval[]>([])
   const [resolvingApprovals, setResolvingApprovals] = useState<ReadonlySet<string>>(new Set())
+  const [stickiesVisible, setStickiesVisible] = useState(true)
+  const [recentlyUpdatedIds, setRecentlyUpdatedIds] = useState<ReadonlySet<string>>(new Set())
+  const pulseTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
+
+  const pulseCards = useCallback((ids: readonly string[]) => {
+    if (!ids.length) return
+    setRecentlyUpdatedIds((prev) => {
+      const next = new Set(prev)
+      for (const id of ids) next.add(id)
+      return next
+    })
+    for (const id of ids) {
+      const existing = pulseTimersRef.current.get(id)
+      if (existing) clearTimeout(existing)
+      pulseTimersRef.current.set(
+        id,
+        setTimeout(() => {
+          pulseTimersRef.current.delete(id)
+          setRecentlyUpdatedIds((prev) => {
+            if (!prev.has(id)) return prev
+            const next = new Set(prev)
+            next.delete(id)
+            return next
+          })
+        }, 2500),
+      )
+    }
+  }, [])
+
+  useEffect(() => {
+    const timers = pulseTimersRef.current
+    return () => {
+      for (const timer of timers.values()) clearTimeout(timer)
+      timers.clear()
+    }
+  }, [])
 
   const streamMetaRef = useRef<{ streamId: string; seq: number }>({ streamId: '', seq: 0 })
   const reloadTokenRef = useRef(0)
@@ -236,14 +276,22 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
       }
       streamMetaRef.current = { streamId: envelope.streamId, seq: envelope.seq }
       if (envelope.payload.kind === 'error') toast.push(envelope.payload.message, 'error')
-      setState((prev) => (prev ? applyBotEvent(prev, envelope, expectedBoardIdRef.current) : prev))
+      const eventBoard = envelope.payload.kind === 'board-updated' ? envelope.payload.board : null
+      setState((prev) => {
+        if (!prev) return prev
+        if (eventBoard && eventBoard.id === prev.activeBoardId) {
+          const changed = diffStickyCardIds(prev.board.cards, eventBoard.cards)
+          if (changed.length) pulseCards(changed)
+        }
+        return applyBotEvent(prev, envelope, expectedBoardIdRef.current)
+      })
     })
     return () => {
       alive = false
       needsReplayRef.current = false
       off()
     }
-  }, [enabled, reloadState, toast])
+  }, [enabled, pulseCards, reloadState, toast])
 
   // Load and listen for `'moss-bot'` approvals independently of External Agents.
   useEffect(() => {
@@ -675,6 +723,16 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
 
   const botOverlay = state ? (
     <BotBoardToolbar
+      open={botMode}
+      stickyCount={state.board.cards.length}
+      stickiesVisible={stickiesVisible}
+      onToggleStickies={() => {
+        if (stickiesVisible) {
+          setLinkingFromId(null)
+          setSelectedCardId(null)
+        }
+        setStickiesVisible(!stickiesVisible)
+      }}
       templates={state.templates}
       linkingFromId={linkingFromId}
       onCancelLink={() => setLinkingFromId(null)}
@@ -693,6 +751,8 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
         canvases={project.canvases}
         selectedCardId={selectedCardId}
         linkingFromId={linkingFromId}
+        stickiesVisible={stickiesVisible}
+        recentlyUpdatedIds={recentlyUpdatedIds}
         onSelectCard={setSelectedCardId}
         onStartOrToggleLink={handleStartOrToggleLink}
         onUpsertCard={handleUpsertCard}
@@ -780,6 +840,15 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
     </>
   ) : null
 
+  const statusDot: 'ok' | 'warn' | 'error' = !state
+    ? 'warn'
+    : !state.runtime.ompFound || !state.runtime.providerId
+      ? 'warn'
+      : state.runtime.error
+        ? 'error'
+        : 'ok'
+  const permissionShortLabel = state ? PERMISSION_SHORT_LABEL[state.permissionMode] : ''
+
   return {
     chat,
     botOverlay,
@@ -790,6 +859,8 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
     onInterceptCardSelect,
     extraFitBounds,
     onBoardBackgroundClick,
+    statusDot,
+    permissionShortLabel,
     dialogs,
   }
 }

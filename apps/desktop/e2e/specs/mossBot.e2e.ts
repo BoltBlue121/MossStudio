@@ -85,6 +85,37 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     await page.locator('[data-moss-bot-board] [data-board]').waitFor()
     await page.locator('aside[aria-label="Moss Bot 对话"] [data-moss-bot-chat]').waitFor()
 
+    // Unmistakable Bot visual identity: titlebar pill, dot-grid backdrop, bottom-center dock, accent chat header.
+    expect(await page.locator('[data-bot-mode-pill]').textContent()).toContain('Bot 协作 · 自主')
+    expect(await page.locator('[data-bot-dot-grid]').getAttribute('data-active')).toBe('true')
+    await page.locator('[data-bot-board-toolbar]').waitFor()
+    await page.locator('[data-moss-bot-header]').waitFor()
+
+    // Collapsible left details sidebar toggle ("窗口详情").
+    const detailsToggle = page.locator('[data-bot-toggle-details]')
+    await detailsToggle.click()
+    await expect.poll(() => page.locator('aside[aria-label="生成设置"]').getAttribute('data-collapsed')).toBe('true')
+    await detailsToggle.click()
+    await expect.poll(() => page.locator('aside[aria-label="生成设置"]').getAttribute('data-collapsed')).toBeNull()
+
+    // Toggle sticky-note visibility without deleting cards.
+    await page.locator('[data-bot-toggle-stickies]').click()
+    await expect.poll(() => page.locator('[data-sticky-layer]').getAttribute('data-visible')).toBe('false')
+    await page.locator('[data-bot-toggle-stickies]').click()
+    await expect.poll(() => page.locator('[data-sticky-layer]').getAttribute('data-visible')).toBe('true')
+
+    // Switching back to /studio cleanly drops Bot identity pill, dot-grid, and dock.
+    await page.evaluate(() => {
+      window.location.hash = '#/studio'
+    })
+    await expect.poll(() => page.locator('[data-bot-mode-pill]').count()).toBe(0)
+    await expect.poll(() => page.locator('[data-bot-dot-grid]').getAttribute('data-active')).toBe('false')
+    await page.evaluate(() => {
+      window.location.hash = '#/moss-bot'
+    })
+    await page.locator('[data-bot-mode-pill]').waitFor()
+    await page.locator('[data-bot-board-toolbar]').waitFor()
+
     // Both native Studio CanvasCard and Moss Bot StickyCards live on the exact same board!
     const nativeCard = page.locator('article[data-canvas-card="canvas-poster"]')
     const ideaCard = page.locator('article[data-sticky-card="sticky-idea"]')
@@ -286,6 +317,13 @@ describe('Moss Bot visual rules', () => {
         await settle(page, 180)
         expect(await page.evaluate(() => [...new Set(window.__mock.backend.unhandled)])).toEqual([])
         await expectVisualRules(page, `moss-bot · ${theme} · ${size.width}x${size.height}`)
+
+        // Verify collapsed left sidebar ("窗口详情") also passes visual rules.
+        await page.locator('[data-bot-toggle-details]').click()
+        await settle(page, 180)
+        await expectVisualRules(page, `moss-bot collapsed details · ${theme} · ${size.width}x${size.height}`)
+        await page.locator('[data-bot-toggle-details]').click()
+        await settle(page, 180)
 
         // Also check an expanded sticky card and an expanded custom template card pass visual rules.
         await page.locator('article[data-sticky-card="sticky-idea"] [data-sticky-toggle-expand]').click()

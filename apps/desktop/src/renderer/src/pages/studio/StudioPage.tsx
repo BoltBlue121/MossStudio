@@ -5,8 +5,9 @@ import { normalizeCanvasAdapters } from '@shared/adapters'
 import { cliGpuUuids, generationGpus } from '@shared/bundleFit'
 import { MAX_QUEUED_RUNS, activeCanvasBranchIds, blockedCanvasIds } from '@shared/canvasJobBranch'
 import { Events, Ipc } from '@shared/channels'
-import { ScanLine, Sparkles } from 'lucide-react'
-import { Button, useToast } from '../../components/ui'
+import { Bot, PanelLeftClose, PanelLeftOpen, ScanLine, Sparkles } from 'lucide-react'
+import { Presence } from '../../components/motion'
+import { Button, StatusDot, useToast } from '../../components/ui'
 import { TitlebarPortal } from '../../components/shell/Titlebar'
 import { AdapterPicker } from '../../components/studio/AdapterPicker'
 import { loraProfileStore, recommendedStrength, useLoraProfiles } from '../../components/studio/loraProfilesClient'
@@ -238,6 +239,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
     writeStorage(ASSISTANT_MODE_KEY, mode)
   }
   const [widths, setWidths] = useState(initialWidths)
+  const [botDetailsCollapsed, setBotDetailsCollapsed] = useState(false)
   const [viewer, setViewer] = useState<{ canvasId: string; index: number } | null>(null)
   const [adapterPickerOpen, setAdapterPickerOpen] = useState(false)
   // 从作品选择: the input a picture from 作品 goes into.
@@ -1086,10 +1088,37 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
   const viewerJob = viewerCanvas?.jobId ? jobs.find((job) => job.id === viewerCanvas.jobId) : undefined
 
   return (
-    <div ref={root} data-moss-bot-page={botActive || undefined} className="studio-workbench flex h-full min-h-0 bg-board">
+    <div ref={root} data-moss-bot-page={botActive || undefined} className="studio-workbench relative flex h-full min-h-0 bg-board">
       {shown && project.loaded ? (
         <TitlebarPortal>
           <ProjectSwitcher project={project} />
+          {botActive && botWorkspace ? (
+            <>
+              <span
+                data-bot-mode-pill
+                className="no-drag ml-1.5 inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full bg-accent-soft px-2.5 text-caption font-medium text-ink"
+              >
+                <Bot className="size-3.5 shrink-0 text-accent" strokeWidth={1.7} aria-hidden="true" />
+                <StatusDot status={botWorkspace.statusDot} />
+                <span>{botWorkspace.permissionShortLabel ? `Bot 协作 · ${botWorkspace.permissionShortLabel}` : 'Bot 协作'}</span>
+              </span>
+              <Button
+                tone={botDetailsCollapsed ? 'ghost' : 'secondary'}
+                size="xs"
+                aria-pressed={!botDetailsCollapsed}
+                data-bot-toggle-details
+                onClick={() => setBotDetailsCollapsed((value) => !value)}
+                className="no-drag ml-1"
+              >
+                {botDetailsCollapsed ? (
+                  <PanelLeftOpen className="size-3.5" aria-hidden="true" strokeWidth={1.6} />
+                ) : (
+                  <PanelLeftClose className="size-3.5" aria-hidden="true" strokeWidth={1.6} />
+                )}
+                窗口详情
+              </Button>
+            </>
+          ) : null}
           {settings?.gbcEnabled ? (
             <Button
               tone={gbcOpen ? 'secondary' : 'ghost'}
@@ -1119,7 +1148,13 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
         </TitlebarPortal>
       ) : null}
 
-      <StudioSidebar side="left" label="生成设置" width={widths.left} onWidthChange={(left) => setWidths((value) => ({ ...value, left }))}>
+      <StudioSidebar
+        side="left"
+        label="生成设置"
+        width={widths.left}
+        collapsed={botActive && botDetailsCollapsed}
+        onWidthChange={(left) => setWidths((value) => ({ ...value, left }))}
+      >
         <ParamsPanel
           canvas={selected}
           regionCount={selected?.layers.length ?? 0}
@@ -1199,7 +1234,8 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
         <Board
           onEditPicture={settings?.externalImageEditEnabled === true ? openEdit : undefined}
           ref={board}
-          botOverlay={botActive ? botWorkspace?.botOverlay : undefined}
+          botMode={botActive}
+          botOverlay={botWorkspace?.botOverlay}
           botWorld={botActive ? botWorkspace?.botWorld : undefined}
           botCardActions={botActive ? botWorkspace?.botCardActions : undefined}
           botBlankMenu={botActive ? botWorkspace?.botBlankMenu : undefined}
@@ -1324,16 +1360,25 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
         />
       </main>
 
-      {botActive && botWorkspace && !gbcOpen ? (
-        <StudioSidebar
-          side="right"
-          label="Moss Bot 对话"
-          width={widths.bot}
-          onWidthChange={(bot) => setWidths((value) => ({ ...value, bot }))}
-        >
-          {botWorkspace.chat}
-        </StudioSidebar>
-      ) : (
+      <Presence
+        open={botActive && Boolean(botWorkspace) && !gbcOpen}
+        preset="sheet"
+        className="studio-bot-drawer flex h-full min-h-0 min-w-60 shrink-0"
+        style={{ flex: `0 1 ${widths.bot}px`, '--bot-drawer-width': `${widths.bot}px` } as React.CSSProperties}
+      >
+        {botWorkspace ? (
+          <StudioSidebar
+            side="right"
+            label="Moss Bot 对话"
+            width={widths.bot}
+            className="w-full"
+            onWidthChange={(bot) => setWidths((value) => ({ ...value, bot }))}
+          >
+            {botWorkspace.chat}
+          </StudioSidebar>
+        ) : null}
+      </Presence>
+      {!(botActive && botWorkspace && !gbcOpen) ? (
         <StudioPanels
           active={activePanelId}
           assistant={
@@ -1381,7 +1426,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
             </StudioSidebar>
           }
         />
-      )}
+      ) : null}
 
       <GalleryPicker
         open={galleryTarget !== null}

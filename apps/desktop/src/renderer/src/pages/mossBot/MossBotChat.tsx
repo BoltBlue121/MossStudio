@@ -220,11 +220,11 @@ export function MossBotChat({
 
   const content = (
     <>
-      {/* Top bar */}
-      <header className="flex shrink-0 items-center gap-1.5 px-3 py-2.5">
+      {/* Top bar — soft tonal accent surface distinguishes Bot partner panel */}
+      <header data-moss-bot-header className="flex shrink-0 items-center gap-1.5 bg-accent-soft px-3 py-2.5 text-ink">
         {isWorker ? (
           <>
-            <IconButton label="返回 Moss Bot" className="size-7" onClick={() => onSelectThread('th_main')}>
+            <IconButton label="返回 Moss Bot" className="size-7 text-ink" onClick={() => onSelectThread('th_main')}>
               <ArrowLeft className="size-4" strokeWidth={1.6} />
             </IconButton>
             <span className="min-w-0 flex-1 truncate text-control font-medium text-ink">{activeThread.title}</span>
@@ -234,7 +234,7 @@ export function MossBotChat({
           </>
         ) : (
           <>
-            <Bot className="size-4 shrink-0 text-ink" strokeWidth={1.6} aria-hidden="true" />
+            <Bot className="size-4 shrink-0 text-accent" strokeWidth={1.7} aria-hidden="true" />
             <span className="text-control font-semibold text-ink">Moss Bot</span>
             <StatusDot status={runtimeDot} />
             <div className="flex-1" />
@@ -242,9 +242,16 @@ export function MossBotChat({
               align="end"
               label="切换 Moss Bot 模型"
               trigger={({ toggle, ...triggerProps }) => (
-                <Button {...triggerProps} size="xs" tone="ghost" className="max-w-[132px]" onClick={toggle} data-moss-bot-model-picker>
+                <Button
+                  {...triggerProps}
+                  size="xs"
+                  tone="ghost"
+                  className="max-w-[132px] text-ink"
+                  onClick={toggle}
+                  data-moss-bot-model-picker
+                >
                   <span className="truncate">{modelButtonText}</span>
-                  <ChevronDown className="size-3.5 shrink-0 text-ink-3" strokeWidth={1.6} />
+                  <ChevronDown className="size-3.5 shrink-0 text-ink-2" strokeWidth={1.6} />
                 </Button>
               )}
             >
@@ -291,7 +298,7 @@ export function MossBotChat({
                 align="end"
                 label="后台创作助手"
                 trigger={({ toggle, ...triggerProps }) => (
-                  <Button {...triggerProps} size="xs" tone="ghost" onClick={toggle} data-moss-bot-workers>
+                  <Button {...triggerProps} size="xs" tone="ghost" className="text-ink" onClick={toggle} data-moss-bot-workers>
                     <Workflow className="size-3.5" strokeWidth={1.6} />
                     {workers.length}
                   </Button>
@@ -316,13 +323,13 @@ export function MossBotChat({
               </Popover>
             ) : null}
 
-            <IconButton label="技能与规范" className="size-7" onClick={onOpenSkills} data-moss-bot-skills-btn>
+            <IconButton label="技能与规范" className="size-7 text-ink" onClick={onOpenSkills} data-moss-bot-skills-btn>
               <BookOpen className="size-4" strokeWidth={1.6} />
             </IconButton>
-            <IconButton label="长期记忆" className="size-7" onClick={onOpenMemory} data-moss-bot-memory-btn>
+            <IconButton label="长期记忆" className="size-7 text-ink" onClick={onOpenMemory} data-moss-bot-memory-btn>
               <Brain className="size-4" strokeWidth={1.6} />
             </IconButton>
-            <IconButton label="清空对话" className="size-7" onClick={() => setConfirmReset(true)} data-moss-bot-reset-btn>
+            <IconButton label="清空对话" className="size-7 text-ink" onClick={() => setConfirmReset(true)} data-moss-bot-reset-btn>
               <RotateCcw className="size-3.5" strokeWidth={1.6} />
             </IconButton>
           </>

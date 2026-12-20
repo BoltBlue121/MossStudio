@@ -1,9 +1,33 @@
-import type { MossBotEventEnvelope, MossBotState, MossBotStickyCard, MossBotStickyKind, MossBotStickyTemplate } from '@shared/mossBot'
+import type {
+  MossBotEventEnvelope,
+  MossBotPermissionMode,
+  MossBotState,
+  MossBotStickyCard,
+  MossBotStickyKind,
+  MossBotStickyTemplate,
+} from '@shared/mossBot'
 import type { ProjectCanvas } from '@shared/types'
 import { cardRect, type Rect } from '../studio/boardLayout'
 import { canvasDescription } from '../studio/prompt'
 import type { Point } from '../studio/wires'
 import { stickyDimensions } from './boardMath'
+
+export const PERMISSION_SHORT_LABEL: Record<MossBotPermissionMode, string> = {
+  readonly: '只读',
+  plan: '方案',
+  confirm: '确认',
+  auto: '自主',
+}
+
+export function diffStickyCardIds(prevCards: readonly MossBotStickyCard[], nextCards: readonly MossBotStickyCard[]): string[] {
+  const prevById = new Map(prevCards.map((card) => [card.id, card.updatedAt]))
+  const changed: string[] = []
+  for (const card of nextCards) {
+    const prevUpdated = prevById.get(card.id)
+    if (prevUpdated === undefined || prevUpdated !== card.updatedAt) changed.push(card.id)
+  }
+  return changed
+}
 
 export const DISTILL_PROMPT =
   '请整理我的长期记忆（创作画像、主题记忆与经验沉淀），把其中反复出现的审美规律、角色锚点或工作流避坑经验提炼为一个或多个「待启用草稿」技能（标注来源与提炼依据，保持默认停用），方便我在「技能与规范」里审阅后启用。'

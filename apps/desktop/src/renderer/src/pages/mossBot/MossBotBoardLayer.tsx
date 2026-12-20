@@ -1,7 +1,8 @@
-import { CheckSquare, Image as ImageIcon, Plus, SlidersHorizontal, Sparkles, StickyNote, X } from 'lucide-react'
+import { CheckSquare, Eye, EyeOff, Image as ImageIcon, Plus, SlidersHorizontal, Sparkles, StickyNote, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { MossBotBoard, MossBotStickyCard, MossBotStickyKind, MossBotStickyTemplate } from '@shared/mossBot'
 import type { ProjectCanvas } from '@shared/types'
+import { Presence } from '../../components/motion'
 import { Popover } from '../../components/common/Popover'
 import { Button, IconButton } from '../../components/ui'
 import { cardRect, type Rect } from '../studio/boardLayout'
@@ -9,6 +10,10 @@ import { rectLinkPath, stickyDimensions } from './boardMath'
 import { StickyCard } from './StickyCard'
 
 export interface BotBoardToolbarProps {
+  open?: boolean
+  stickyCount: number
+  stickiesVisible: boolean
+  onToggleStickies: () => void
   templates: MossBotStickyTemplate[]
   linkingFromId: string | null
   onCancelLink: () => void
@@ -19,10 +24,14 @@ export interface BotBoardToolbarProps {
 }
 
 /**
- * Floating bottom-left sticky-note quick-add toolbar rendered inside `<Board />`
+ * Floating bottom-center sticky-note creation dock rendered inside `<Board />`
  * in Bot mode (kept away from top-center `Toolbar` and bottom-right `Minimap`).
  */
 export function BotBoardToolbar({
+  open = true,
+  stickyCount,
+  stickiesVisible,
+  onToggleStickies,
   templates,
   linkingFromId,
   onCancelLink,
@@ -30,16 +39,21 @@ export function BotBoardToolbar({
   onAddTemplateCard,
   onImportImage,
   onDeleteTemplate,
-}: BotBoardToolbarProps): React.JSX.Element {
+}: BotBoardToolbarProps): React.JSX.Element | null {
   const [templateMenuOpen, setTemplateMenuOpen] = useState(false)
 
   return (
-    <>
+    <Presence
+      open={open}
+      preset="toast"
+      data-board-ui
+      className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex flex-col items-center gap-2 px-4"
+    >
       {linkingFromId ? (
         <div
           data-board-ui
           data-sticky-link-banner
-          className="absolute bottom-16 left-4 z-20 flex items-center gap-2 rounded-xl bg-panel px-3 py-1.5 shadow-float"
+          className="pointer-events-auto flex items-center gap-2 rounded-xl bg-raised px-3 py-1.5 shadow-float"
         >
           <span className="text-caption text-ink">点击另一张便利贴或画布卡片即可建立或断开连线</span>
           <Button size="xs" tone="ghost" onClick={onCancelLink}>
@@ -53,7 +67,7 @@ export function BotBoardToolbar({
         aria-label="便利贴工具"
         data-board-ui
         data-bot-board-toolbar
-        className="absolute bottom-4 left-4 z-20 flex items-center gap-1 rounded-xl bg-panel px-2 py-1.5 shadow-float"
+        className="pointer-events-auto flex items-center gap-1 rounded-xl bg-raised px-2 py-1.5 shadow-float"
       >
         <Button size="xs" tone="ghost" onClick={() => onAddQuickCard('note')} data-add-sticky="note">
           <StickyNote className="size-3.5" strokeWidth={1.6} />
@@ -122,8 +136,19 @@ export function BotBoardToolbar({
             </div>
           )}
         </Popover>
+        <Button
+          size="xs"
+          tone={stickiesVisible ? 'ghost' : 'secondary'}
+          aria-pressed={stickiesVisible}
+          title={stickiesVisible ? '隐藏便利贴图层' : '显示便利贴图层'}
+          onClick={onToggleStickies}
+          data-bot-toggle-stickies
+        >
+          {stickiesVisible ? <Eye className="size-3.5" strokeWidth={1.6} /> : <EyeOff className="size-3.5" strokeWidth={1.6} />}
+          <span>{stickiesVisible ? `显隐 ${stickyCount}` : `已隐藏 ${stickyCount}`}</span>
+        </Button>
       </div>
-    </>
+    </Presence>
   )
 }
 
@@ -133,6 +158,8 @@ export interface BotBoardWorldProps {
   canvases: readonly ProjectCanvas[]
   selectedCardId: string | null
   linkingFromId: string | null
+  stickiesVisible?: boolean
+  recentlyUpdatedIds?: ReadonlySet<string>
   onSelectCard: (id: string | null) => void
   onStartOrToggleLink: (cardId: string) => void
   onUpsertCard: (card: Partial<MossBotStickyCard>) => void
@@ -154,6 +181,8 @@ export function BotBoardWorld({
   canvases,
   selectedCardId,
   linkingFromId,
+  stickiesVisible = true,
+  recentlyUpdatedIds,
   onSelectCard,
   onStartOrToggleLink,
   onUpsertCard,
@@ -257,7 +286,13 @@ export function BotBoardWorld({
   }
 
   return (
-    <>
+    <div
+      data-sticky-layer
+      data-visible={stickiesVisible ? 'true' : 'false'}
+      aria-hidden={!stickiesVisible || undefined}
+      inert={!stickiesVisible}
+      className={stickiesVisible ? 'studio-bot-world opacity-100' : 'studio-bot-world pointer-events-none opacity-0'}
+    >
       <svg className="pointer-events-none absolute left-0 top-0 z-0 overflow-visible" width={1} height={1} aria-hidden="true">
         {board.links.map((link) => {
           const from = endpointRect(link.fromId)
@@ -291,6 +326,7 @@ export function BotBoardWorld({
           card={card}
           selected={selectedCardId === card.id}
           linkingFrom={linkingFromId === card.id}
+          recentlyUpdated={recentlyUpdatedIds?.has(card.id)}
           onSelect={() => {
             if (linkingFromId && linkingFromId !== card.id) {
               onStartOrToggleLink(card.id)
@@ -340,6 +376,6 @@ export function BotBoardWorld({
           onOpenWorker={onOpenWorker}
         />
       ))}
-    </>
+    </div>
   )
 }
