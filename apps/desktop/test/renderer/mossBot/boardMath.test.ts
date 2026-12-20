@@ -8,6 +8,7 @@ import {
   clampBotZoom,
   fitBotBoard,
   isStickyInViewport,
+  rectLinkPath,
   stickyDimensions,
   stickyLinkPath,
   toBotBoardPoint,
@@ -77,5 +78,10 @@ describe('mossBot boardMath', () => {
     expect(link.d.startsWith('M 100 50 C ')).toBe(true)
     expect(link.mx).toBe(300)
     expect(link.my).toBe(150)
+
+    const cross = rectLinkPath({ x: 0, y: 0, w: 200, h: 200 }, { x: 400, y: 100, w: 300, h: 200 })
+    expect(cross.d.startsWith('M 100 100 C ')).toBe(true)
+    expect(cross.mx).toBe(325)
+    expect(cross.my).toBe(150)
   })
 })

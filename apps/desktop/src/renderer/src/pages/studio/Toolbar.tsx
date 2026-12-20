@@ -1,4 +1,5 @@
 import {
+  Bot,
   Brush,
   Eraser,
   FlipHorizontal2,
@@ -131,15 +132,17 @@ export function Toolbar({
   )
 }
 
-/** A selected 画面's tool on the card: 遮罩. Boxes are drawn straight on its face; 描图 is in the card's menu. */
+/** A selected 画面's tool on the card: 遮罩 (and quick Bot reference in Bot mode). */
 export function CardToolbar({
   tool,
   onTool,
   mask,
+  onSendToBot,
 }: {
   tool: BoardTool
   onTool: (tool: BoardTool) => void
   mask: MaskToolState
+  onSendToBot?: () => void
 }): React.JSX.Element {
   return (
     <div
@@ -159,6 +162,12 @@ export function CardToolbar({
         <Brush className="size-4" strokeWidth={1.6} />
         遮罩
       </ToolButton>
+      {onSendToBot ? (
+        <ToolButton aria-label="发给 Bot" title="把这张画面引用发给右侧 Moss Bot" onClick={onSendToBot} data-card-send-to-bot>
+          <Bot className="size-4" strokeWidth={1.6} />
+          发给 Bot
+        </ToolButton>
+      ) : null}
     </div>
   )
 }

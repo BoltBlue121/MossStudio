@@ -82,6 +82,10 @@ export interface BoardHandle {
   reveal: (canvasIds: string | readonly string[]) => void
   /** Moves a card just placed at the pointer back inside the view where it sticks out; the view stays put. */
   keepInView: (canvasId: string) => void
+  /** Fits a board-space rectangle into the viewport (used by Bot sticky-card references). */
+  focusRect: (rect: Rect) => void
+  /** Current viewport centre in unscaled board coordinates. */
+  viewportCenter: () => Point
 }
 
 export interface BoardProps {
@@ -176,6 +180,22 @@ export interface BoardProps {
   /** 画面 that 拆成区域 is filling, by id. */
   parsing: Readonly<Record<string, ParseView>>
   onStopParse: (canvasId: string) => void
+  /** Optional Bot-mode overlay rendered in the board viewport (e.g. sticky quick-add bar). */
+  botOverlay?: React.ReactNode
+  /** Optional Bot-mode world layer rendered inside the transformed board world. */
+  botWorld?: (ctx: { zoom: number }) => React.ReactNode
+  /** Optional extra entries prepended to a native card's menu in Bot mode. */
+  botCardActions?: (canvas: ProjectCanvas, hasPicture: boolean) => BoardMenuEntry[]
+  /** Optional extra entries appended to the blank-board menu in Bot mode. */
+  botBlankMenu?: (at: Point) => BoardMenuEntry[]
+  /** Optional quick "发给 Bot" action on the selected card toolbar. */
+  onSendCanvasToBot?: (canvas: ProjectCanvas) => void
+  /** Optional interceptor called when a native card is clicked (e.g. completing a sticky link); return true to consume. */
+  onInterceptCardSelect?: (canvasId: string) => boolean
+  /** Optional extra rectangles included when fitting the board (e.g. sticky cards). */
+  extraFitBounds?: readonly Rect[]
+  /** Optional callback fired when empty board background receives a left pointer-down. */
+  onBoardBackgroundClick?: () => void
 }
 
 /** Things to try on a new board's first 画面. */
@@ -424,9 +444,33 @@ export function Board(props: BoardProps): React.JSX.Element {
     const choice = list.find((canvas) => canvas.id === latest.current.selectedCanvasId) ?? { width: 1024, height: 1024 }
     const spot = nextFreeSpot(list, choice)
     const extra = { x: spot.x, y: spot.y, w: cardWidth(choice), h: CARD_HEADER + cardBodyHeight(choice) }
-    changeView(fitView(size, boardBounds(list, extra), FIT_PADDING))
+    let bounds = boardBounds(list, extra)
+    const extraRects = latest.current.extraFitBounds
+    if (extraRects?.length) {
+      const all = list.length || extra.w > 0 ? [bounds, ...extraRects] : [...extraRects]
+      const left = Math.min(...all.map((r) => r.x))
+      const top = Math.min(...all.map((r) => r.y))
+      const right = Math.max(...all.map((r) => r.x + r.w))
+      const bottom = Math.max(...all.map((r) => r.y + r.h))
+      bounds = { x: left, y: top, w: right - left, h: bottom - top }
+    }
+    changeView(fitView(size, bounds, FIT_PADDING))
     return true
   }, [changeView])
+
+  const focusRect = useCallback(
+    (rect: Rect): void => {
+      const size = viewportSize()
+      if (!size.width || !size.height) return
+      changeView(fitView(size, rect, FIT_PADDING))
+    },
+    [changeView],
+  )
+
+  const viewportCenter = useCallback((): Point => {
+    const size = viewportSize()
+    return toBoardPoint(viewRef.current, size.width / 2, size.height / 2)
+  }, [])
 
   const reveal = useCallback(
     (canvasIds: string | readonly string[]) => {
@@ -480,7 +524,13 @@ export function Board(props: BoardProps): React.JSX.Element {
     if (fx !== canvas.x || fy !== canvas.y) latest.current.onMoveCanvas(canvas.id, fx, fy)
   }, [])
 
-  useImperativeHandle(props.ref, () => ({ fit, reveal, keepInView }), [fit, reveal, keepInView])
+  useImperativeHandle(props.ref, () => ({ fit, reveal, keepInView, focusRect, viewportCenter }), [
+    fit,
+    reveal,
+    keepInView,
+    focusRect,
+    viewportCenter,
+  ])
 
   // Fit once per opened project, only once the viewport actually has non-zero layout dimensions.
   const fitted = useRef<string | null>(null)
@@ -511,6 +561,8 @@ export function Board(props: BoardProps): React.JSX.Element {
     let factor = 1
     let at = { x: 0, y: 0 }
     const onWheel = (event: WheelEvent): void => {
+      const target = event.target as HTMLElement | null
+      if (target?.closest('[data-sticky-expanded="true"] textarea') && !event.ctrlKey) return
       event.preventDefault()
       if (pan.current) return
       const rect = element.getBoundingClientRect()
@@ -604,9 +656,10 @@ export function Board(props: BoardProps): React.JSX.Element {
   }, [])
 
   // The 遮罩 tool only works on a canvas with a start picture.
+  const { tool: currentTool, onTool: setCurrentTool } = props
   useEffect(() => {
-    if (props.tool === 'mask' && !mask.enabled) props.onTool('select')
-  }, [props.tool, mask.enabled, props.onTool])
+    if (currentTool === 'mask' && !mask.enabled) setCurrentTool('select')
+  }, [currentTool, mask.enabled, setCurrentTool])
 
   const zoomBy = (factor: number): void => {
     const size = viewportSize()
@@ -634,6 +687,7 @@ export function Board(props: BoardProps): React.JSX.Element {
     setBoxPick(null)
     if (viewport.current?.hasPointerCapture(gesture.pointerId)) viewport.current.releasePointerCapture(gesture.pointerId)
     if (!gesture.moved) {
+      latest.current.onBoardBackgroundClick?.()
       if (!gesture.base.length) setGroup([])
       return
     }
@@ -671,7 +725,7 @@ export function Board(props: BoardProps): React.JSX.Element {
     if (!target.closest('button, input, textarea, select, a, [contenteditable="true"]')) viewport.current?.focus({ preventScroll: true })
     if (!target.closest('[data-wire], [data-wire-chip]')) setSelectedWireId(null)
     if (target.closest('[data-board-ui]') || pan.current || box.current) return
-    const onCard = Boolean(target.closest('[data-canvas-card]'))
+    const onCard = Boolean(target.closest('[data-canvas-card], [data-sticky-card]'))
     // The middle or right button, Space, or the 平移 tool pans; a left drag on the empty board draws a box.
     const wantsPan = event.button === 1 || event.button === 2 || (event.button === 0 && (props.tool === 'pan' || spaceHeld))
     if (wantsPan) {
@@ -908,12 +962,15 @@ export function Board(props: BoardProps): React.JSX.Element {
     path && props.onEditPicture ? [{ label: '外接重绘…', onSelect: () => props.onEditPicture?.(path) }] : []
   const cardMenu = (canvas: ProjectCanvas, run: ProjectCanvas, item: StripItem | undefined, film: Filmstrip | null): BoardMenuEntry[] => {
     const actions = cardActions(canvas, run, item)
+    const botEntries = props.botCardActions?.(canvas, Boolean(item?.path || givesPicture(canvas, props.canvases))) ?? []
     const danger = (entry: BoardMenuEntry): boolean => !('gap' in entry) && entry.tone === 'danger'
     const jobId = run.jobId ?? canvas.jobId
     const plain = canvas.kind === 'image' || canvas.kind === 'style'
     // 描图: a picture under a 画面 to trace over; a 放大 redraws its 原图 and has none.
     const traceable = canvas.kind === 'layout' && !canvas.upscale
     return [
+      ...botEntries,
+      ...(botEntries.length ? [{ gap: true as const }] : []),
       ...runEntries(canvas, run, film),
       ...actions.filter((entry) => !danger(entry)),
       ...(traceable ? [{ label: '描图…', onSelect: () => props.onUnderlay(canvas.id, true) }] : []),
@@ -940,6 +997,7 @@ export function Board(props: BoardProps): React.JSX.Element {
       title: recipe.disabled,
       onSelect: () => props.onRecipe(recipe, at),
     })
+    const botEntries = props.botBlankMenu?.(at) ?? []
     return [
       { label: '新建画面', onSelect: () => props.onAddCanvas(at) },
       ...recipeList.filter((recipe) => recipe.role).map(recipeEntry),
@@ -951,6 +1009,7 @@ export function Board(props: BoardProps): React.JSX.Element {
       { label: '从作品选择…', onSelect: () => props.onPicturesFromGallery(at) },
       { gap: true },
       { label: '显示全部', onSelect: fit },
+      ...(botEntries.length ? [{ gap: true as const }, ...botEntries] : []),
     ]
   }
 
@@ -1076,8 +1135,8 @@ export function Board(props: BoardProps): React.JSX.Element {
       setContextMenu({ at, label: '连线', entries: [{ label: '断开连线', tone: 'danger', onSelect: () => wireSelection.remove(wire) }] })
       return
     }
-    // The board's own controls (toolbar, menus) have no menu of their own.
-    if (target.closest('[data-board-ui]')) return
+    // The board's own controls (toolbar, menus) and sticky cards have no blank-board menu.
+    if (target.closest('[data-board-ui], [data-sticky-card]')) return
     setContextMenu({ at, label: '画板', entries: blankMenu(boardPoint(clientX, clientY)) })
   }
   // Wire labels show for the cards being looked at: the selected one and the one under the pointer.
@@ -1257,6 +1316,7 @@ export function Board(props: BoardProps): React.JSX.Element {
             portDown: (event: React.PointerEvent<HTMLElement>) => connect.start(canvas, event),
             select: (keys?: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => {
               if (cardDrag.isDragTail()) return
+              if (props.onInterceptCardSelect?.(canvas.id)) return
               if (keys && (keys.shiftKey || keys.ctrlKey || keys.metaKey)) {
                 pickToggle(canvas.id)
                 return
@@ -1411,7 +1471,12 @@ export function Board(props: BoardProps): React.JSX.Element {
               transform: `translate(${selectedDrawn!.x}px, ${selectedDrawn!.y}px) scale(${1 / Math.max(0.01, view.zoom)}) translate(0, calc(-100% - 6px))`,
             }}
           >
-            <CardToolbar tool={props.tool} onTool={props.onTool} mask={mask} />
+            <CardToolbar
+              tool={props.tool}
+              onTool={props.onTool}
+              mask={mask}
+              onSendToBot={props.onSendCanvasToBot ? () => props.onSendCanvasToBot!(selected) : undefined}
+            />
           </div>
         ) : null}
         <WireChips
@@ -1485,8 +1550,10 @@ export function Board(props: BoardProps): React.JSX.Element {
             <OutputImage path={dragged.item.path} alt="" />
           </div>
         ) : null}
+        {props.botWorld?.({ zoom: view.zoom })}
       </div>
 
+      {props.botOverlay}
       {boxPick ? (
         // The box being drawn: a tint, no outline (see ui-rules). Moved by onPointerMove without a render.
         <div

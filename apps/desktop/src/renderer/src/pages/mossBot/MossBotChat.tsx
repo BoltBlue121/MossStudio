@@ -117,7 +117,8 @@ function BotToolTrace({ steps, durationMs }: { steps: readonly MossBotToolStep[]
 }
 
 export interface MossBotChatProps {
-  width: number
+  /** Omit when embedded inside `StudioSidebar` so no nested `<aside>` landmark is rendered. */
+  width?: number
   runtime: MossBotRuntimeInfo
   permissionMode: MossBotPermissionMode
   enabledSkillCount: number
@@ -217,13 +218,8 @@ export function MossBotChat({
   const runtimeDot = !runtime.ompFound || !runtime.providerId ? 'warn' : runtime.error ? 'error' : 'ok'
   const modelButtonText = runtime.providerName ? (runtime.followsMainModel ? `${runtime.providerName}` : runtime.providerName) : '连接模型'
 
-  return (
-    <aside
-      aria-label="Moss Bot 对话"
-      data-moss-bot-chat
-      style={{ width: `${width}px` }}
-      className="flex h-full shrink-0 flex-col overflow-hidden bg-panel"
-    >
+  const content = (
+    <>
       {/* Top bar */}
       <header className="flex shrink-0 items-center gap-1.5 px-3 py-2.5">
         {isWorker ? (
@@ -388,7 +384,7 @@ export function MossBotChat({
               description={
                 isWorker
                   ? '这里显示该后台创作助手的执行过程与成果。'
-                  : '告诉我你想画什么或想整理什么灵感，我会一边对话一边把配方和成果贴到右侧画板。'
+                  : '告诉我你想画什么或想整理什么灵感，我会一边对话一边把配方和成果贴到画板。'
               }
             />
             {!isWorker && ready ? (
@@ -585,7 +581,7 @@ export function MossBotChat({
       <ConfirmDialog
         open={confirmReset}
         title="清空 Moss Bot 对话？"
-        description="会清空当前对话与后台任务记录，右侧画板的便利贴和长期记忆都会保留。"
+        description="会清空当前对话与后台任务记录，画板的便利贴和长期记忆都会保留。"
         confirmLabel="清空对话"
         onClose={() => setConfirmReset(false)}
         onConfirm={() => {
@@ -593,6 +589,25 @@ export function MossBotChat({
           void onReset()
         }}
       />
+    </>
+  )
+
+  if (width === undefined) {
+    return (
+      <div data-moss-bot-chat className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-panel">
+        {content}
+      </div>
+    )
+  }
+
+  return (
+    <aside
+      aria-label="Moss Bot 对话"
+      data-moss-bot-chat
+      style={{ width: `${width}px` }}
+      className="flex h-full shrink-0 flex-col overflow-hidden bg-panel"
+    >
+      {content}
     </aside>
   )
 }

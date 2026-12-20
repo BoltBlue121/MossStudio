@@ -93,15 +93,27 @@ export function isStickyInViewport(
   return right >= -margin && left <= viewport.width + margin && bottom >= -margin && top <= viewport.height + margin
 }
 
+export interface BoardRect {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+/** Smooth cubic Bezier path between the centres of two board rectangles (sticky or native canvas). */
+export function rectLinkPath(from: BoardRect, to: BoardRect): { d: string; mx: number; my: number } {
+  const x1 = from.x + from.w / 2
+  const y1 = from.y + from.h / 2
+  const x2 = to.x + to.w / 2
+  const y2 = to.y + to.h / 2
+  const dx = Math.max(48, Math.abs(x2 - x1) * 0.4)
+  const d = `M ${x1} ${y1} C ${x1 + (x2 >= x1 ? dx : -dx)} ${y1}, ${x2 - (x2 >= x1 ? dx : -dx)} ${y2}, ${x2} ${y2}`
+  return { d, mx: (x1 + x2) / 2, my: (y1 + y2) / 2 }
+}
+
 /** Smooth cubic Bezier path between the centres of two sticky cards in board coordinates. */
 export function stickyLinkPath(from: MossBotStickyCard, to: MossBotStickyCard): { d: string; mx: number; my: number } {
   const a = stickyDimensions(from)
   const b = stickyDimensions(to)
-  const x1 = from.x + a.w / 2
-  const y1 = from.y + a.h / 2
-  const x2 = to.x + b.w / 2
-  const y2 = to.y + b.h / 2
-  const dx = Math.max(48, Math.abs(x2 - x1) * 0.4)
-  const d = `M ${x1} ${y1} C ${x1 + (x2 >= x1 ? dx : -dx)} ${y1}, ${x2 - (x2 >= x1 ? dx : -dx)} ${y2}, ${x2} ${y2}`
-  return { d, mx: (x1 + x2) / 2, my: (y1 + y2) / 2 }
+  return rectLinkPath({ x: from.x, y: from.y, w: a.w, h: a.h }, { x: to.x, y: to.y, w: b.w, h: b.h })
 }

@@ -485,7 +485,7 @@ export function StickyCard({
           </Button>
         ) : null}
         <div className="flex-1" />
-        <IconButton label={linkingFrom ? '取消连线' : '连线到另一张便利贴'} className="size-7" onClick={onStartLink}>
+        <IconButton label={linkingFrom ? '取消连线' : '连线到便利贴或画面'} className="size-7" onClick={onStartLink}>
           <Link2 className={cn('size-3.5', linkingFrom && 'text-accent')} strokeWidth={1.6} />
         </IconButton>
         <IconButton label="删除便利贴" className="size-7" onClick={onDelete}>
