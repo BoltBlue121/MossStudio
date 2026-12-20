@@ -291,11 +291,16 @@
 .studio-sticky-note {
   box-shadow:
     0 1px 2px color-mix(in srgb, var(--ink) 8%, transparent),
-    0 4px 12px color-mix(in srgb, var(--ink) 6%, transparent);
+    0 4px 14px color-mix(in srgb, var(--ink) 7%, transparent);
 }
 
 .studio-sticky-note:hover {
   box-shadow: var(--shadow-float);
+}
+
+.studio-washi-tape {
+  opacity: 0.92;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 10%, transparent);
 }
 
 .studio-cutscene-emblem {
