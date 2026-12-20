@@ -16,7 +16,7 @@ import type { MossBotChecklistItem, MossBotStickyCard, MossBotStickyKind } from 
 import { openImagePreview } from '../../components/common/ImageLightbox'
 import { Button, IconButton, Pill, cn } from '../../components/ui'
 import { cloverUrl } from '../../lib/clover'
-import { EXPANDED_MIN_HEIGHT, stickyDimensions } from './boardMath'
+import { stickyDimensions } from './boardMath'
 import { getBotManagementPanel, getTemplateToneBar, getTemplateToneHeader } from './stickyMeta'
 
 const KIND_META: Record<MossBotStickyKind, { label: string; Icon: typeof StickyNote }> = {
@@ -26,6 +26,15 @@ const KIND_META: Record<MossBotStickyKind, { label: string; Icon: typeof StickyN
   checklist: { label: '清单', Icon: CheckSquare },
   task: { label: '任务', Icon: Workflow },
   custom: { label: '自定义', Icon: SlidersHorizontal },
+}
+
+const DEFAULT_CARD_HEIGHT: Record<MossBotStickyKind, number> = {
+  note: 180,
+  prompt: 210,
+  image: 250,
+  checklist: 200,
+  task: 165,
+  custom: 215,
 }
 
 const TASK_PILL: Record<NonNullable<MossBotStickyCard['taskStatus']>, { tone: 'neutral' | 'accent' | 'ok' | 'danger'; label: string }> = {
@@ -80,7 +89,13 @@ export function StickyCard({
   onOpenWorker,
 }: StickyCardProps): React.JSX.Element {
   const { w } = stickyDimensions(card)
-  const minHeightPx = resizingHeight !== undefined ? resizingHeight : card.h > EXPANDED_MIN_HEIGHT ? card.h : card.expanded ? 140 : 112
+  const baseMinHeight = card.expanded ? 140 : 112
+  const minHeightPx =
+    resizingHeight !== undefined
+      ? resizingHeight
+      : card.h !== DEFAULT_CARD_HEIGHT[card.kind]
+        ? Math.max(baseMinHeight, card.h)
+        : baseMinHeight
   const { label, Icon } = KIND_META[card.kind]
   const displayBadge = card.badge?.trim() || label
   const managementPanel = getBotManagementPanel(card.templateId)

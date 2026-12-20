@@ -318,7 +318,7 @@ export function BotBoardWorld({
         }))
       } else {
         const w = Math.max(220, Math.min(900, Math.round(dragState.origW + dx / z)))
-        const h = Math.max(130, Math.min(900, Math.round(dragState.origH + dy / z)))
+        const h = Math.max(112, Math.min(900, Math.round(dragState.origH + dy / z)))
         setLiveOverride((prev) => ({
           ...prev,
           [dragState.cardId]: { x: dragState.origX, y: dragState.origY, w, h },
@@ -454,7 +454,7 @@ export function BotBoardWorld({
                 origX: card.x,
                 origY: card.y,
                 origW: card.w,
-                origH: Math.max(130, measuredH),
+                origH: Math.max(1, measuredH),
               })
             }}
             onUpdate={(patch) => onUpsertCard({ id: card.id, ...patch })}
