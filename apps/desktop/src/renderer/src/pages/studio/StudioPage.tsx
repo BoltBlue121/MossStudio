@@ -104,7 +104,7 @@ import { LOCAL_HOST_ID, registerStudioCapabilities, type StudioCapabilityDeps } 
 import { ownsUndoKey } from './history'
 import { usePictureRegions } from './usePictureRegions'
 import { BotModeTransition, type BotModeTransitionDirection } from '../mossBot/BotModeTransition'
-import { useMossBotWorkspace } from '../mossBot/useMossBotWorkspace'
+import { useMossBotWorkspace, type LeftPanelMode } from '../mossBot/useMossBotWorkspace'
 
 const BUNDLE_KEY = 'mossstudio.modelBundleId'
 const HOST_KEY = 'mossstudio.studioHostId'
@@ -219,6 +219,13 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
   if (activePanelId === 'gbc' && !gbcOpen) setActivePanelId(null)
   const mossBotEnabled = settings?.mossBotEnabled === true
   const botActive = botMode && mossBotEnabled
+  const [leftMode, setLeftMode] = useState<LeftPanelMode>({ kind: 'closed' })
+  const [prevBotModeForSidebar, setPrevBotModeForSidebar] = useState(botActive)
+  if (botActive !== prevBotModeForSidebar) {
+    setPrevBotModeForSidebar(botActive)
+    if (botActive) setLeftMode({ kind: 'closed' })
+  }
+  const botDetailsCollapsed = botActive && leftMode.kind === 'closed'
   const botWorkspace = useMossBotWorkspace({
     enabled: mossBotEnabled,
     botMode,
@@ -230,6 +237,44 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
     },
     navigate,
     boardRef: board,
+    leftMode,
+    onLeftModeChange: setLeftMode,
+    onCreateCanvasFromSticky: (card) => {
+      const promptField = card.fields?.find((f) => f.label.includes('描述'))?.value ?? ''
+      const text = promptField.trim() || card.body.trim() || card.summary.trim()
+      const created = project.addCanvas()
+      project.updateCanvas(created.id, (canvas) => withDescription({ ...canvas, title: card.title.trim() || canvas.title }, text))
+      project.select(created.id)
+      requestAnimationFrame(() => board.current?.reveal(created.id))
+      toast.push(`已从便利贴新建画面「${card.title}」`, 'success')
+    },
+    onCreateStyleFromSticky: (card) => {
+      const styleField = card.fields?.find((f) => f.label.includes('画风'))?.value ?? ''
+      const text = styleField.trim() || card.body.trim() || card.summary.trim()
+      const style = createStyleCanvas(project.canvasesRef.current)
+      const filled = { ...style, title: card.title.trim() || style.title, prompt: text }
+      project.setCanvases((previous) => [...previous, filled])
+      project.select(filled.id)
+      requestAnimationFrame(() => board.current?.reveal(filled.id))
+      toast.push(`已从便利贴新建风格卡「${filled.title}」`, 'success')
+    },
+    onCreateUpscaleFromSticky: (card) => {
+      const target = project.canvasesRef.current.find((c) => c.id === project.selectedRef.current)
+      if (!target || !givesPicture(target, project.canvasesRef.current)) {
+        toast.push('请先在画板选中一张有图的卡片，再新建放大节点', 'info')
+        return
+      }
+      const made = upscaleFromPicture(project.canvasesRef.current, target.id, { fallback: settingsFrom(target) })
+      if (!made) {
+        toast.push(`当前画面无法再放大（${card.title}）`, 'info')
+        return
+      }
+      project.setCanvases(made.canvases)
+      project.select(made.created.id)
+      requestAnimationFrame(() => board.current?.reveal(made.created.id))
+      toast.push(`已新建放大卡「${made.created.title}」`, 'success')
+    },
+    onOpenGbc: () => setActivePanelId('gbc'),
     project,
   })
   /** 助手 is the built-in chat or the 协同 panel for external Agents; the choice is remembered. */
@@ -241,18 +286,6 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
     writeStorage(ASSISTANT_MODE_KEY, mode)
   }
   const [widths, setWidths] = useState(initialWidths)
-  // In Bot mode, the left details sidebar starts collapsed and auto-pops open when clicking a canvas card.
-  const [botLeftPinned, setBotLeftPinned] = useState(false)
-  const [botLeftAutoOpen, setBotLeftAutoOpen] = useState(false)
-  const botDetailsCollapsed = botActive && !botLeftPinned && !botLeftAutoOpen
-  const [prevBotModeForSidebar, setPrevBotModeForSidebar] = useState(botActive)
-  if (botActive !== prevBotModeForSidebar) {
-    setPrevBotModeForSidebar(botActive)
-    if (botActive) {
-      setBotLeftPinned(false)
-      setBotLeftAutoOpen(false)
-    }
-  }
   const animationsOn = useUiAnimationEnabled()
   const [viewer, setViewer] = useState<{ canvasId: string; index: number } | null>(null)
   const [adapterPickerOpen, setAdapterPickerOpen] = useState(false)
@@ -1177,10 +1210,13 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
                 data-bot-toggle-details
                 onClick={() => {
                   if (botDetailsCollapsed) {
-                    setBotLeftPinned(true)
+                    setLeftMode(
+                      project.selectedCanvasId
+                        ? { kind: 'frame', frameId: project.selectedCanvasId, pinned: true }
+                        : { kind: 'management', panel: 'console', cardId: null, pinned: true },
+                    )
                   } else {
-                    setBotLeftPinned(false)
-                    setBotLeftAutoOpen(false)
+                    setLeftMode({ kind: 'closed' })
                   }
                 }}
                 className="no-drag ml-1"
@@ -1235,92 +1271,89 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
           <div data-bot-left-header className="flex shrink-0 items-center justify-between bg-well px-3 py-2">
             <span className="inline-flex items-center gap-1.5 text-caption font-medium text-ink">
               <span className="size-1.5 rounded-full bg-accent" aria-hidden="true" />
-              窗口详情 · 与 Bot 同步
+              {botWorkspace?.leftTitle ?? '窗口详情'} · 与 Bot 同步
             </span>
-            <IconButton
-              label="收起窗口详情"
-              className="size-7 text-ink"
-              onClick={() => {
-                setBotLeftPinned(false)
-                setBotLeftAutoOpen(false)
-              }}
-            >
+            <IconButton label="收起窗口详情" className="size-7 text-ink" onClick={() => setLeftMode({ kind: 'closed' })}>
               <PanelLeftClose className="size-3.5" strokeWidth={1.6} />
             </IconButton>
           </div>
         ) : null}
-        <div className="flex min-h-0 flex-1 flex-col">
-          <ParamsPanel
-            canvas={selected}
-            regionCount={selected?.layers.length ?? 0}
-            catalog={catalog}
-            bundle={bundle}
-            workerModels={
-              workerHost
-                ? {
-                    models: workerModels.inventory?.models ?? [],
-                    unsupported: workerModels.inventory?.unsupported,
-                    loading: workerModels.loading,
-                    error: workerModels.error,
-                    reload: workerModels.reload,
-                  }
-                : null
-            }
-            workerAdapters={workerHost ? workerAdapters : undefined}
-            settings={settings}
-            gpuInventory={gpuInventory}
-            hosts={hosts}
-            remoteHostId={remoteHostId}
-            onRemoteHostChange={selectRemoteHost}
-            blockers={panelBlockers}
-            waiting={waiting}
-            prompt={selected ? (readiness.prompt ?? null) : null}
-            blocked={selectedBlocked}
-            going={selectedGoing}
-            queued={selectedQueued}
-            full={selectedFull}
-            onChange={changeSelected}
-            onPickBundle={(id) => {
-              // A few-step model (Turbo / Heal) brings its own steps and CFG.
-              const from = bundle.bundle
-              if (workerHost) {
-                const item = workerModels.inventory?.models.find((model) => model.id === id)
-                const to = item ? workerModelBundles([item])[0] : undefined
-                const over = canvasModelForWorkerPick(item, catalog, selected?.modelBundleId)
-                changeSelected((canvas) => ({ ...canvas, ...samplingForBundle(canvas, from, to), modelBundleId: over }))
-                const picks = new Map(workerPicks)
-                if (id) picks.set(workerHost.id, { id, over })
-                else picks.delete(workerHost.id)
-                setWorkerPicks(picks)
-                writeStorage(WORKER_MODEL_KEY, JSON.stringify(Object.fromEntries(picks)))
-                return
+        {botActive && botWorkspace?.leftContent ? (
+          <div className="min-h-0 flex-1 overflow-y-auto studio-scroll">{botWorkspace.leftContent}</div>
+        ) : (
+          <div className="flex min-h-0 flex-1 flex-col">
+            <ParamsPanel
+              canvas={selected}
+              regionCount={selected?.layers.length ?? 0}
+              catalog={catalog}
+              bundle={bundle}
+              workerModels={
+                workerHost
+                  ? {
+                      models: workerModels.inventory?.models ?? [],
+                      unsupported: workerModels.inventory?.unsupported,
+                      loading: workerModels.loading,
+                      error: workerModels.error,
+                      reload: workerModels.reload,
+                    }
+                  : null
               }
-              const to = catalog?.bundles.find((item) => item.id === id)
-              changeSelected((canvas) => ({ ...canvas, ...samplingForBundle(canvas, from, to), modelBundleId: id || undefined }))
-              setPreferredBundleId(id)
-              writeStorage(BUNDLE_KEY, id || null)
-            }}
-            onOpenAdapters={() => setAdapterPickerOpen(true)}
-            onGenerate={runPrimary}
-            onCopyAsLayout={() => {
-              if (selected) project.addCanvas(selected)
-            }}
-            onAddCanvas={() => project.addCanvas()}
-            onNavigate={(to) => navigate(to)}
-            inputs={inputsWiring}
-            onUseAsStart={(id) => newCanvasFromPicture(id)}
-            regions={
-              <InspectorPanel
-                canvas={selected}
-                selectedRegionId={selectedRegionId}
-                onSelectRegion={setSelectedRegionId}
-                onChangeLayers={(update) => {
-                  if (selected) changeLayers(selected.id, update)
-                }}
-              />
-            }
-          />
-        </div>
+              workerAdapters={workerHost ? workerAdapters : undefined}
+              settings={settings}
+              gpuInventory={gpuInventory}
+              hosts={hosts}
+              remoteHostId={remoteHostId}
+              onRemoteHostChange={selectRemoteHost}
+              blockers={panelBlockers}
+              waiting={waiting}
+              prompt={selected ? (readiness.prompt ?? null) : null}
+              blocked={selectedBlocked}
+              going={selectedGoing}
+              queued={selectedQueued}
+              full={selectedFull}
+              onChange={changeSelected}
+              onPickBundle={(id) => {
+                // A few-step model (Turbo / Heal) brings its own steps and CFG.
+                const from = bundle.bundle
+                if (workerHost) {
+                  const item = workerModels.inventory?.models.find((model) => model.id === id)
+                  const to = item ? workerModelBundles([item])[0] : undefined
+                  const over = canvasModelForWorkerPick(item, catalog, selected?.modelBundleId)
+                  changeSelected((canvas) => ({ ...canvas, ...samplingForBundle(canvas, from, to), modelBundleId: over }))
+                  const picks = new Map(workerPicks)
+                  if (id) picks.set(workerHost.id, { id, over })
+                  else picks.delete(workerHost.id)
+                  setWorkerPicks(picks)
+                  writeStorage(WORKER_MODEL_KEY, JSON.stringify(Object.fromEntries(picks)))
+                  return
+                }
+                const to = catalog?.bundles.find((item) => item.id === id)
+                changeSelected((canvas) => ({ ...canvas, ...samplingForBundle(canvas, from, to), modelBundleId: id || undefined }))
+                setPreferredBundleId(id)
+                writeStorage(BUNDLE_KEY, id || null)
+              }}
+              onOpenAdapters={() => setAdapterPickerOpen(true)}
+              onGenerate={runPrimary}
+              onCopyAsLayout={() => {
+                if (selected) project.addCanvas(selected)
+              }}
+              onAddCanvas={() => project.addCanvas()}
+              onNavigate={(to) => navigate(to)}
+              inputs={inputsWiring}
+              onUseAsStart={(id) => newCanvasFromPicture(id)}
+              regions={
+                <InspectorPanel
+                  canvas={selected}
+                  selectedRegionId={selectedRegionId}
+                  onSelectRegion={setSelectedRegionId}
+                  onChangeLayers={(update) => {
+                    if (selected) changeLayers(selected.id, update)
+                  }}
+                />
+              }
+            />
+          </div>
+        )}
       </StudioSidebar>
 
       <main
@@ -1330,7 +1363,11 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
           if (!botActive || botWorkspace?.isLinking) return
           const target = event.target as HTMLElement | null
           if (!target || target.closest('[data-board-ui]')) return
-          if (target.closest('[data-canvas-card]')) setBotLeftAutoOpen(true)
+          const cardEl = target.closest<HTMLElement>('[data-canvas-card]')
+          if (cardEl?.dataset.canvasCard) {
+            const frameId = cardEl.dataset.canvasCard
+            setLeftMode((prev) => ({ kind: 'frame', frameId, pinned: prev.kind === 'closed' ? false : prev.pinned }))
+          }
         }}
         className={cn('relative min-w-120 flex-1 overflow-hidden', botActive && 'studio-notebook-page my-2.5 ml-3 rounded-l-2xl')}
       >
@@ -1357,7 +1394,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
           onBoardBackgroundClick={
             botActive
               ? () => {
-                  setBotLeftAutoOpen(false)
+                  setLeftMode((prev) => (prev.kind !== 'closed' && prev.pinned ? prev : { kind: 'closed' }))
                   botWorkspace?.onBoardBackgroundClick()
                 }
               : undefined
@@ -1383,7 +1420,9 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
           selectedRegionId={selectedRegionId}
           onSelectRegion={setSelectedRegionId}
           onSelectCanvas={(id) => {
-            if (botActive) setBotLeftAutoOpen(true)
+            if (botActive) {
+              setLeftMode((prev) => ({ kind: 'frame', frameId: id, pinned: prev.kind === 'closed' ? false : prev.pinned }))
+            }
             project.select(id)
           }}
           onMoveCanvas={(id, x, y) => project.updateCanvas(id, { x, y })}

@@ -6,6 +6,7 @@ import type {
   MossBotAttachment,
   MossBotCardRef,
   MossBotEventEnvelope,
+  MossBotManagementPanel,
   MossBotPermissionMode,
   MossBotState,
   MossBotStickyCard,
@@ -27,9 +28,13 @@ import type { Point } from '../studio/wires'
 import { stickyDimensions } from './boardMath'
 import { BotBoardToolbar, BotBoardWorld } from './MossBotBoardLayer'
 import { MossBotChat } from './MossBotChat'
-import { MossBotMemorySheet } from './MossBotMemorySheet'
-import { MossBotSkillSheet } from './MossBotSkillSheet'
-import { MossBotTemplateSheet, type TemplateSaveInput } from './MossBotTemplateSheet'
+import { MossBotConsolePanel } from './MossBotConsolePanel'
+import { MossBotMemoryPanel } from './MossBotMemoryPanel'
+import { MossBotSkillPanel } from './MossBotSkillPanel'
+import { MossBotStickyInspector } from './MossBotStickyInspector'
+import { MossBotTemplatePanel, type TemplateOverrideInput, type TemplateSaveInput } from './MossBotTemplatePanel'
+import { getBotManagementPanel } from './stickyMeta'
+import type { StickyLiveSummary } from './StickyCard'
 import {
   DISTILL_PROMPT,
   PERMISSION_SHORT_LABEL,
@@ -44,6 +49,12 @@ import {
   projectBoardIdOf,
 } from './mossBotWorkspaceHelpers'
 
+export type LeftPanelMode =
+  | { kind: 'closed' }
+  | { kind: 'frame'; frameId: string; pinned: boolean }
+  | { kind: 'sticky'; stickyId: string; pinned: boolean }
+  | { kind: 'management'; panel: MossBotManagementPanel; cardId: string | null; pinned: boolean; editTemplateId?: string | null }
+
 export interface UseMossBotWorkspaceOptions {
   enabled: boolean
   botMode: boolean
@@ -54,6 +65,12 @@ export interface UseMossBotWorkspaceOptions {
   saveSettings: (patch: Partial<Settings>) => Promise<void>
   navigate: NavigateFunction
   boardRef: React.RefObject<BoardHandle | null>
+  leftMode: LeftPanelMode
+  onLeftModeChange: (next: LeftPanelMode | ((prev: LeftPanelMode) => LeftPanelMode)) => void
+  onCreateCanvasFromSticky: (card: MossBotStickyCard) => void
+  onCreateStyleFromSticky: (card: MossBotStickyCard) => void
+  onCreateUpscaleFromSticky: (card: MossBotStickyCard) => void
+  onOpenGbc: () => void
   project: {
     loaded: boolean
     projectId: string | null
@@ -65,6 +82,8 @@ export interface UseMossBotWorkspaceOptions {
 
 export interface MossBotWorkspaceBinding {
   chat: React.JSX.Element
+  leftContent: React.ReactNode
+  leftTitle: string
   botOverlay: React.ReactNode
   botWorld: (ctx: { zoom: number }) => React.ReactNode
   botCardActions: (canvas: ProjectCanvas, hasPicture: boolean) => BoardMenuEntry[]
@@ -80,7 +99,23 @@ export interface MossBotWorkspaceBinding {
 }
 
 export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBotWorkspaceBinding | null {
-  const { enabled, botMode, shown, chatVisible = botMode, settings, saveSettings, navigate, boardRef, project } = options
+  const {
+    enabled,
+    botMode,
+    shown,
+    chatVisible = botMode,
+    settings,
+    saveSettings,
+    navigate,
+    boardRef,
+    leftMode,
+    onLeftModeChange,
+    onCreateCanvasFromSticky,
+    onCreateStyleFromSticky,
+    onCreateUpscaleFromSticky,
+    onOpenGbc,
+    project,
+  } = options
   const toast = useToast()
   const { providers } = useProviders()
 
@@ -91,9 +126,6 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
   const [linkingFromId, setLinkingFromId] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const [attachments, setAttachments] = useState<MossBotAttachment[]>([])
-  const [memoryOpen, setMemoryOpen] = useState(false)
-  const [skillsOpen, setSkillsOpen] = useState(false)
-  const [templatesOpen, setTemplatesOpen] = useState(false)
   const [providerDialogOpen, setProviderDialogOpen] = useState(false)
   const [approvals, setApprovals] = useState<PendingApproval[]>([])
   const [resolvingApprovals, setResolvingApprovals] = useState<ReadonlySet<string>>(new Set())
@@ -508,11 +540,69 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
     [toast],
   )
 
+  const openManagementPanel = useCallback(
+    (panel: MossBotManagementPanel, cardId?: string | null, editTemplateId?: string | null) => {
+      const matched =
+        cardId !== undefined ? cardId : (state?.board.cards.find((c) => getBotManagementPanel(c.templateId) === panel)?.id ?? null)
+      setSelectedCardId(matched)
+      onLeftModeChange((prev) => ({
+        kind: 'management',
+        panel,
+        cardId: matched,
+        pinned: prev.kind === 'closed' ? false : prev.pinned,
+        editTemplateId: editTemplateId ?? null,
+      }))
+    },
+    [onLeftModeChange, state?.board.cards],
+  )
+
+  const handleSelectStickyCard = useCallback(
+    (cardId: string | null) => {
+      setSelectedCardId(cardId)
+      if (!cardId) return
+      const card = state?.board.cards.find((c) => c.id === cardId)
+      const panel = getBotManagementPanel(card?.templateId)
+      if (panel) {
+        openManagementPanel(panel, cardId)
+        return
+      }
+      onLeftModeChange((prev) => ({
+        kind: 'sticky',
+        stickyId: cardId,
+        pinned: prev.kind === 'closed' ? false : prev.pinned,
+      }))
+    },
+    [onLeftModeChange, openManagementPanel, state?.board.cards],
+  )
+
   const handleSaveTemplateFromSheet = useCallback(
     async (input: TemplateSaveInput) => {
       try {
         await call(Ipc.mossBotTemplateSave, input)
-        toast.push(input.id ? `已更新模板「${input.name}」` : `已保存模板「${input.name}」`, 'success')
+        toast.push(input.id ? `已更新种类「${input.name}」` : `已新建种类「${input.name}」`, 'success')
+      } catch (error) {
+        toast.push(error instanceof Error ? error.message : String(error), 'error')
+      }
+    },
+    [toast],
+  )
+
+  const handleSaveTemplateOverride = useCallback(
+    async (input: TemplateOverrideInput) => {
+      try {
+        await call(Ipc.mossBotTemplateOverrideSave, input)
+      } catch (error) {
+        toast.push(error instanceof Error ? error.message : String(error), 'error')
+      }
+    },
+    [toast],
+  )
+
+  const handleResetTemplateOverride = useCallback(
+    async (id: string) => {
+      try {
+        await call(Ipc.mossBotTemplateOverrideReset, { id })
+        toast.push('已恢复默认设置', 'info')
       } catch (error) {
         toast.push(error instanceof Error ? error.message : String(error), 'error')
       }
@@ -567,7 +657,11 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
     setDraft((prev) => (prev.trim() ? `${prev.trim()}\n\n${snippet}` : snippet))
   }, [])
 
-  const handleSendCardToBot = useCallback((card: MossBotStickyCard) => appendDraft(formatStickySnippet(card)), [appendDraft])
+  const handleSendCardToBot = useCallback(
+    (card: MossBotStickyCard, instruction?: string) =>
+      appendDraft(instruction ? `${instruction}\n\n${formatStickySnippet(card)}` : formatStickySnippet(card)),
+    [appendDraft],
+  )
 
   const handleSendCanvasToBot = useCallback(
     (canvas: ProjectCanvas, instruction?: string) => appendDraft(formatCanvasSnippet(canvas, instruction)),
@@ -575,8 +669,6 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
   )
 
   const handleDistillFromMemory = useCallback(() => {
-    setSkillsOpen(false)
-    setMemoryOpen(false)
     setActiveThreadId('th_main')
     const ready = state ? state.runtime.ompFound && Boolean(state.runtime.providerId) && !state.runtime.error : false
     if (ready) {
@@ -591,7 +683,7 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
   const handleOpenRef = useCallback(
     (ref: MossBotCardRef) => {
       if (ref.kind === 'sticky') {
-        setSelectedCardId(ref.id)
+        handleSelectStickyCard(ref.id)
         const card = state?.board.cards.find((item) => item.id === ref.id)
         if (card) {
           const dim = stickyDimensions(card)
@@ -604,7 +696,7 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
         boardRef.current?.reveal(ref.id)
       }
     },
-    [boardRef, project, state?.board.cards],
+    [boardRef, handleSelectStickyCard, project, state?.board.cards],
   )
 
   const handleResolveApproval = useCallback(
@@ -656,13 +748,13 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
 
   const botBlankMenu = useCallback(
     (at: Point): BoardMenuEntry[] => {
-      const charTemplate = state?.templates.find((tpl) => tpl.id === 'tpl-character')
+      const genTemplate = state?.templates.find((tpl) => tpl.id === 'tpl-studio-gen')
       return [
         { label: '新建便利贴', onSelect: () => handleAddQuickCard('note', at) },
         { label: '新建清单', onSelect: () => handleAddQuickCard('checklist', at) },
         {
-          label: '新建角色卡',
-          onSelect: () => (charTemplate ? handleAddTemplateCard(charTemplate, at) : handleAddQuickCard('custom', at)),
+          label: '新建画面配方',
+          onSelect: () => (genTemplate ? handleAddTemplateCard(genTemplate, at) : handleAddQuickCard('prompt', at)),
         },
       ]
     },
@@ -683,6 +775,45 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
     setSelectedCardId(null)
     setLinkingFromId(null)
   }, [])
+
+  const liveSummaries = useMemo<Partial<Record<MossBotManagementPanel, StickyLiveSummary>>>(() => {
+    if (!state) return {}
+    const lessons = state.memory.lessons ?? []
+    const hasProfile = Boolean(state.memory.profile.trim())
+    const profileSnippet = state.memory.profile.trim().split(/\r?\n/)[0]?.slice(0, 60)
+    const enabledSkills = state.skills.filter((s) => s.enabled).length
+    const draftSkills = state.skills.filter((s) => !s.builtin && s.source === 'distilled' && !s.enabled).length
+    const studioCount = state.templates.filter((t) => t.builtin && t.category !== 'bot').length
+    const botCount = state.templates.filter((t) => t.builtin && t.category === 'bot').length
+    const customCount = state.templates.filter((t) => !t.builtin).length
+    const hiddenCount = state.templates.filter((t) => t.hidden).length
+    const permLabel = PERMISSION_SHORT_LABEL[state.permissionMode]
+    return {
+      memory: {
+        headline: `资料 ${hasProfile ? '已填' : '空'} · 主题 ${state.memory.topics.length} · 经验 ${lessons.length}`,
+        lines: [profileSnippet || '点击在左侧搜索、编辑与管理全局记忆'],
+        status: '全局',
+      },
+      skills: {
+        headline: `已启用 ${enabledSkills} / ${state.skills.length} 项技能`,
+        lines: [draftSkills ? `${draftSkills} 个记忆提炼草稿待审阅启用` : '点击在左侧启停与管理技能规范'],
+        ...(draftSkills ? { status: `${draftSkills} 草稿` } : {}),
+      },
+      templates: {
+        headline: `${studioCount} 功能 · ${botCount} Bot页 · ${customCount} 自定义`,
+        lines: [hiddenCount ? `工具栏已隐藏 ${hiddenCount} 项` : '点击管理显隐、编辑内置或新建自定义种类'],
+        status: '目录',
+      },
+      console: {
+        headline: state.runtime.providerName ?? '未连接模型',
+        lines: [
+          `许可：${permLabel} · 编辑模式：${state.selfEditEnabled ? '已开启' : '关闭'}`,
+          `${state.runtime.activeToolCount} 项能力已接入`,
+        ],
+        status: state.selfEditEnabled ? '编辑中' : permLabel,
+      },
+    }
+  }, [state])
 
   if (!enabled) return null
 
@@ -742,8 +873,8 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
       }}
       onSetSelfEdit={handleSetSelfEdit}
       onOpenProviderDialog={() => setProviderDialogOpen(true)}
-      onOpenMemory={() => setMemoryOpen(true)}
-      onOpenSkills={() => setSkillsOpen(true)}
+      onOpenMemory={() => openManagementPanel('memory')}
+      onOpenSkills={() => openManagementPanel('skills')}
       onOpenSettings={(section) => void navigate(`/settings/${section}`)}
       onOpenRef={handleOpenRef}
       onResolveApproval={(id, decision) => void handleResolveApproval(id, decision)}
@@ -769,7 +900,7 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
       onAddTemplateCard={(tpl) => handleAddTemplateCard(tpl)}
       onImportImage={() => void handleImportBoardImage()}
       onDeleteTemplate={handleDeleteTemplate}
-      onManageTemplates={() => setTemplatesOpen(true)}
+      onManageTemplates={() => openManagementPanel('templates')}
     />
   ) : null
 
@@ -783,128 +914,198 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
         linkingFromId={linkingFromId}
         stickiesVisible={stickiesVisible}
         recentlyUpdatedIds={recentlyUpdatedIds}
-        onSelectCard={setSelectedCardId}
+        liveSummaries={liveSummaries}
+        onSelectCard={handleSelectStickyCard}
         onStartOrToggleLink={handleStartOrToggleLink}
         onUpsertCard={handleUpsertCard}
-        onDeleteCard={handleDeleteCard}
-        onSendToBot={handleSendCardToBot}
-        onSaveTemplate={handleSaveTemplate}
-        onOpenStudioCanvas={(canvasId) => {
-          project.select(canvasId)
-          boardRef.current?.reveal(canvasId)
-        }}
+        onSendToBot={(card) => handleSendCardToBot(card)}
         onOpenWorker={(threadId) => setActiveThreadId(threadId)}
       />
     ) : null
 
-  const dialogs = state ? (
-    <>
-      <MossBotMemorySheet
-        open={memoryOpen}
-        memory={state.memory}
-        selfEditEnabled={state.selfEditEnabled}
-        onToggleSelfEdit={(next) => void handleSetSelfEdit(next)}
-        onClose={() => setMemoryOpen(false)}
-        onDistillFromMemory={handleDistillFromMemory}
-        onSaveProfile={async (profile) => {
-          try {
-            await call(Ipc.mossBotMemorySaveProfile, { profile })
-            toast.push('已保存创作画像', 'success')
-          } catch (error) {
-            toast.push(error instanceof Error ? error.message : String(error), 'error')
-          }
-        }}
-        onSaveTopic={async (input) => {
-          try {
-            await call(Ipc.mossBotMemorySaveTopic, input)
-            toast.push('已保存主题记忆', 'success')
-          } catch (error) {
-            toast.push(error instanceof Error ? error.message : String(error), 'error')
-          }
-        }}
-        onForgetTopic={async (slug) => {
-          try {
-            await call(Ipc.mossBotMemoryForgetTopic, { slug })
-            toast.push('已移除主题记忆', 'info')
-          } catch (error) {
-            toast.push(error instanceof Error ? error.message : String(error), 'error')
-          }
-        }}
-        onAddLesson={async (input) => {
-          try {
-            await call(Ipc.mossBotMemoryLessonAdd, input)
-            toast.push('已添加经验沉淀', 'success')
-          } catch (error) {
-            toast.push(error instanceof Error ? error.message : String(error), 'error')
-          }
-        }}
-        onUpdateLesson={async (input) => {
-          try {
-            await call(Ipc.mossBotMemoryLessonUpdate, input)
-            toast.push('已更新经验沉淀', 'success')
-          } catch (error) {
-            toast.push(error instanceof Error ? error.message : String(error), 'error')
-          }
-        }}
-        onDeleteLesson={async (id) => {
-          try {
-            await call(Ipc.mossBotMemoryLessonDelete, { id })
-            toast.push('已移除经验沉淀', 'info')
-          } catch (error) {
-            toast.push(error instanceof Error ? error.message : String(error), 'error')
-          }
-        }}
-      />
+  const selectedSticky = state && leftMode.kind === 'sticky' ? (state.board.cards.find((c) => c.id === leftMode.stickyId) ?? null) : null
 
-      <MossBotSkillSheet
-        open={skillsOpen}
-        skills={state.skills}
-        selfEditEnabled={state.selfEditEnabled}
-        onToggleSelfEdit={(next) => void handleSetSelfEdit(next)}
-        onClose={() => setSkillsOpen(false)}
-        onDistillFromMemory={handleDistillFromMemory}
-        onToggleSkill={async (slug, enabled) => {
-          try {
-            await call(Ipc.mossBotSkillToggle, { slug, enabled })
-          } catch (error) {
-            toast.push(error instanceof Error ? error.message : String(error), 'error')
-          }
-        }}
-        onSaveSkill={async (input) => {
-          try {
-            await call(Ipc.mossBotSkillSave, input)
-            toast.push('已保存自定义技能', 'success')
-          } catch (error) {
-            toast.push(error instanceof Error ? error.message : String(error), 'error')
-          }
-        }}
-        onDeleteSkill={async (slug) => {
-          try {
-            await call(Ipc.mossBotSkillDelete, { slug })
-            toast.push('已移除自定义技能', 'info')
-          } catch (error) {
-            toast.push(error instanceof Error ? error.message : String(error), 'error')
-          }
-        }}
-      />
-
-      <MossBotTemplateSheet
-        open={templatesOpen}
+  let leftContent: React.ReactNode = null
+  let leftTitle = '窗口详情'
+  if (state && leftMode.kind === 'management') {
+    if (leftMode.panel === 'memory') {
+      leftTitle = '全局记忆'
+      leftContent = (
+        <MossBotMemoryPanel
+          memory={state.memory}
+          selfEditEnabled={state.selfEditEnabled}
+          onToggleSelfEdit={(next) => void handleSetSelfEdit(next)}
+          onDistillFromMemory={handleDistillFromMemory}
+          onSaveProfile={async (profile) => {
+            try {
+              await call(Ipc.mossBotMemorySaveProfile, { profile })
+              toast.push('已保存创作画像', 'success')
+            } catch (error) {
+              toast.push(error instanceof Error ? error.message : String(error), 'error')
+            }
+          }}
+          onSaveTopic={async (input) => {
+            try {
+              await call(Ipc.mossBotMemorySaveTopic, input)
+              toast.push('已保存主题记忆', 'success')
+            } catch (error) {
+              toast.push(error instanceof Error ? error.message : String(error), 'error')
+            }
+          }}
+          onForgetTopic={async (slug) => {
+            try {
+              await call(Ipc.mossBotMemoryForgetTopic, { slug })
+              toast.push('已移除主题记忆', 'info')
+            } catch (error) {
+              toast.push(error instanceof Error ? error.message : String(error), 'error')
+            }
+          }}
+          onAddLesson={async (input) => {
+            try {
+              await call(Ipc.mossBotMemoryLessonAdd, input)
+              toast.push('已添加经验沉淀', 'success')
+            } catch (error) {
+              toast.push(error instanceof Error ? error.message : String(error), 'error')
+            }
+          }}
+          onUpdateLesson={async (input) => {
+            try {
+              await call(Ipc.mossBotMemoryLessonUpdate, input)
+              toast.push('已更新经验沉淀', 'success')
+            } catch (error) {
+              toast.push(error instanceof Error ? error.message : String(error), 'error')
+            }
+          }}
+          onDeleteLesson={async (id) => {
+            try {
+              await call(Ipc.mossBotMemoryLessonDelete, { id })
+              toast.push('已移除经验沉淀', 'info')
+            } catch (error) {
+              toast.push(error instanceof Error ? error.message : String(error), 'error')
+            }
+          }}
+        />
+      )
+    } else if (leftMode.panel === 'skills') {
+      leftTitle = '技能与规范'
+      leftContent = (
+        <MossBotSkillPanel
+          skills={state.skills}
+          selfEditEnabled={state.selfEditEnabled}
+          onToggleSelfEdit={(next) => void handleSetSelfEdit(next)}
+          onDistillFromMemory={handleDistillFromMemory}
+          onToggleSkill={async (slug, enabled) => {
+            try {
+              await call(Ipc.mossBotSkillToggle, { slug, enabled })
+            } catch (error) {
+              toast.push(error instanceof Error ? error.message : String(error), 'error')
+            }
+          }}
+          onSaveSkill={async (input) => {
+            try {
+              await call(Ipc.mossBotSkillSave, input)
+              toast.push('已保存自定义技能', 'success')
+            } catch (error) {
+              toast.push(error instanceof Error ? error.message : String(error), 'error')
+            }
+          }}
+          onDeleteSkill={async (slug) => {
+            try {
+              await call(Ipc.mossBotSkillDelete, { slug })
+              toast.push('已移除自定义技能', 'info')
+            } catch (error) {
+              toast.push(error instanceof Error ? error.message : String(error), 'error')
+            }
+          }}
+        />
+      )
+    } else if (leftMode.panel === 'templates') {
+      leftTitle = '便利贴种类'
+      leftContent = (
+        <MossBotTemplatePanel
+          templates={state.templates}
+          initialEditId={leftMode.editTemplateId ?? null}
+          onUseTemplate={(tpl) => handleAddTemplateCard(tpl)}
+          onSaveTemplate={handleSaveTemplateFromSheet}
+          onDeleteTemplate={async (id) => handleDeleteTemplate(id)}
+          onSaveOverride={handleSaveTemplateOverride}
+          onResetOverride={handleResetTemplateOverride}
+        />
+      )
+    } else {
+      leftTitle = 'Bot 控制台'
+      leftContent = (
+        <MossBotConsolePanel
+          runtime={state.runtime}
+          permissionMode={state.permissionMode}
+          selfEditEnabled={state.selfEditEnabled}
+          enabledSkillCount={state.skills.filter((s) => s.enabled).length}
+          stickyCount={state.board.cards.length}
+          providers={providers as AiProviderInfo[]}
+          languageProviderId={settings?.languageProviderId ?? null}
+          mossBotProviderId={settings?.mossBotProviderId ?? null}
+          onSelectProvider={async (providerId) => {
+            await saveSettings({ mossBotProviderId: providerId })
+            await reloadState()
+          }}
+          onSelectPermissionMode={async (mode: MossBotPermissionMode) => {
+            try {
+              await call(Ipc.mossBotPermissionSet, { mode })
+            } catch (error) {
+              toast.push(error instanceof Error ? error.message : String(error), 'error')
+            }
+          }}
+          onSetSelfEdit={handleSetSelfEdit}
+          onOpenProviderDialog={() => setProviderDialogOpen(true)}
+          onReset={handleReset}
+          onOpenPanel={(panel) => openManagementPanel(panel)}
+        />
+      )
+    }
+  } else if (state && selectedSticky) {
+    leftTitle = '便利贴详情'
+    leftContent = (
+      <MossBotStickyInspector
+        card={selectedSticky}
+        links={state.board.links}
+        allStickies={state.board.cards}
+        canvases={project.canvases}
         templates={state.templates}
-        onClose={() => setTemplatesOpen(false)}
-        onUseTemplate={(tpl) => handleAddTemplateCard(tpl)}
-        onSaveTemplate={handleSaveTemplateFromSheet}
-        onDeleteTemplate={async (id) => handleDeleteTemplate(id)}
+        settings={settings}
+        linkingFromId={linkingFromId}
+        onUpdate={(patch) => handleUpsertCard({ id: selectedSticky.id, ...patch })}
+        actions={{
+          onCreateCanvasFromSticky,
+          onCreateStyleFromSticky,
+          onCreateUpscaleFromSticky,
+          onOpenRoute: (route) => void navigate(route),
+          onOpenGbc,
+          onOpenStudioCanvas: (canvasId) => {
+            project.select(canvasId)
+            boardRef.current?.reveal(canvasId)
+          },
+          onSendToBot: handleSendCardToBot,
+          onOpenTemplateEditor: (templateId) => openManagementPanel('templates', null, templateId ?? null),
+          onSaveAsCustomTemplate: handleSaveTemplate,
+          onStartLink: handleStartOrToggleLink,
+          onUnlink: (fromId, toId) => handleToggleLink(fromId, toId),
+          onDelete: (cardId) => {
+            handleDeleteCard(cardId)
+            onLeftModeChange({ kind: 'closed' })
+          },
+        }}
       />
+    )
+  }
 
-      <ProviderDialog
-        open={providerDialogOpen}
-        providers={providers}
-        onClose={() => setProviderDialogOpen(false)}
-        onChanged={reloadState}
-        onConnected={() => void reloadState()}
-      />
-    </>
+  const dialogs = state ? (
+    <ProviderDialog
+      open={providerDialogOpen}
+      providers={providers}
+      onClose={() => setProviderDialogOpen(false)}
+      onChanged={reloadState}
+      onConnected={() => void reloadState()}
+    />
   ) : null
 
   const statusDot: 'ok' | 'warn' | 'error' = !state
@@ -918,6 +1119,8 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
 
   return {
     chat,
+    leftContent,
+    leftTitle,
     botOverlay,
     botWorld,
     botCardActions,
