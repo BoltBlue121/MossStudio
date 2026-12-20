@@ -260,7 +260,12 @@ export function MossBotChat({
                 <span className="truncate text-control font-semibold leading-tight text-ink">Moss Bot</span>
                 <StatusDot status={runtimeDot} />
               </div>
-              <span className="truncate text-micro leading-tight text-ink-2">自由共创伙伴</span>
+              <span
+                className="truncate text-micro leading-tight text-ink-2"
+                title={ready ? `${runtime.activeToolCount} 项能力 · ${enabledSkillCount} 项已启用技能` : undefined}
+              >
+                自由共创伙伴
+              </span>
             </div>
             <div className="flex-1" />
             <Popover
@@ -624,9 +629,7 @@ export function MossBotChat({
               <PencilLine className={cn('size-3.5', selfEditEnabled && 'text-warn')} strokeWidth={1.6} />
               <span>编辑模式</span>
             </Button>
-            <span className="min-w-0 flex-1 truncate text-micro text-ink-2">
-              {ready ? `${runtime.activeToolCount} 能力 · ${enabledSkillCount} 技能` : ''}
-            </span>
+            <div className="flex-1" />
             {running ? (
               <Button size="xs" tone="ghost" onClick={() => void onStop()} data-moss-bot-stop>
                 <Square className="size-3.5" strokeWidth={1.6} />
