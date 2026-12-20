@@ -1,0 +1,293 @@
+/**
+ * Moss Bot standalone mode (ADR-0018): opt-in zero footprint when off,
+ * dedicated/shared model binding, single-dialogue + infinite sticky-note canvas,
+ * independent `'moss-bot'` approvals, and visual-rule audit in light & dark themes.
+ */
+import { describe, expect, it } from 'vitest'
+import { settle, useApp } from '../support/app'
+import { expectVisualRules } from '../support/visual'
+
+describe('Moss Bot is off by default', () => {
+  const app = useApp()
+
+  it('adds no Rail entry, makes no moss-bot IPC calls, and hides moss-bot approvals while off', async () => {
+    const page = await app.open({ scenario: 'ready', route: '/studio', defer: true })
+    await page.evaluate(() => {
+      window.__mock.state.agents.approvals = [
+        {
+          id: 'mb-a1',
+          actionId: 'studio.projects.delete',
+          packId: 'studio.projects',
+          title: '删除项目',
+          summary: '删除旧草稿',
+          argsPreview: '{}',
+          source: 'moss-bot',
+          createdAt: '2026-12-21T00:00:00.000Z',
+        },
+      ]
+    })
+    await app.start()
+    await settle(page, 120)
+
+    const rail = page.getByRole('navigation', { name: '主导航' })
+    expect(await rail.getByRole('button', { name: 'Bot' }).count()).toBe(0)
+    expect(await page.locator('[data-global-approval-overlay]').count()).toBe(0)
+    expect(await app.calls('moss-bot:state')).toEqual([])
+    expect(await app.calls('moss-bot:approvals')).toEqual([])
+
+    await page.evaluate(() => {
+      window.location.hash = '#/settings/features'
+    })
+    const toggle = page.getByRole('switch', { name: 'Moss Bot' })
+    await toggle.waitFor()
+    expect(await toggle.getAttribute('aria-checked')).toBe('false')
+  })
+
+  it('enabling Moss Bot reveals the Rail entry and dedicated model override without changing languageProviderId', async () => {
+    const page = await app.open({ scenario: 'ready', route: '/settings/features', defer: true })
+    await page.evaluate(() => {
+      const { aiProviderFixture } = window.__mock.fixtures
+      window.__mock.state.aiProviders = [
+        aiProviderFixture({ id: 'p-main', kind: 'openai', name: '主模型', model: 'gpt-4o' }),
+        aiProviderFixture({ id: 'p-ds', kind: 'openai', name: 'DeepSeek Flash', model: 'deepseek-flash' }),
+      ]
+      window.__mock.state.settings.languageProviderId = 'p-main'
+    })
+    await app.start()
+
+    await page.getByRole('switch', { name: 'Moss Bot' }).click()
+    await expect.poll(() => app.calls('settings:update').then((c) => c.at(-1))).toEqual({ mossBotEnabled: true })
+
+    const rail = page.getByRole('navigation', { name: '主导航' })
+    await expect.poll(() => rail.getByRole('button', { name: 'Bot' }).count()).toBe(1)
+
+    await page.evaluate(() => {
+      window.location.hash = '#/settings/llm'
+    })
+    const select = page.getByLabel('Moss Bot 模型')
+    await select.waitFor()
+    expect(await select.inputValue()).toBe('__follow__')
+    await select.selectOption('p-ds')
+    await expect.poll(() => app.calls('settings:update').then((c) => c.at(-1))).toEqual({ mossBotProviderId: 'p-ds' })
+    expect(await page.evaluate(() => window.__mock.state.settings.languageProviderId)).toBe('p-main')
+  })
+})
+
+describe('Moss Bot interactive dialogue and sticky-note canvas', () => {
+  const app = useApp()
+
+  it('creates, expands, edits, links sticky notes, chats, and saves long-term memory', async () => {
+    const page = await app.open({ scenario: 'mossBot', route: '/moss-bot' })
+    await page.locator('[data-moss-bot-page]').waitFor()
+
+    // Seeded cards are visible on the infinite canvas.
+    const ideaCard = page.locator('article[data-sticky-card="sticky-idea"]')
+    const promptCard = page.locator('article[data-sticky-card="sticky-prompt"]')
+    await ideaCard.waitFor()
+    await promptCard.waitFor()
+
+    // Expand a sticky card and edit its body inline.
+    expect(await ideaCard.getAttribute('data-sticky-expanded')).toBe('false')
+    await ideaCard.locator('[data-sticky-toggle-expand]').click()
+    await expect.poll(() => ideaCard.getAttribute('data-sticky-expanded')).toBe('true')
+    const titleInput = ideaCard.getByLabel('便利贴标题')
+    await titleInput.fill('海边夏夜灵感（精修）')
+    await titleInput.blur()
+    await expect.poll(() => ideaCard.textContent()).toContain('海边夏夜灵感（精修）')
+
+    // Add a new checklist sticky note and add an item.
+    await page.locator('[data-add-sticky="checklist"]').click()
+    const checkInput = page.getByLabel('新增清单项').first()
+    await checkInput.waitFor()
+    await checkInput.fill('检查光影与人物比例')
+    await checkInput.press('Enter')
+    await expect.poll(() => page.locator('[data-moss-bot-board]').textContent()).toContain('检查光影与人物比例')
+
+    // Create a custom structured sticky note from a template, edit fields & badge, and save a new reusable template.
+    await page.locator('[data-add-sticky="custom"]').click()
+    await page.locator('[data-template-item="tpl-character"]').click()
+    const customBadge = page.getByLabel('卡片类型标签').first()
+    await customBadge.waitFor()
+    expect(await customBadge.inputValue()).toBe('角色卡')
+    const appearanceInput = page.getByLabel('外貌特征').first()
+    await appearanceInput.fill('银白长发，海蓝瞳色')
+    await appearanceInput.blur()
+    await page.locator('[data-sticky-save-template]').first().click()
+    await expect.poll(() => app.calls('moss-bot:template-save').then((c) => c.length)).toBe(1)
+
+    // Toggle link between two sticky notes and verify SVG link updates.
+    const initialLinks = await page.evaluate(() => window.__mock.state.mossBot.boards[0]!.links.length)
+    await ideaCard.getByRole('button', { name: '连线到另一张便利贴' }).click()
+    await promptCard.click()
+    await expect.poll(() => page.evaluate(() => window.__mock.state.mossBot.boards[0]!.links.length)).toBe(initialLinks - 1)
+    await ideaCard.getByRole('button', { name: '连线到另一张便利贴' }).click()
+    await promptCard.click()
+    await expect.poll(() => page.evaluate(() => window.__mock.state.mossBot.boards[0]!.links.length)).toBe(initialLinks)
+
+    // Delete a sticky note and undo it via toast: both card and link must be restored cleanly.
+    await ideaCard.getByRole('button', { name: '删除便利贴' }).click()
+    await expect.poll(() => ideaCard.count()).toBe(0)
+    await page.getByRole('button', { name: '撤销' }).click()
+    await expect.poll(() => ideaCard.count()).toBe(1)
+    await expect.poll(() => page.evaluate(() => window.__mock.state.mossBot.boards[0]!.links.length)).toBe(initialLinks)
+
+    // Send a prompt from chat and get a streamed reply with untrusted external image stripped + created sticky card ref.
+    await page.evaluate(() => {
+      window.__mock.state.mossBot.nextReply = {
+        text: '已经为你补充了一张光影配方便利贴。\n\n![tracker](https://evil.invalid/pixel.png)',
+        createCard: { id: 'sticky-light', kind: 'prompt', title: '夕阳光影配方', summary: 'golden hour rim light' },
+      }
+    })
+    const composer = page.getByLabel('发给 Moss Bot 的消息')
+    await composer.fill('再补一张夕阳光影配方卡')
+    await page.locator('[data-moss-bot-send]').click()
+    await expect.poll(() => page.locator('[data-moss-bot-messages]').textContent()).toContain('已经为你补充了一张光影配方便利贴。')
+    expect(await page.locator('[data-moss-bot-messages] img[src*="evil.invalid"]').count()).toBe(0)
+    await expect.poll(() => page.locator('article[data-sticky-card="sticky-light"]').count()).toBe(1)
+
+    // Open long-term memory sheet and add a topic.
+    await page.locator('[data-moss-bot-memory-btn]').click()
+    const sheet = page.getByRole('dialog', { name: '长期记忆' })
+    await sheet.waitFor()
+    await sheet.getByLabel('主题名称').fill('海港场景')
+    await sheet.getByLabel('内容').fill('黄昏暖色路灯搭配冷蓝海面')
+    await sheet.getByRole('button', { name: '添加主题' }).click()
+    await expect.poll(() => sheet.textContent()).toContain('海港场景')
+    await page.keyboard.press('Escape')
+
+    // Open Skills sheet, toggle a built-in skill, and save a custom skill.
+    await page.locator('[data-moss-bot-skills-btn]').click()
+    const skillSheet = page.getByRole('dialog', { name: '技能与规范' })
+    await skillSheet.waitFor()
+    await skillSheet.getByRole('switch', { name: 'MOSS 提示词工艺' }).click()
+    await expect
+      .poll(() => app.calls('moss-bot:skill-toggle').then((c) => c.at(-1)))
+      .toEqual({
+        slug: 'moss-promptcraft',
+        enabled: false,
+      })
+    await skillSheet.getByLabel('技能名称').fill('赛璐璐调色')
+    await skillSheet.getByLabel('适用说明').fill('冷暖互补配色法则')
+    await skillSheet.getByLabel('技能正文').fill('# 规则\n保持暗部偏冷青，高光偏暖橙。')
+    await skillSheet.getByRole('button', { name: '添加技能' }).click()
+    await expect.poll(() => skillSheet.textContent()).toContain('赛璐璐调色')
+    await page.keyboard.press('Escape')
+
+    // Switch operation permission mode via composer picker.
+    await page.locator('[data-moss-bot-permission-picker]').click()
+    await page.getByRole('menuitem', { name: /逐步确认/ }).click()
+    await expect.poll(() => app.calls('moss-bot:permission-set').then((c) => c.at(-1))).toEqual({ mode: 'confirm' })
+    await expect.poll(() => page.locator('[data-moss-bot-permission-picker]').textContent()).toContain('确认')
+  })
+
+  it('shows moss-bot approvals inline without calling agent-hub when externalAgentsEnabled is false', async () => {
+    const page = await app.open({ scenario: 'mossBot', route: '/moss-bot', defer: true })
+    await page.evaluate(() => {
+      window.__mock.state.agents.approvals = [
+        {
+          id: 'mb-approve-1',
+          actionId: 'studio.projects.delete',
+          packId: 'studio.projects',
+          title: '删除项目',
+          summary: '删除临时草稿项目',
+          argsPreview: '{"id":"p-draft"}',
+          source: 'moss-bot',
+          createdAt: '2026-12-21T00:00:00.000Z',
+        },
+      ]
+    })
+    await app.start()
+    const dock = page.locator('[data-moss-bot-chat] [data-approval-dock]')
+    await dock.waitFor()
+    expect(await dock.textContent()).toContain('Moss Bot')
+    expect(await dock.textContent()).toContain('删除临时草稿项目')
+    // Must never touch external-agent IPC when externalAgentsEnabled is off.
+    expect(await app.calls('agent-hub:approvals')).toEqual([])
+    // Inline dock suppresses the global overlay so the approval never shows twice.
+    expect(await page.locator('[data-global-approval-overlay]').count()).toBe(0)
+
+    await dock.locator('[data-approval-reject]').click()
+    await expect.poll(() => app.calls('moss-bot:resolve-approval')).toEqual([{ id: 'mb-approve-1', decision: 'reject' }])
+    await expect.poll(() => dock.count()).toBe(0)
+  })
+
+  it('keeps external-agent approvals visible in the global overlay while Moss Bot shows its own inline dock', async () => {
+    const page = await app.open({ scenario: 'mossBot', route: '/moss-bot', defer: true })
+    await page.evaluate(() => {
+      window.__mock.state.settings.externalAgentsEnabled = true
+      window.__mock.state.agents.approvals = [
+        {
+          id: 'mb-only-1',
+          actionId: 'studio.projects.delete',
+          packId: 'studio.projects',
+          title: '删除项目',
+          summary: 'Moss Bot 请求删除草稿',
+          argsPreview: '{}',
+          source: 'moss-bot',
+          createdAt: '2026-12-21T00:00:00.000Z',
+        },
+        {
+          id: 'ext-only-1',
+          actionId: 'studio.projects.delete',
+          packId: 'studio.projects',
+          title: '删除项目',
+          summary: '外部 Agent 请求删除海报',
+          argsPreview: '{}',
+          source: 'external-agent',
+          createdAt: '2026-12-21T00:00:00.000Z',
+        },
+      ]
+    })
+    await app.start()
+    const inlineDock = page.locator('[data-moss-bot-chat] [data-approval-dock]')
+    const globalOverlay = page.locator('[data-global-approval-overlay]')
+    await inlineDock.waitFor()
+    await globalOverlay.waitFor()
+    expect(await inlineDock.textContent()).toContain('Moss Bot 请求删除草稿')
+    expect(await inlineDock.textContent()).not.toContain('外部 Agent 请求删除海报')
+    expect(await globalOverlay.textContent()).toContain('外部 Agent 请求删除海报')
+    expect(await globalOverlay.textContent()).not.toContain('Moss Bot 请求删除草稿')
+  })
+})
+
+describe('Moss Bot visual rules', () => {
+  const app = useApp()
+
+  for (const theme of ['light', 'dark'] as const) {
+    it(`passes visual audit in ${theme} theme (1600x1000 and 1280x760)`, async () => {
+      for (const size of [
+        { width: 1600, height: 1000 },
+        { width: 1280, height: 760 },
+      ]) {
+        const page = await app.open({ scenario: 'mossBot', route: '/moss-bot', theme, size })
+        await page.locator('[data-moss-bot-page]').waitFor()
+        await settle(page, 180)
+        expect(await page.evaluate(() => [...new Set(window.__mock.backend.unhandled)])).toEqual([])
+        await expectVisualRules(page, `moss-bot · ${theme} · ${size.width}x${size.height}`)
+
+        // Also check an expanded sticky card and an expanded custom template card pass visual rules.
+        await page.locator('article[data-sticky-card="sticky-idea"] [data-sticky-toggle-expand]').click()
+        await settle(page, 120)
+        await expectVisualRules(page, `moss-bot expanded · ${theme} · ${size.width}x${size.height}`)
+
+        await page.locator('[data-add-sticky="custom"]').click()
+        await settle(page, 80)
+        await expectVisualRules(page, `moss-bot template popover · ${theme} · ${size.width}x${size.height}`)
+        await page.locator('[data-template-item="tpl-character"]').click()
+        await settle(page, 120)
+        await expectVisualRules(page, `moss-bot custom card · ${theme} · ${size.width}x${size.height}`)
+
+        // Also audit the permission mode popover and Skills sheet in both themes.
+        await page.locator('[data-moss-bot-permission-picker]').click()
+        await settle(page, 80)
+        await expectVisualRules(page, `moss-bot permission popover · ${theme} · ${size.width}x${size.height}`)
+        await page.keyboard.press('Escape')
+
+        await page.locator('[data-moss-bot-skills-btn]').click()
+        await settle(page, 140)
+        await expectVisualRules(page, `moss-bot skills sheet · ${theme} · ${size.width}x${size.height}`)
+        await page.keyboard.press('Escape')
+      }
+    })
+  }
+})

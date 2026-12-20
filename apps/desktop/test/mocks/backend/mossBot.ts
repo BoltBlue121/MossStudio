@@ -1,0 +1,606 @@
+import { languageProvider } from '@shared/ai'
+import { Events, Ipc } from '@shared/channels'
+import { schemas } from '@shared/schemas'
+import type {
+  MossBotBoard,
+  MossBotBoardSummary,
+  MossBotEventEnvelope,
+  MossBotEventPayload,
+  MossBotMemoryOverview,
+  MossBotMessage,
+  MossBotPermissionMode,
+  MossBotRuntimeInfo,
+  MossBotSendInput,
+  MossBotSkill,
+  MossBotState,
+  MossBotStickyCard,
+  MossBotStickyTemplate,
+  MossBotThread,
+} from '@shared/mossBot'
+import { FIXTURE_NOW } from './fixtures'
+import type { MockBackendState } from './scenarios'
+
+interface MockContext {
+  state: MockBackendState
+  emit: (event: string, data: unknown) => void
+}
+type MockHandler = (payload: unknown, context: MockContext) => unknown
+
+export interface MockMossBotState {
+  streamId: string
+  seq: number
+  ompFound: boolean
+  ompPath: string | null
+  ompVersion: string | null
+  activeToolCount: number
+  permissionMode: MossBotPermissionMode
+  activeThreadId: string
+  threads: MossBotThread[]
+  messages: Record<string, MossBotMessage[]>
+  activeBoardId: string
+  boards: MossBotBoard[]
+  templates: MossBotStickyTemplate[]
+  skills: MossBotSkill[]
+  memory: MossBotMemoryOverview
+  events: MossBotEventEnvelope[]
+  /** Optional canned assistant reply when the UI invokes `moss-bot:send`. */
+  nextReply?: { text: string; createCard?: Partial<MossBotStickyCard> }
+}
+
+export function mossBotStateFixture(patch: Partial<MockMossBotState> = {}): MockMossBotState {
+  const defaultBoard: MossBotBoard = {
+    schemaVersion: 1,
+    id: 'board-main',
+    title: '主画板',
+    revision: 1,
+    cards: [],
+    links: [],
+    createdAt: FIXTURE_NOW,
+    updatedAt: FIXTURE_NOW,
+  }
+  return {
+    streamId: 'mb_fixture',
+    seq: 0,
+    ompFound: true,
+    ompPath: '/fixture/bin/omp',
+    ompVersion: '19.6.0',
+    activeToolCount: 38,
+    permissionMode: 'auto',
+    activeThreadId: 'th_main',
+    threads: [
+      {
+        id: 'th_main',
+        title: 'Moss Bot',
+        role: 'concierge',
+        status: 'idle',
+        sessionId: 'sess-main',
+        createdAt: FIXTURE_NOW,
+        updatedAt: FIXTURE_NOW,
+      },
+    ],
+    messages: { th_main: [] },
+    activeBoardId: 'board-main',
+    boards: [defaultBoard],
+    templates: [
+      {
+        id: 'tpl-character',
+        name: '角色设定',
+        badge: '角色卡',
+        tone: 'accent',
+        builtin: true,
+        fields: [
+          { label: '外貌特征', placeholder: '发型、瞳色' },
+          { label: '服装配饰', placeholder: '配色、材质' },
+        ],
+      },
+      {
+        id: 'tpl-storyboard',
+        name: '分镜镜头',
+        badge: '分镜',
+        tone: 'warn',
+        builtin: true,
+        fields: [
+          { label: '景别机位', placeholder: '特写 / 仰拍' },
+          { label: '镜头备注', placeholder: '节奏衔接', multiline: true },
+        ],
+      },
+    ],
+    skills: [
+      {
+        slug: 'moss-promptcraft',
+        name: 'MOSS 提示词工艺',
+        description: '标准描述模式下的宏观到微观提示词写法',
+        content: '# MOSS Promptcraft Skill\nMacro -> Micro prompt writing.',
+        enabled: true,
+        builtin: true,
+        source: 'moss-studio',
+        updatedAt: FIXTURE_NOW,
+      },
+      {
+        slug: 'moss-layout-design',
+        name: 'MOSS 空间构图与区域版式',
+        description: '多主体与 normalized 0..1 区域盒子空间构图规则',
+        content: '# MOSS Layout Design Skill\nSpatial region composition.',
+        enabled: true,
+        builtin: true,
+        source: 'moss-studio',
+        updatedAt: FIXTURE_NOW,
+      },
+      {
+        slug: 'moss-bot-board-craft',
+        name: '无限便利贴画板与自定义卡片编排',
+        description: '把灵感与配方整理为结构化便利贴与连线',
+        content: '# Board Craft\nUse custom cards and links.',
+        enabled: true,
+        builtin: true,
+        source: 'moss-bot',
+        updatedAt: FIXTURE_NOW,
+      },
+    ],
+    memory: { profile: '', topics: [] },
+    events: [],
+    ...patch,
+  }
+}
+
+function summarizeBoards(boards: readonly MossBotBoard[]): MossBotBoardSummary[] {
+  return boards.map((b) => ({ id: b.id, title: b.title, cardCount: b.cards.length, updatedAt: b.updatedAt }))
+}
+
+function runtimeFor(state: MockBackendState): MossBotRuntimeInfo {
+  const mb = state.mossBot
+  const custom = state.settings.mossBotProviderId ? state.aiProviders.find((p) => p.id === state.settings.mossBotProviderId) : undefined
+  const provider = custom ?? languageProvider(state.aiProviders, state.settings.languageProviderId)
+  let error: string | undefined
+  if (!mb.ompFound) error = '未检测到 omp 命令，请先安装 omp 或在 设置 › 功能 › Moss Bot 中指定路径'
+  else if (!provider) error = '尚未连接语言模型，请先在 设置 › 语言模型 中添加模型'
+  return {
+    ompFound: mb.ompFound,
+    ompPath: mb.ompPath,
+    ompVersion: mb.ompVersion,
+    providerId: provider?.id ?? null,
+    providerName: provider?.name ?? null,
+    model: provider?.model ?? null,
+    followsMainModel: !custom,
+    activeToolCount: mb.activeToolCount,
+    runningThreads: mb.threads.filter((t) => t.status === 'running').length,
+    ...(error ? { error } : {}),
+  }
+}
+
+function activeBoardOf(mb: MockMossBotState): MossBotBoard {
+  return mb.boards.find((b) => b.id === mb.activeBoardId) ?? mb.boards[0]!
+}
+
+function snapshotOf(state: MockBackendState): MossBotState {
+  const mb = state.mossBot
+  const board = activeBoardOf(mb)
+  return {
+    streamId: mb.streamId,
+    seq: mb.seq,
+    runtime: runtimeFor(state),
+    permissionMode: mb.permissionMode,
+    activeThreadId: mb.activeThreadId,
+    threads: mb.threads,
+    messages: mb.messages,
+    activeBoardId: board.id,
+    boards: summarizeBoards(mb.boards),
+    board,
+    templates: mb.templates,
+    skills: mb.skills,
+    memory: mb.memory,
+  }
+}
+
+function push(context: MockContext, payload: MossBotEventPayload): MossBotEventEnvelope {
+  const mb = context.state.mossBot
+  mb.seq += 1
+  const envelope: MossBotEventEnvelope = {
+    streamId: mb.streamId,
+    seq: mb.seq,
+    timestamp: FIXTURE_NOW,
+    payload,
+  }
+  mb.events.push(envelope)
+  context.emit(Events.mossBotEvent, envelope)
+  return envelope
+}
+
+export function addMossBotHandlers(
+  register: (channel: string, handler: MockHandler) => void,
+  fail: (code: string, message: string) => Error,
+): void {
+  const gated =
+    (handler: MockHandler): MockHandler =>
+    (payload, context) => {
+      if (context.state.settings.mossBotEnabled !== true) {
+        throw fail('E_FEATURE_OFF', '请先在设置 › 功能中打开 Moss Bot')
+      }
+      return handler(payload, context)
+    }
+
+  register(
+    Ipc.mossBotState,
+    gated((_, { state }) => snapshotOf(state)),
+  )
+
+  register(
+    Ipc.mossBotSend,
+    gated((payload, context) => {
+      const input = (payload ?? {}) as MossBotSendInput
+      const mb = context.state.mossBot
+      const threadId = input.threadId || 'th_main'
+      const userMsg: MossBotMessage = {
+        id: `msg-u-${mb.seq + 1}`,
+        threadId,
+        role: 'user',
+        text: input.message,
+        createdAt: FIXTURE_NOW,
+      }
+      mb.messages[threadId] = [...(mb.messages[threadId] ?? []), userMsg]
+      push(context, { kind: 'message-done', threadId, message: userMsg })
+
+      const replySpec = mb.nextReply
+      const assistantId = `msg-a-${mb.seq + 1}`
+      const replyText = replySpec?.text ?? `已收到：${input.message}`
+      const refs: MossBotMessage['refs'] = []
+      const tools: MossBotMessage['tools'] = []
+
+      if (replySpec?.createCard) {
+        const board = activeBoardOf(mb)
+        const created: MossBotStickyCard = {
+          id: replySpec.createCard.id ?? `sticky-bot-${mb.seq + 1}`,
+          kind: replySpec.createCard.kind ?? 'prompt',
+          title: replySpec.createCard.title ?? 'Moss Bot 配方',
+          summary: replySpec.createCard.summary ?? '自动整理的画面配方',
+          body: replySpec.createCard.body ?? 'sunset over quiet harbor, flat anime cel shading',
+          tone: replySpec.createCard.tone ?? 'accent',
+          x: replySpec.createCard.x ?? 420,
+          y: replySpec.createCard.y ?? 60,
+          w: replySpec.createCard.w ?? 300,
+          h: replySpec.createCard.h ?? 200,
+          expanded: replySpec.createCard.expanded ?? false,
+          createdAt: FIXTURE_NOW,
+          updatedAt: FIXTURE_NOW,
+        }
+        board.cards = [...board.cards, created]
+        board.revision += 1
+        push(context, { kind: 'board-updated', board, boards: summarizeBoards(mb.boards) })
+        tools.push({
+          id: `tool-${mb.seq}`,
+          name: 'moss_bot_sticky_upsert',
+          label: '更新画板便利贴',
+          status: 'ok',
+          startedAt: FIXTURE_NOW,
+          durationMs: 600,
+        })
+        refs.push({ kind: 'sticky', id: created.id, title: created.title, subtitle: created.summary })
+      }
+
+      const assistantMsg: MossBotMessage = {
+        id: assistantId,
+        threadId,
+        role: 'assistant',
+        text: replyText,
+        createdAt: FIXTURE_NOW,
+        ...(tools.length ? { tools } : {}),
+        ...(refs.length ? { refs } : {}),
+        durationMs: 1200,
+      }
+      mb.messages[threadId] = [...(mb.messages[threadId] ?? []), assistantMsg]
+      push(context, { kind: 'message-done', threadId, message: assistantMsg })
+      return { messageId: assistantId, threadId }
+    }),
+  )
+
+  register(
+    Ipc.mossBotStop,
+    gated(() => false),
+  )
+
+  register(
+    Ipc.mossBotReset,
+    gated((_, { state }) => {
+      const mb = state.mossBot
+      mb.messages = { th_main: [] }
+      mb.threads = mb.threads.filter((t) => t.id === 'th_main')
+      mb.activeThreadId = 'th_main'
+      mb.streamId = `mb_reset_${mb.seq + 1}`
+      mb.seq = 0
+      mb.events = []
+      return snapshotOf(state)
+    }),
+  )
+
+  register(
+    Ipc.mossBotBoardCreate,
+    gated((payload, context) => {
+      const { title } = (payload ?? {}) as { title: string }
+      const mb = context.state.mossBot
+      const board: MossBotBoard = {
+        schemaVersion: 1,
+        id: `board-${mb.boards.length + 1}`,
+        title: title.trim() || '新画板',
+        revision: 1,
+        cards: [],
+        links: [],
+        createdAt: FIXTURE_NOW,
+        updatedAt: FIXTURE_NOW,
+      }
+      mb.boards = [...mb.boards, board]
+      mb.activeBoardId = board.id
+      const boards = summarizeBoards(mb.boards)
+      push(context, { kind: 'board-updated', board, boards, switchActive: true })
+      return { activeBoardId: board.id, boards, board }
+    }),
+  )
+
+  register(
+    Ipc.mossBotBoardSelect,
+    gated((payload, context) => {
+      const { boardId } = (payload ?? {}) as { boardId: string }
+      const mb = context.state.mossBot
+      const board = mb.boards.find((b) => b.id === boardId)
+      if (!board) throw fail('E_BOARD_NOT_FOUND', '找不到这个画板')
+      mb.activeBoardId = board.id
+      const boards = summarizeBoards(mb.boards)
+      push(context, { kind: 'board-updated', board, boards, switchActive: true })
+      return { activeBoardId: board.id, boards, board }
+    }),
+  )
+
+  register(
+    Ipc.mossBotBoardDelete,
+    gated((payload, context) => {
+      const { boardId } = (payload ?? {}) as { boardId: string }
+      const mb = context.state.mossBot
+      if (mb.boards.length <= 1) throw fail('E_BOARD_LAST', '至少保留一个画板')
+      mb.boards = mb.boards.filter((b) => b.id !== boardId)
+      if (mb.activeBoardId === boardId) mb.activeBoardId = mb.boards[0]!.id
+      const board = activeBoardOf(mb)
+      const boards = summarizeBoards(mb.boards)
+      push(context, { kind: 'board-updated', board, boards, switchActive: true })
+      return { activeBoardId: board.id, boards, board }
+    }),
+  )
+
+  register(
+    Ipc.mossBotCardUpsert,
+    gated((payload, context) => {
+      const { card: patch } = schemas.mossBotCardUpsert.parse(payload) as { card: Partial<MossBotStickyCard> }
+      const mb = context.state.mossBot
+      const board = activeBoardOf(mb)
+      const existing = patch.id ? board.cards.find((c) => c.id === patch.id) : undefined
+      let card: MossBotStickyCard
+      if (existing) {
+        card = { ...existing, ...patch, id: existing.id, updatedAt: new Date(Date.now() + mb.seq).toISOString() }
+        board.cards = board.cards.map((c) => (c.id === existing.id ? card : c))
+      } else {
+        card = {
+          id: patch.id ?? `sticky-${board.cards.length + 1}`,
+          kind: patch.kind ?? 'note',
+          title: patch.title ?? '新便利贴',
+          summary: patch.summary ?? (patch.body ?? '').slice(0, 180),
+          body: patch.body ?? '',
+          tone: patch.tone ?? 'surface',
+          x: patch.x ?? 48 + board.cards.length * 40,
+          y: patch.y ?? 72 + board.cards.length * 30,
+          w: patch.w ?? 280,
+          h: patch.h ?? 180,
+          expanded: patch.expanded ?? false,
+          ...(patch.checklist ? { checklist: patch.checklist } : {}),
+          ...(patch.badge ? { badge: patch.badge } : {}),
+          ...(patch.fields ? { fields: patch.fields } : {}),
+          ...(patch.templateId ? { templateId: patch.templateId } : {}),
+          ...(patch.imagePath ? { imagePath: patch.imagePath } : {}),
+          ...(patch.negativePrompt ? { negativePrompt: patch.negativePrompt } : {}),
+          ...(patch.sizeHint ? { sizeHint: patch.sizeHint } : {}),
+          createdAt: FIXTURE_NOW,
+          updatedAt: FIXTURE_NOW,
+        }
+        board.cards = [...board.cards, card]
+      }
+      board.revision += 1
+      const boards = summarizeBoards(mb.boards)
+      push(context, { kind: 'board-updated', board, boards })
+      return { card, board, boards }
+    }),
+  )
+
+  register(
+    Ipc.mossBotCardDelete,
+    gated((payload, context) => {
+      const { cardId } = (payload ?? {}) as { cardId: string }
+      const mb = context.state.mossBot
+      const board = activeBoardOf(mb)
+      board.cards = board.cards.filter((c) => c.id !== cardId)
+      board.links = board.links.filter((l) => l.fromId !== cardId && l.toId !== cardId)
+      board.revision += 1
+      const boards = summarizeBoards(mb.boards)
+      push(context, { kind: 'board-updated', board, boards })
+      return { board, boards }
+    }),
+  )
+
+  register(
+    Ipc.mossBotLinkToggle,
+    gated((payload, context) => {
+      const { fromId, toId, label } = (payload ?? {}) as { fromId: string; toId: string; label?: string }
+      const mb = context.state.mossBot
+      const board = activeBoardOf(mb)
+      const exists = board.links.find((l) => (l.fromId === fromId && l.toId === toId) || (l.fromId === toId && l.toId === fromId))
+      let connected: boolean
+      if (exists) {
+        board.links = board.links.filter((l) => l.id !== exists.id)
+        connected = false
+      } else {
+        board.links = [...board.links, { id: `link-${board.links.length + 1}`, fromId, toId, ...(label ? { label } : {}) }]
+        connected = true
+      }
+      board.revision += 1
+      const boards = summarizeBoards(mb.boards)
+      push(context, { kind: 'board-updated', board, boards })
+      return { connected, board, boards }
+    }),
+  )
+
+  register(
+    Ipc.mossBotImportImage,
+    gated((payload) => {
+      const { path } = (payload ?? {}) as { path: string }
+      return { path, name: path.split(/[\\/]/).pop() ?? 'image.png', width: 1024, height: 1024 }
+    }),
+  )
+
+  register(
+    Ipc.mossBotTemplateSave,
+    gated((payload, context) => {
+      const parsed = schemas.mossBotTemplateSave.parse(payload)
+      const mb = context.state.mossBot
+      const id = parsed.id ?? `tpl-custom-${mb.templates.length + 1}`
+      const template: MossBotStickyTemplate = {
+        id,
+        name: parsed.name,
+        badge: parsed.badge,
+        tone: parsed.tone ?? 'surface',
+        fields: parsed.fields,
+        ...(parsed.defaultBody ? { defaultBody: parsed.defaultBody } : {}),
+      }
+      const idx = mb.templates.findIndex((t) => t.id === id)
+      mb.templates = idx >= 0 ? mb.templates.map((t, i) => (i === idx ? template : t)) : [...mb.templates, template]
+      push(context, { kind: 'templates-updated', templates: mb.templates })
+      return { template, templates: mb.templates }
+    }),
+  )
+
+  register(
+    Ipc.mossBotTemplateDelete,
+    gated((payload, context) => {
+      const { id } = schemas.mossBotTemplateDelete.parse(payload)
+      const mb = context.state.mossBot
+      mb.templates = mb.templates.filter((t) => t.id !== id || t.builtin)
+      push(context, { kind: 'templates-updated', templates: mb.templates })
+      return mb.templates
+    }),
+  )
+
+  register(
+    Ipc.mossBotSkillSave,
+    gated((payload, context) => {
+      const parsed = schemas.mossBotSkillSave.parse(payload)
+      const mb = context.state.mossBot
+      const slug = parsed.slug ?? `skill-${mb.skills.length + 1}`
+      const skill: MossBotSkill = {
+        slug,
+        name: parsed.name,
+        description: parsed.description,
+        content: parsed.content,
+        enabled: parsed.enabled ?? true,
+        builtin: false,
+        source: 'custom',
+        updatedAt: FIXTURE_NOW,
+      }
+      const idx = mb.skills.findIndex((s) => s.slug === slug)
+      mb.skills = idx >= 0 ? mb.skills.map((s, i) => (i === idx ? skill : s)) : [...mb.skills, skill]
+      push(context, { kind: 'skills-updated', skills: mb.skills })
+      return { skill, skills: mb.skills }
+    }),
+  )
+
+  register(
+    Ipc.mossBotSkillToggle,
+    gated((payload, context) => {
+      const { slug, enabled } = schemas.mossBotSkillToggle.parse(payload)
+      const mb = context.state.mossBot
+      mb.skills = mb.skills.map((s) => (s.slug === slug ? { ...s, enabled } : s))
+      push(context, { kind: 'skills-updated', skills: mb.skills })
+      return mb.skills
+    }),
+  )
+
+  register(
+    Ipc.mossBotSkillDelete,
+    gated((payload, context) => {
+      const { slug } = schemas.mossBotSkillDelete.parse(payload)
+      const mb = context.state.mossBot
+      mb.skills = mb.skills.filter((s) => s.slug !== slug || s.builtin)
+      push(context, { kind: 'skills-updated', skills: mb.skills })
+      return mb.skills
+    }),
+  )
+
+  register(
+    Ipc.mossBotPermissionSet,
+    gated((payload, context) => {
+      const { mode } = schemas.mossBotPermissionSet.parse(payload)
+      context.state.mossBot.permissionMode = mode
+      push(context, { kind: 'permission-updated', permissionMode: mode })
+      return mode
+    }),
+  )
+
+  register(
+    Ipc.mossBotMemorySaveProfile,
+    gated((payload, context) => {
+      const { profile } = (payload ?? {}) as { profile: string }
+      context.state.mossBot.memory = { ...context.state.mossBot.memory, profile }
+      push(context, { kind: 'memory-updated', memory: context.state.mossBot.memory })
+      return context.state.mossBot.memory
+    }),
+  )
+
+  register(
+    Ipc.mossBotMemorySaveTopic,
+    gated((payload, context) => {
+      const { slug, title, content } = (payload ?? {}) as { slug?: string; title: string; content: string }
+      const id = slug || `topic-${context.state.mossBot.memory.topics.length + 1}`
+      const topic = { slug: id, title, content, updatedAt: FIXTURE_NOW }
+      const rest = context.state.mossBot.memory.topics.filter((t) => t.slug !== id)
+      context.state.mossBot.memory = { ...context.state.mossBot.memory, topics: [topic, ...rest] }
+      push(context, { kind: 'memory-updated', memory: context.state.mossBot.memory })
+      return { topic, overview: context.state.mossBot.memory }
+    }),
+  )
+
+  register(
+    Ipc.mossBotMemoryForgetTopic,
+    gated((payload, context) => {
+      const { slug } = (payload ?? {}) as { slug: string }
+      context.state.mossBot.memory = {
+        ...context.state.mossBot.memory,
+        topics: context.state.mossBot.memory.topics.filter((t) => t.slug !== slug),
+      }
+      push(context, { kind: 'memory-updated', memory: context.state.mossBot.memory })
+      return context.state.mossBot.memory
+    }),
+  )
+
+  register(
+    Ipc.mossBotApprovals,
+    gated((_, { state }) => state.agents.approvals.filter((item) => item.source === 'moss-bot')),
+  )
+
+  register(
+    Ipc.mossBotResolveApproval,
+    gated((payload, { state, emit }) => {
+      const { id } = (payload ?? {}) as { id: string }
+      const before = state.agents.approvals.length
+      state.agents.approvals = state.agents.approvals.filter((item) => !(item.id === id && item.source === 'moss-bot'))
+      emit(Events.capabilityApproval, { pending: state.agents.approvals })
+      return state.agents.approvals.length < before
+    }),
+  )
+
+  register(
+    Ipc.mossBotEventsSince,
+    gated((payload, { state }) => {
+      const { seq } = (payload ?? {}) as { seq: number }
+      return {
+        streamId: state.mossBot.streamId,
+        seq: state.mossBot.seq,
+        events: state.mossBot.events.filter((e) => e.seq > seq),
+        resyncRequired: false,
+      }
+    }),
+  )
+}

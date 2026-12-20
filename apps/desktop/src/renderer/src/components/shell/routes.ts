@@ -1,4 +1,4 @@
-import { BookOpen, Box, GraduationCap, LayoutGrid, PencilLine, type LucideIcon } from 'lucide-react'
+import { BookOpen, Bot, Box, GraduationCap, LayoutGrid, PencilLine, type LucideIcon } from 'lucide-react'
 import type { Settings } from '@shared/types'
 
 export interface AppRoute {
@@ -7,12 +7,13 @@ export interface AppRoute {
   description: string
   icon: LucideIcon
   /** Only shown when this optional feature is turned on. */
-  feature?: keyof Pick<Settings, 'trainingEnabled'>
+  feature?: keyof Pick<Settings, 'trainingEnabled' | 'mossBotEnabled'>
 }
 
 /** Primary destinations, in the order people use them. */
 export const PRIMARY_ROUTES: AppRoute[] = [
   { to: '/studio', label: '创作', description: '描述画面、布置区域并生成', icon: PencilLine },
+  { to: '/moss-bot', label: 'Bot', description: 'Moss Bot 对话与无限便利贴画板', icon: Bot, feature: 'mossBotEnabled' },
   { to: '/manga', label: '漫画', description: '连载、人物卡、分镜、出图和排版', icon: BookOpen },
   { to: '/library', label: '作品', description: '浏览和复用生成过的图片', icon: LayoutGrid },
   { to: '/models', label: '模型', description: '下载和管理模型', icon: Box },

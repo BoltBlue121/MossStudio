@@ -33,6 +33,20 @@ export function FeaturesSection(): React.JSX.Element {
         </Group>
       </Section>
       {settings.externalImageEditEnabled === true && <ImageEditSettings />}
+      {settings.mossBotEnabled ? (
+        <Section title="Moss Bot" description="Moss Bot 使用独立的隔离目录运行 omp，不会读取或改写本机全局配置。">
+          <Group>
+            <TextSetting<string | null>
+              title="omp 命令路径"
+              description="留空时自动检测本机安装的 omp 可执行文件。"
+              value={settings.mossBotOmpPath}
+              placeholder="自动检测"
+              parse={(text) => text.trim() || null}
+              onSave={(mossBotOmpPath) => save({ mossBotOmpPath })}
+            />
+          </Group>
+        </Section>
+      ) : null}
       {settings.gbcEnabled ? <GbcSettings /> : null}
       {settings.lanWebEnabled ? <LanAccess /> : null}
     </SectionBody>

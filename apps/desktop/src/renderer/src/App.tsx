@@ -19,6 +19,7 @@ import { Titlebar } from './components/shell/Titlebar'
 import { LibraryPage } from './pages/Library'
 import { MangaPage } from './pages/Manga'
 import { ModelsPage } from './pages/Models'
+import { MossBotPage } from './pages/MossBot'
 import { SettingsPage } from './pages/Settings'
 import { SetupPage } from './pages/Setup'
 import { InstallPage } from './pages/install/InstallPage'
@@ -28,6 +29,7 @@ import { TrainingPage } from './pages/Training'
 
 const PAGE_COMPONENTS: Record<string, React.ComponentType> = {
   '/studio': StudioPage,
+  '/moss-bot': MossBotPage,
   '/manga': MangaPage,
   '/library': LibraryPage,
   '/models': ModelsPage,

@@ -54,6 +54,7 @@ The Rail (`components/shell/Rail.tsx`) lists `PRIMARY_ROUTES` from `components/s
 | Route | Page | Shown |
 | --- | --- | --- |
 | `/studio` | 创作, `pages/Studio.tsx` → `pages/studio/StudioPage.tsx` | Always; the default |
+| `/moss-bot` | Bot, `pages/MossBot.tsx` → `pages/mossBot/MossBotPage.tsx` ([ADR-0018](/docs/decisions/0018-moss-bot-mode.md)) | When `Settings.mossBotEnabled` |
 | `/manga` | 漫画, `pages/Manga.tsx` → `pages/manga/MangaPage.tsx` ([manga.md](/docs/reference/manga.md)) | Always |
 | `/library` | 作品, `pages/Library.tsx` | Always |
 | `/models` | 模型, `pages/Models.tsx` | Always |
@@ -77,6 +78,7 @@ Old routes redirect (`LEGACY_REDIRECTS`): `/gallery` → `/library`; `/engines`,
 | `components/shell/` | Rail, Titlebar, ActivityPanel, routes |
 | `components/update/` | The update chip and its model |
 | `pages/studio/` | The node board: cards, wires, ports, runs, recipes, assistant |
+| `pages/mossBot/` | Standalone Moss Bot partner chat, infinite sticky-note canvas, and memory sheet |
 | `pages/manga/` | The 漫画 workflow: series, characters, chapters, the drawing queue and page rendering ([manga.md](/docs/reference/manga.md)) |
 | `pages/library/`, `pages/models/`, `pages/settings/`, `pages/setup/`, `pages/training/`, `pages/install/` | One folder per page; `pages/<Name>.tsx` is the page's entry |
 | `pages/Terminal.tsx` | The SSH terminal sheet opened from 远程主机 |
@@ -120,6 +122,7 @@ Three optional pieces added in PR #124. The first two are described in their own
 | Piece | Where | Doc |
 | --- | --- | --- |
 | External Agents: capability registry, MCP server, stdio bridge, client registration, 协同 panel, approvals. Behind `Settings.externalAgentsEnabled`; the 助手 does not use it | `shared/capabilities/`, `main/capabilities/`, `main/mcp/`, `main/agentHub/`, `main/externalAgents.ts`, `renderer/src/lib/capabilities/`, `pages/studio/assistant/`, `tools/mcp/` | [external-agents.md](/docs/reference/external-agents.md), [ADR-0016](/docs/decisions/0016-external-agents-over-mcp.md) |
+| Moss Bot standalone mode: isolated `omp --mode rpc` runtime, persistent sticky-note boards, memory, and main-process capability bridge. Behind `Settings.mossBotEnabled` | `shared/mossBot.ts`, `main/mossBot/`, `renderer/src/pages/mossBot/` | [ADR-0018](/docs/decisions/0018-moss-bot-mode.md) |
 | LoRA trigger words | `main/services/loraProfiles.ts`, `components/studio/LoraTriggerBar.tsx`, `pages/studio/prompt.ts` | [models.md](/docs/reference/models.md#51-trigger-words) |
 | Worker hosts (experimental), behind `Settings.workerHostsEnabled` under 远程主机 | `main/services/workerHostManager.ts`, `main/services/remoteWorker.ts`, `shared/remoteWorker.ts`, `pages/studio/remoteWorkerLoras.ts` | [engines.md](/docs/reference/engines.md#worker-hosts-experimental) |
 
@@ -158,6 +161,7 @@ The LAN page (`renderer/src/web/main.tsx` with `web/LayoutEditor.tsx`) is a sepa
 | `cache/` | `mossinfer/` (the engine's cache), `previews/` (live previews) | various |
 | `trainer/` | Trainer git mirror, versions and runtimes ([ADR-0002](/docs/decisions/0002-trainer-backend.md)) | trainer services |
 | `training/<id>/` | One folder per training: `project.json`, its pictures, caches and runs ([training.md](/docs/reference/training.md#2-data-on-disk)) | `services/training/` |
+| `moss-bot/` | Isolated `omp` agent config, sessions, sticky-note boards, memory notes, and imported images ([ADR-0018](/docs/decisions/0018-moss-bot-mode.md)) | `main/mossBot/` |
 | `ai/agent.json`, `gbc/` | Language model connections and assistant conversations; GBC runs. The API keys are in `ai-credentials.json` and the renderer only ever sees `hasKey`. Plain keys an older version left here are moved there at start (`migratePlainApiKeys`), or stay and keep working while the OS has no encrypted store | `services/ai.ts`, `aiCredentials.ts`, `gbc.ts` |
 | `logs/`, `downloads/` | Logs and in-flight downloads | |
 | `git/`, `instances/`, `runtimes/`, `launch-queue.json`, `cases.json` | Runner era; archived on first start by `services/legacyMigration.ts` | leftovers |
