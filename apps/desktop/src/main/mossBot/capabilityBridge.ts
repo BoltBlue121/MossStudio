@@ -17,9 +17,9 @@ import type { MainCapabilityDispatcher } from '../capabilities/dispatcher'
 import { codedError } from '../lib/codedError'
 import { getSettings } from '../services/settings'
 import { deleteStickyCard, listBoards, toggleStickyLink, upsertStickyCard } from './boardStore'
-import { appendMemoryProfileNote, recallMemory, saveMemoryTopic } from './memoryStore'
+import { appendMemoryLesson, appendMemoryProfileNote, recallMemory, saveMemoryTopic } from './memoryStore'
 import type { OmpHostToolDef } from './ompRpcClient'
-import { buildSkillDirectoryPrompt, listMossBotSkills, readMossBotSkill, saveMossBotSkill } from './skillStore'
+import { buildSkillDirectoryPrompt, listMossBotSkills, readMossBotSkill, saveDistilledSkill, saveMossBotSkill } from './skillStore'
 import { listStickyTemplates, saveStickyTemplate } from './templateStore'
 
 const EXCLUDED_PACKS: readonly CapabilityId[] = ['studio.ask']
@@ -57,6 +57,12 @@ const nativeWorkerDispatchSchema = z
   .strict()
 const nativeWorkerStatusSchema = z.object({ threadId: z.string().max(80).optional() }).strict()
 const nativeSkillReadSchema = z.object({ slug: z.string().trim().min(1).max(80) }).strict()
+const nativeMemoryLessonSchema = z
+  .object({
+    summary: z.string().trim().min(1).max(600),
+    context: z.string().max(600).optional(),
+  })
+  .strict()
 
 /** Encode dotted capability ids (`studio.cards.create`) into safe tool names (`studio__cards__create`). */
 export function capabilityWireName(id: string): string {
@@ -498,14 +504,18 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
       execute: (_args, ctx) => {
         assertNotAborted(ctx.signal)
         return JSON.stringify({
-          skills: listMossBotSkills(options.dispatcher).map(({ slug, name, description, enabled, builtin, source }) => ({
-            slug,
-            name,
-            description,
-            enabled,
-            builtin,
-            source,
-          })),
+          skills: listMossBotSkills(options.dispatcher).map(
+            ({ slug, name, description, enabled, builtin, source, derivedFrom, evidenceSummary }) => ({
+              slug,
+              name,
+              description,
+              enabled,
+              builtin,
+              source,
+              ...(derivedFrom ? { derivedFrom } : {}),
+              ...(evidenceSummary ? { evidenceSummary } : {}),
+            }),
+          ),
         })
       },
     },
@@ -564,6 +574,97 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
         const res = await saveMossBotSkill(parsed, options.dispatcher)
         options.onSkillsChanged?.(res.skills)
         return JSON.stringify({ ok: true, skill: { slug: res.skill.slug, name: res.skill.name, enabled: res.skill.enabled } })
+      },
+    },
+    {
+      name: 'moss_bot_skill_distill',
+      label: '从记忆提炼技能草稿',
+      description:
+        '把长期记忆（profile / topic / lesson）中反复出现的审美规律、角色锚点或避坑经验提炼为「待启用草稿」技能（默认 enabled=false，不会自动生效），必须注明 derivedFrom 来源与 evidenceSummary 依据，提醒用户在技能面板审阅后启用。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['name', 'description', 'content', 'derivedFrom', 'evidenceSummary'],
+        properties: {
+          slug: { type: 'string' },
+          name: { type: 'string', description: '技能名称' },
+          description: { type: 'string', description: '一句话说明适用场景' },
+          content: { type: 'string', description: '完整的 Markdown 技能规范正文' },
+          derivedFrom: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '来源标识数组，如 ["profile", "topic:neon-harbor", "lesson:les-1234abcd"]',
+          },
+          evidenceSummary: { type: 'string', description: '简述从哪些记忆与经验中总结出该规范' },
+        },
+      },
+      loadMode: 'essential',
+      execute: async (args, ctx) => {
+        assertNotAborted(ctx.signal)
+        const parsed = schemas.mossBotSkillDistill.parse(args)
+        const blocked = await guardNativeWrite(
+          {
+            actionId: 'moss_bot.skill.distill',
+            packId: 'moss_bot.skills',
+            title: '从记忆提炼技能草稿',
+            summary: `提炼技能草稿「${parsed.name}」（默认停用待审阅）`,
+            argsPreview: JSON.stringify({
+              slug: parsed.slug,
+              name: parsed.name,
+              derivedFrom: parsed.derivedFrom,
+              evidenceSummary: parsed.evidenceSummary,
+            }),
+          },
+          ctx.signal,
+        )
+        if (blocked) return blocked
+        const res = await saveDistilledSkill(parsed, options.dispatcher)
+        options.onSkillsChanged?.(res.skills)
+        return JSON.stringify({
+          ok: true,
+          draft: true,
+          skill: {
+            slug: res.skill.slug,
+            name: res.skill.name,
+            source: res.skill.source,
+            enabled: res.skill.enabled,
+            derivedFrom: res.skill.derivedFrom,
+            evidenceSummary: res.skill.evidenceSummary,
+          },
+        })
+      },
+    },
+    {
+      name: 'moss_bot_memory_record_lesson',
+      label: '记录经验沉淀',
+      description: '记录一条在创作、审片或纠偏中发现的可复用经验（后续可提炼为草稿技能）。严禁记录 API Key 或密码。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['summary'],
+        properties: {
+          summary: { type: 'string', description: '简洁可复用的经验结论' },
+          context: { type: 'string', description: '触发场景或来源画布（可选）' },
+        },
+      },
+      loadMode: 'essential',
+      execute: async (args, ctx) => {
+        assertNotAborted(ctx.signal)
+        const parsed = nativeMemoryLessonSchema.parse(args)
+        const blocked = await guardNativeWrite(
+          {
+            actionId: 'moss_bot.memory.lesson',
+            packId: 'moss_bot.memory',
+            title: '记录经验沉淀',
+            summary: `记录经验「${parsed.summary.slice(0, 60)}」`,
+            argsPreview: JSON.stringify(parsed),
+          },
+          ctx.signal,
+        )
+        if (blocked) return blocked
+        const res = await appendMemoryLesson(parsed)
+        options.onMemoryChanged(res.overview)
+        return JSON.stringify({ ok: true, lesson: res.lesson })
       },
     },
     {

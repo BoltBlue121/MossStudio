@@ -20,13 +20,16 @@ import {
   deleteMossBotSkill,
   listMossBotSkills,
   readMossBotSkill,
+  saveDistilledSkill,
   saveMossBotSkill,
   toggleMossBotSkill,
 } from '@main/mossBot/skillStore'
 import { deleteStickyTemplate, listStickyTemplates, saveStickyTemplate } from '@main/mossBot/templateStore'
 import type { MossBotPermissionMode } from '@shared/mossBot'
 import {
+  appendMemoryLesson,
   appendMemoryProfileNote,
+  consolidateMemoryDigest,
   forgetMemoryTopic,
   getMemoryOverview,
   recallMemory,
@@ -199,6 +202,18 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
       onlyIfExists: true,
     })
     expect(resurrected.card).toBeNull()
+
+    // Auto-create project-scoped boards idempotently, and allow sticky<->canvas links while rejecting two unknown ids.
+    const projBoard = await selectBoard('proj-demo', '演示项目')
+    expect(projBoard.activeBoardId).toBe('proj-demo')
+    const { card: projSticky } = await upsertStickyCard({ kind: 'note', title: '跨层笔记', body: 'link me' }, 'proj-demo')
+    expect((await toggleStickyLink(projSticky!.id, 'canvas-poster', '关联画面', 'proj-demo')).connected).toBe(true)
+    await expect(toggleStickyLink('ghost-a', 'ghost-b', '无效', 'proj-demo')).rejects.toThrow(/找不到/)
+    // Re-selecting with a different title never overwrites existing board cards.
+    const reselected = await selectBoard('proj-demo', '不应覆盖')
+    expect(reselected.board.cards.some((c) => c.id === projSticky!.id)).toBe(true)
+    await selectBoard('board-main')
+    await deleteBoard('proj-demo')
 
     writeFileSync(join(paths.mossBotBoards(), 'board-main.json'), '{not-json', 'utf8')
     expect(listBoards().board.cards).toEqual([])
@@ -397,6 +412,131 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     )
     expect(typeof enabledRead).toBe('string')
     expect(String(enabledRead)).toContain('MOSS Promptcraft Skill')
+
+    // Distilled draft skills require real memory provenance, start disabled, and only enter prompt once enabled.
+    await saveMemoryProfile('偏爱清爽二次元平涂与暖橙路灯')
+    const { lesson } = await appendMemoryLesson({ summary: '雨夜画面避免过度糊化背景霓虹', context: '首轮审片' })
+    expect(consolidateMemoryDigest().digest).toContain(lesson.id)
+    await expect(
+      saveDistilledSkill(
+        {
+          name: '伪造来源技能',
+          description: '不应通过',
+          content: '# bad',
+          derivedFrom: ['topic:nonexistent-slug'],
+          evidenceSummary: 'bad provenance',
+        },
+        dispatcher,
+      ),
+    ).rejects.toThrow(/来源/)
+    // Mixed valid + invalid provenance must also be rejected (never silently filtered).
+    await expect(
+      saveDistilledSkill(
+        {
+          name: '混合伪造来源',
+          description: '不应通过',
+          content: '# bad',
+          derivedFrom: ['profile', 'topic:nonexistent-slug'],
+          evidenceSummary: 'mixed provenance',
+        },
+        dispatcher,
+      ),
+    ).rejects.toThrow(/来源/)
+
+    // Refuse overwriting an existing enabled skill via distillation.
+    const existingCustom = await saveMossBotSkill(
+      { name: '已有启用技能', description: '自定义', content: '# custom', enabled: true },
+      dispatcher,
+    )
+    await expect(
+      saveDistilledSkill(
+        {
+          slug: existingCustom.skill.slug,
+          name: '已有启用技能',
+          description: '不应覆盖',
+          content: '# hijacked',
+          derivedFrom: ['profile'],
+          evidenceSummary: 'overwrite attempt',
+        },
+        dispatcher,
+      ),
+    ).rejects.toThrow(/已存在/)
+    await deleteMossBotSkill(existingCustom.skill.slug, dispatcher)
+
+    let perm: MossBotPermissionMode = 'readonly'
+    const distilledApprovals: string[] = []
+    let approveDistill = false
+    const distillTools = buildMossBotTools({
+      dispatcher,
+      threadId: 'th_main',
+      role: 'concierge',
+      getPermissionMode: () => perm,
+      requestApproval: async (req) => {
+        distilledApprovals.push(req.actionId)
+        return approveDistill
+      },
+      runInRenderer: vi.fn(async () => ({ ok: true, content: '{}' })),
+      onBoardChanged: vi.fn(),
+      onMemoryChanged: vi.fn(),
+    })
+    const lessonTool = distillTools.tools.find((t) => t.name === 'moss_bot_memory_record_lesson')!
+    const distillTool = distillTools.tools.find((t) => t.name === 'moss_bot_skill_distill')!
+    const toolCtx = () => ({ toolCallId: 'd1', signal: new AbortController().signal, sendUpdate: () => undefined })
+
+    expect(((await lessonTool.execute({ summary: '被只读拦截' }, toolCtx())) as { isError?: boolean }).isError).toBe(true)
+    expect(
+      (
+        (await distillTool.execute(
+          {
+            name: '雨夜平涂草稿',
+            description: '从记忆提炼',
+            content: '# 草稿',
+            derivedFrom: ['profile', `lesson:${lesson.id}`],
+            evidenceSummary: '来自画像与首轮审片经验',
+          },
+          toolCtx(),
+        )) as { isError?: boolean }
+      ).isError,
+    ).toBe(true)
+
+    perm = 'confirm'
+    approveDistill = false
+    expect(
+      (
+        (await distillTool.execute(
+          {
+            name: '雨夜平涂草稿',
+            description: '从记忆提炼',
+            content: '# 草稿',
+            derivedFrom: ['profile', `lesson:${lesson.id}`],
+            evidenceSummary: '来自画像与首轮审片经验',
+          },
+          toolCtx(),
+        )) as { isError?: boolean }
+      ).isError,
+    ).toBe(true)
+    expect(distilledApprovals).toContain('moss_bot.skill.distill')
+
+    approveDistill = true
+    const distilledRaw = await distillTool.execute(
+      {
+        name: '雨夜平涂草稿',
+        description: '从记忆提炼',
+        content: '# 雨夜平涂\n保留背景霓虹轮廓',
+        derivedFrom: ['profile', `lesson:${lesson.id}`],
+        evidenceSummary: '来自画像与首轮审片经验',
+      },
+      toolCtx(),
+    )
+    const distilledJson = JSON.parse(String(distilledRaw)) as { draft: boolean; skill: { slug: string; enabled: boolean; source: string } }
+    expect(distilledJson.draft).toBe(true)
+    expect(distilledJson.skill.enabled).toBe(false)
+    expect(distilledJson.skill.source).toBe('distilled')
+    expect(buildSkillDirectoryPrompt(dispatcher)).not.toContain(distilledJson.skill.slug)
+
+    await toggleMossBotSkill(distilledJson.skill.slug, true, dispatcher)
+    expect(buildSkillDirectoryPrompt(dispatcher)).toContain(distilledJson.skill.slug)
+    await deleteMossBotSkill(distilledJson.skill.slug, dispatcher)
 
     // Custom skills save, collide-free with Chinese names, and cannot overwrite or delete built-in skills.
     await expect(deleteMossBotSkill('moss-promptcraft', dispatcher)).rejects.toThrow(/内置技能/)

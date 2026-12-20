@@ -1156,7 +1156,8 @@ export const schemas = {
 
   mossBotBoardId: z
     .object({
-      boardId: z.string().min(1).max(120),
+      boardId: z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/, '画板编号无效'),
+      title: z.string().trim().min(1).max(120).optional(),
     })
     .strict(),
 
@@ -1264,6 +1265,20 @@ export const schemas = {
       description: z.string().trim().min(1).max(240),
       content: z.string().trim().min(1).max(40_000),
       enabled: z.boolean().optional(),
+    })
+    .strict(),
+
+  mossBotSkillDistill: z
+    .object({
+      slug: z.string().trim().min(1).max(80).optional(),
+      name: z.string().trim().min(1).max(80),
+      description: z.string().trim().min(1).max(240),
+      content: z.string().trim().min(1).max(40_000),
+      derivedFrom: z
+        .array(z.string().regex(/^(?:profile|topic:[a-z0-9][a-z0-9_-]{0,79}|lesson:les-[a-z0-9-]{1,32})$/, '记忆来源标识无效'))
+        .min(1)
+        .max(24),
+      evidenceSummary: z.string().trim().min(1).max(400),
     })
     .strict(),
 

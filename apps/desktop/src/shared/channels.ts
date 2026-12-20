@@ -50,6 +50,7 @@ export const Ipc = {
   mossBotTemplateSave: 'moss-bot:template-save',
   mossBotTemplateDelete: 'moss-bot:template-delete',
   mossBotSkillSave: 'moss-bot:skill-save',
+  mossBotSkillDistill: 'moss-bot:skill-distill',
   mossBotSkillToggle: 'moss-bot:skill-toggle',
   mossBotSkillDelete: 'moss-bot:skill-delete',
   mossBotPermissionSet: 'moss-bot:permission-set',

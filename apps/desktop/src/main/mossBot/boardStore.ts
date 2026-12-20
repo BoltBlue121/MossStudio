@@ -11,6 +11,7 @@ import { paths } from '../lib/paths'
 import { readImageHeader } from '../services/imageHeaders'
 
 const DEFAULT_BOARD_ID = 'board-main'
+const MAX_BOARDS = 200
 const MAX_IMPORT_BYTES = 40 * 1024 * 1024
 const MAX_IMAGE_DIM = 16_384
 const ALLOWED_IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp'])
@@ -166,10 +167,28 @@ export function createBoard(title: string): Promise<{ activeBoardId: string; boa
   })
 }
 
-export function selectBoard(boardId: string): Promise<{ activeBoardId: string; boards: MossBotBoardSummary[]; board: MossBotBoard }> {
+export function selectBoard(
+  boardId: string,
+  autoCreateTitle?: string,
+): Promise<{ activeBoardId: string; boards: MossBotBoardSummary[]; board: MossBotBoard }> {
   return withBoardLock(async () => {
+    const file = boardFile(boardId)
     const index = readIndex()
-    if (!index.boardIds.includes(boardId)) throw codedError('E_BOARD_NOT_FOUND', '找不到这个画板')
+    if (!index.boardIds.includes(boardId)) {
+      if (!autoCreateTitle) throw codedError('E_BOARD_NOT_FOUND', '找不到这个画板')
+      if (index.boardIds.length >= MAX_BOARDS) throw codedError('E_BOARD_LIMIT', `画板数量已达上限（${MAX_BOARDS}）`)
+      if (existsSync(file)) {
+        // Adopt an existing valid board file without overwriting user data; reject corrupt files.
+        const existing = readJsonSafe<Partial<MossBotBoard>>(file)
+        if (!existing || existing.schemaVersion !== 1 || !Array.isArray(existing.cards)) {
+          throw codedError('E_BOARD_CORRUPT', '已有画板文件损坏，已停止自动覆盖')
+        }
+      } else {
+        const board = makeEmptyBoard(boardId, autoCreateTitle.trim().slice(0, 120) || '项目便利贴')
+        await writeFileAtomic(file, JSON.stringify(board, null, 2))
+      }
+      index.boardIds.push(boardId)
+    }
     index.activeBoardId = boardId
     await saveIndex(index)
     return listBoards()
@@ -334,8 +353,13 @@ export function toggleStickyLink(
       board.links = board.links.filter((l) => l.id !== existing.id)
       connected = false
     } else {
-      if (!board.cards.some((c) => c.id === fromId) || !board.cards.some((c) => c.id === toId)) {
-        throw codedError('E_BOARD_LINK', '找不到要连接的两张便利贴')
+      // Allow sticky<->sticky links as well as sticky<->native Studio canvas links.
+      // At least one endpoint must be a sticky card on this board, and the peer must be a valid id.
+      const hasFrom = board.cards.some((c) => c.id === fromId)
+      const hasTo = board.cards.some((c) => c.id === toId)
+      const idOk = (id: string): boolean => /^[a-zA-Z0-9_-]{1,120}$/.test(id)
+      if ((!hasFrom && !hasTo) || !idOk(fromId) || !idOk(toId)) {
+        throw codedError('E_BOARD_LINK', '找不到要连接的便利贴或画面卡片')
       }
       board.links = [...board.links, { id: `link-${randomUUID().slice(0, 8)}`, fromId, toId, ...(label ? { label } : {}) }]
       connected = true

@@ -7,10 +7,12 @@ import type { MainCapabilityDispatcher } from '../capabilities/dispatcher'
 import { writeFileAtomic } from '../lib/atomicWrite'
 import { codedError } from '../lib/codedError'
 import { paths } from '../lib/paths'
+import { getMemoryOverview } from './memoryStore'
 import { pushMossBotEvent } from './stateStore'
 
 const MAX_CUSTOM_SKILLS = 40
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/
+const PROVENANCE_RE = /^(?:profile|topic:[a-z0-9][a-z0-9_-]{0,79}|lesson:les-[a-z0-9-]{1,32})$/
 
 const BOARD_CRAFT_SKILL_MD = `# Moss Bot 无限便利贴画板与自定义卡片编排
 
@@ -87,6 +89,9 @@ interface CustomSkillEntry {
   name: string
   description: string
   enabled: boolean
+  source?: 'custom' | 'distilled'
+  derivedFrom?: string[]
+  evidenceSummary?: string
   updatedAt: string
 }
 
@@ -196,6 +201,7 @@ export function listMossBotSkills(dispatcher?: MainCapabilityDispatcher | null):
   const custom: MossBotSkill[] = index.custom.map((entry) => {
     const mdFile = skillFile(entry.slug)
     const content = existsSync(mdFile) ? readFileSync(mdFile, 'utf8') : ''
+    const source: 'custom' | 'distilled' = entry.source === 'distilled' ? 'distilled' : 'custom'
     return {
       slug: entry.slug,
       name: entry.name,
@@ -203,7 +209,11 @@ export function listMossBotSkills(dispatcher?: MainCapabilityDispatcher | null):
       content,
       enabled: entry.enabled !== false,
       builtin: false,
-      source: 'custom',
+      source,
+      ...(Array.isArray(entry.derivedFrom) && entry.derivedFrom.length ? { derivedFrom: entry.derivedFrom } : {}),
+      ...(typeof entry.evidenceSummary === 'string' && entry.evidenceSummary.trim()
+        ? { evidenceSummary: entry.evidenceSummary.trim() }
+        : {}),
       updatedAt: entry.updatedAt || '',
     }
   })
@@ -238,16 +248,87 @@ export function saveMossBotSkill(
       throw codedError('E_SKILL_LIMIT', `自定义技能最多保留 ${MAX_CUSTOM_SKILLS} 个`)
     }
     const now = new Date().toISOString()
+    const prev = existingIdx >= 0 ? index.custom[existingIdx] : undefined
+    const wasDisabledDistilled = prev?.source === 'distilled' && !prev.enabled
+    // Editing a distilled draft converts it to custom and clears stale provenance,
+    // without letting `input.enabled: true` bypass explicit user activation.
+    const nextEnabled = wasDisabledDistilled ? false : (input.enabled ?? (prev ? prev.enabled : true))
     const entry: CustomSkillEntry = {
       slug,
       name: input.name.trim().slice(0, 80) || '未命名技能',
       description: input.description.trim().slice(0, 240) || '自定义创作技能',
-      enabled: input.enabled ?? (existingIdx >= 0 ? index.custom[existingIdx]!.enabled : true),
+      enabled: nextEnabled,
+      source: 'custom',
       updatedAt: now,
     }
-    await writeFileAtomic(skillFile(slug), input.content.trim().slice(0, 40_000))
     index.custom = existingIdx >= 0 ? index.custom.map((item, i) => (i === existingIdx ? entry : item)) : [entry, ...index.custom]
+    await writeFileAtomic(skillFile(slug), input.content.trim().slice(0, 40_000))
     await writeIndex(index)
+    const skills = listMossBotSkills(dispatcher)
+    const skill = skills.find((item) => item.slug === slug)!
+    return { skill, skills }
+  })
+}
+
+/**
+ * Save a skill distilled from long-term memory as a disabled draft (`enabled: false`)
+ * with explicit provenance so the user reviews and explicitly enables it before activation.
+ */
+export function saveDistilledSkill(
+  input: {
+    slug?: string
+    name: string
+    description: string
+    content: string
+    derivedFrom: string[]
+    evidenceSummary: string
+  },
+  dispatcher?: MainCapabilityDispatcher | null,
+): Promise<{ skill: MossBotSkill; skills: MossBotSkill[] }> {
+  return withSkillLock(async () => {
+    const index = readIndex()
+    const slug = slugifySkill(input.name, input.slug)
+    if (BUILTIN_SLUGS.has(slug)) throw codedError('E_SKILL_BUILTIN', '内置技能不能直接覆盖，请另建新技能')
+    const existingIdx = index.custom.findIndex((item) => item.slug === slug)
+    const prev = existingIdx >= 0 ? index.custom[existingIdx] : undefined
+    if (prev && (prev.source !== 'distilled' || prev.enabled)) {
+      throw codedError('E_SKILL_EXISTS', '该技能已存在且已启用（或为自定义技能），请换一个名称或先停用后再重新提炼')
+    }
+    if (existingIdx < 0 && index.custom.length >= MAX_CUSTOM_SKILLS) {
+      throw codedError('E_SKILL_LIMIT', `自定义技能最多保留 ${MAX_CUSTOM_SKILLS} 个`)
+    }
+    const rawDerived = [...new Set(input.derivedFrom.map((s) => s.trim().slice(0, 120)).filter(Boolean))].slice(0, 24)
+    if (!rawDerived.length) throw codedError('E_SKILL_PROVENANCE', '提炼技能必须注明记忆来源')
+    const memory = getMemoryOverview()
+    const validSources = new Set<string>([
+      ...(memory.profile.trim() ? ['profile'] : []),
+      ...memory.topics.map((t) => `topic:${t.slug}`),
+      ...(memory.lessons ?? []).map((l) => `lesson:${l.id}`),
+    ])
+    for (const ref of rawDerived) {
+      if (!PROVENANCE_RE.test(ref) || !validSources.has(ref)) {
+        throw codedError('E_SKILL_PROVENANCE', `提炼来源「${ref}」无效或未在当前长期记忆中找到`)
+      }
+    }
+    const derivedFrom = rawDerived
+    const evidenceSummary = input.evidenceSummary.trim().slice(0, 400)
+    if (!evidenceSummary) throw codedError('E_SKILL_EVIDENCE', '提炼技能必须附带提炼依据')
+    const now = new Date().toISOString()
+    const entry: CustomSkillEntry = {
+      slug,
+      name: input.name.trim().slice(0, 80) || '提炼技能草稿',
+      description: input.description.trim().slice(0, 240) || '从长期记忆提炼的创作技能草稿',
+      // Always start distilled skills disabled until the user explicitly enables them.
+      enabled: false,
+      source: 'distilled',
+      derivedFrom,
+      evidenceSummary,
+      updatedAt: now,
+    }
+    index.custom = existingIdx >= 0 ? index.custom.map((item, i) => (i === existingIdx ? entry : item)) : [entry, ...index.custom]
+    // Persist the disabled draft index entry BEFORE writing Markdown so a partial failure never leaves unreviewed content active.
+    await writeIndex(index)
+    await writeFileAtomic(skillFile(slug), input.content.trim().slice(0, 40_000))
     const skills = listMossBotSkills(dispatcher)
     const skill = skills.find((item) => item.slug === slug)!
     return { skill, skills }
@@ -287,6 +368,11 @@ export function deleteMossBotSkill(slug: string, dispatcher?: MainCapabilityDisp
 export const mossBotSkills = {
   async save(input: Parameters<typeof saveMossBotSkill>[0], dispatcher?: MainCapabilityDispatcher | null) {
     const res = await saveMossBotSkill(input, dispatcher)
+    pushMossBotEvent({ kind: 'skills-updated', skills: res.skills })
+    return res
+  },
+  async distill(input: Parameters<typeof saveDistilledSkill>[0], dispatcher?: MainCapabilityDispatcher | null) {
+    const res = await saveDistilledSkill(input, dispatcher)
     pushMossBotEvent({ kind: 'skills-updated', skills: res.skills })
     return res
   },

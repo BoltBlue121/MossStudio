@@ -11,7 +11,7 @@ export type MossBotStickyKind = 'note' | 'prompt' | 'image' | 'checklist' | 'tas
  */
 export type MossBotPermissionMode = 'readonly' | 'plan' | 'confirm' | 'auto'
 
-export type MossBotSkillSource = 'moss-studio' | 'moss-bot' | 'custom'
+export type MossBotSkillSource = 'moss-studio' | 'moss-bot' | 'custom' | 'distilled'
 
 export interface MossBotSkill {
   slug: string
@@ -21,6 +21,10 @@ export interface MossBotSkill {
   enabled: boolean
   builtin: boolean
   source: MossBotSkillSource
+  /** Memory provenance keys when `source === 'distilled'` (e.g. `profile`, `topic:neon-harbor`, `lesson:<id>`). */
+  derivedFrom?: string[]
+  /** Concise evidence note explaining why this draft skill was distilled from memory. */
+  evidenceSummary?: string
   updatedAt: string
 }
 
@@ -175,9 +179,17 @@ export interface MossBotMemoryTopic {
   updatedAt: string
 }
 
+export interface MossBotMemoryLesson {
+  id: string
+  summary: string
+  context?: string
+  createdAt: string
+}
+
 export interface MossBotMemoryOverview {
   profile: string
   topics: MossBotMemoryTopic[]
+  lessons?: MossBotMemoryLesson[]
 }
 
 export interface MossBotRuntimeInfo {

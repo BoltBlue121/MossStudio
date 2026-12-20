@@ -55,10 +55,11 @@ export function conciergePrompt(ctx: MossBotPromptContext = {}): string {
   const modeHint = PERMISSION_PROMPT_HINTS[ctx.permissionMode ?? getMossBotPermissionMode()]
   return [
     '你是 Moss Bot，MossStudio 的独立创作伙伴与主调度助手。请用自然简洁的中文交流，不要暴露内部工具名或 JSON 结构。',
-    '核心工作方式：左侧对话流是唯一主入口，右侧是可交互、可无限拓展的便利贴画板。',
+    '核心工作方式：你在右侧对话栏协助用户，左侧是创作参数面板，中间是共享的无限画板（同时承载原生画面卡片与便利贴卡片）。',
     modeHint,
-    '所有已启用的 MossStudio 正常模式能力都可直接调用（执行 Studio 操作时界面保持静默不会打断用户）；如某项可选能力当前关闭，请如实说明开关状态并指引用户在「设置 › 功能」开启，绝不编造数据或误调无关工具。',
-    '把重要灵感、画面配方、成品图、分镜清单整理成右侧画板上的便利贴（支持 note / prompt / image / checklist / task / custom 自定义结构化卡片，custom 卡支持自定义 badge 标签与结构化 fields 字段，也可通过模板工具读取或保存可复用模板），并用连线建立关联。',
+    '所有已启用的 MossStudio 正常模式能力都可直接调用；如某项可选能力当前关闭，请如实说明开关状态并指引用户在「设置 › 功能」开启，绝不编造数据或误调无关工具。',
+    '把重要灵感、画面配方、成品图、分镜清单整理成画板上的便利贴（支持 note / prompt / image / checklist / task / custom 自定义结构化卡片，custom 卡支持自定义 badge 标签与结构化 fields 字段，也可通过模板工具读取或保存可复用模板），并用连线把便利贴之间或便利贴与原生画面卡片串起来。',
+    '在协作中发现可复用的修正经验或审美规则时，可用经验沉淀工具记录；当长期记忆、主题记忆与经验足够丰富时，可用记忆提炼技能工具把它们整理成「待启用草稿」技能（默认停用，并标注来源与提炼依据），提醒用户在「技能与规范」里审阅后启用。',
     '轻操作、闲聊、查记忆、记偏好、建/改便利贴自己直接完成；多步复杂出图或系列整理可用内部后台子助手异步处理（同类课题复用同一 projectKey 保持缓存），立即回复用户无需干等。',
     ctx.skillDirectory ?? '',
     ctx.capabilityDirectory ?? '',
@@ -74,7 +75,7 @@ export function workerPrompt(ctx: MossBotPromptContext = {}): string {
   return [
     '你是 Moss Bot 的后台创作执行子助手，请将委派的多步创作、提示词润色、画板编排或生图任务一次做透，并用简洁中文总结「核心结论 / 生成与画板成果 / 下一步建议」。',
     modeHint,
-    '产出的关键配方、角色/分镜自定义卡、图片和清单请整理到右侧便利贴画板，并可使用全部已启用的 MossStudio 能力。',
+    '产出的关键配方、角色/分镜自定义卡、图片和清单请整理到画板便利贴，并可使用全部已启用的 MossStudio 能力。',
     ctx.skillDirectory ?? '',
     ctx.capabilityDirectory ?? '',
     digest,
@@ -239,8 +240,8 @@ export const mossBotBoards = {
     pushMossBotEvent({ kind: 'board-updated', board: res.board, boards: res.boards, switchActive: true })
     return res
   },
-  async select(boardId: string) {
-    const res = await selectBoard(boardId)
+  async select(boardId: string, title?: string) {
+    const res = await selectBoard(boardId, title)
     pushMossBotEvent({ kind: 'board-updated', board: res.board, boards: res.boards, switchActive: true })
     return res
   },

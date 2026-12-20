@@ -1221,7 +1221,13 @@ const cases = {
 
   mossBotBoardId: {
     valid: { boardId: 'board-main' },
-    rejects: { empty: { boardId: '' }, extra: { boardId: 'a', force: true } },
+    accepts: { 'auto-create project board': { boardId: 'proj-p1_alpha', title: '海边海报' } },
+    rejects: {
+      empty: { boardId: '' },
+      traversal: { boardId: '../evil' },
+      overlong: { boardId: long(81) },
+      extra: { boardId: 'a', force: true },
+    },
   },
 
   mossBotCardUpsert: {
@@ -1303,6 +1309,40 @@ const cases = {
     rejects: {
       'blank content': { name: 'a', description: 'b', content: ' ' },
       extra: { name: 'a', description: 'b', content: 'c', builtin: true },
+    },
+  },
+
+  mossBotSkillDistill: {
+    valid: {
+      name: '海边黄昏规范',
+      description: '海边黄昏冷暖光影规律',
+      content: '# 规则\n保持暖橙路灯与冷蓝海面',
+      derivedFrom: ['profile', 'topic:neon-harbor', 'lesson:les-1234abcd'],
+      evidenceSummary: '提炼自长期画风偏好与主题记忆',
+    },
+    rejects: {
+      'empty derivedFrom': {
+        name: 'a',
+        description: 'b',
+        content: 'c',
+        derivedFrom: [],
+        evidenceSummary: 'ok',
+      },
+      'invalid provenance key': {
+        name: 'a',
+        description: 'b',
+        content: 'c',
+        derivedFrom: ['raw:arbitrary'],
+        evidenceSummary: 'ok',
+      },
+      extra: {
+        name: 'a',
+        description: 'b',
+        content: 'c',
+        derivedFrom: ['profile'],
+        evidenceSummary: 'ok',
+        enabled: true,
+      },
     },
   },
 
@@ -1392,6 +1432,7 @@ const STRICT = new Set<keyof Schemas>([
   'mossBotTemplateSave',
   'mossBotTemplateDelete',
   'mossBotSkillSave',
+  'mossBotSkillDistill',
   'mossBotSkillToggle',
   'mossBotSkillDelete',
   'mossBotPermissionSet',

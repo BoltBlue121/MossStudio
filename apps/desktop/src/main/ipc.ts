@@ -453,7 +453,7 @@ export function registerIpc(): void {
   handleMossBot(Ipc.mossBotStop, schemas.mossBotStop, ({ threadId }) => stopMossBotThread(threadId))
   handleMossBot(Ipc.mossBotReset, null, () => resetMossBotConversation())
   handleMossBot(Ipc.mossBotBoardCreate, schemas.mossBotBoardCreate, ({ title }) => mossBotBoards.create(title))
-  handleMossBot(Ipc.mossBotBoardSelect, schemas.mossBotBoardId, ({ boardId }) => mossBotBoards.select(boardId))
+  handleMossBot(Ipc.mossBotBoardSelect, schemas.mossBotBoardId, ({ boardId, title }) => mossBotBoards.select(boardId, title))
   handleMossBot(Ipc.mossBotBoardDelete, schemas.mossBotBoardId, ({ boardId }) => mossBotBoards.remove(boardId))
   handleMossBot(Ipc.mossBotCardUpsert, schemas.mossBotCardUpsert, ({ card, boardId }) => mossBotBoards.upsertCard(card, boardId))
   handleMossBot(Ipc.mossBotCardDelete, schemas.mossBotCardDelete, ({ cardId, boardId }) => mossBotBoards.deleteCard(cardId, boardId))
@@ -467,6 +467,7 @@ export function registerIpc(): void {
   handleMossBot(Ipc.mossBotTemplateSave, schemas.mossBotTemplateSave, (input) => mossBotTemplates.save(input))
   handleMossBot(Ipc.mossBotTemplateDelete, schemas.mossBotTemplateDelete, ({ id }) => mossBotTemplates.remove(id))
   handleMossBot(Ipc.mossBotSkillSave, schemas.mossBotSkillSave, (input) => mossBotSkills.save(input, capabilities))
+  handleMossBot(Ipc.mossBotSkillDistill, schemas.mossBotSkillDistill, (input) => mossBotSkills.distill(input, capabilities))
   handleMossBot(Ipc.mossBotSkillToggle, schemas.mossBotSkillToggle, ({ slug, enabled }) =>
     mossBotSkills.toggle(slug, enabled, capabilities),
   )
