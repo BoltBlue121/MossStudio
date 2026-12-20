@@ -1,0 +1,286 @@
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs'
+import { Events } from '@shared/channels'
+import type { MossBotEventEnvelope, MossBotEventPayload, MossBotMessage, MossBotPermissionMode, MossBotThread } from '@shared/mossBot'
+import { writeFileAtomic } from '../lib/atomicWrite'
+import { emit } from '../lib/events'
+import { paths } from '../lib/paths'
+import {
+  createBoard,
+  deleteBoard,
+  deleteStickyCard,
+  importMossBotImage,
+  selectBoard,
+  toggleStickyLink,
+  upsertStickyCard,
+} from './boardStore'
+import { forgetMemoryTopic, formatMemoryDigest, saveMemoryProfile, saveMemoryTopic } from './memoryStore'
+
+export const MAIN_THREAD_ID = 'th_main'
+const MAX_EVENT_LOG = 500
+const MAX_MESSAGES_PER_THREAD = 200
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const VALID_PERMISSION_MODES = new Set<MossBotPermissionMode>(['readonly', 'plan', 'confirm', 'auto'])
+
+const PERMISSION_PROMPT_HINTS: Record<MossBotPermissionMode, string> = {
+  readonly: '当前操作许可模式：【只读规划】。只能读取信息、分析、回答问题；严禁尝试任何写入/生图/修改画板或保存技能操作，只提供文字建议。',
+  plan: '当前操作许可模式：【仅提方案】。你可以在右侧便利贴画板自由整理灵感、角色卡与计划，但对 MossStudio 创作页/项目的修改会以方案预览（proposed）返回，不会直接改写项目；请清晰总结建议方案等待用户确认。',
+  confirm:
+    '当前操作许可模式：【逐步确认】。读取工具自动放行；所有改动操作（含改画板、生图、建/改便利贴、保存模板或技能）都会弹出确认卡等待用户批准，请在执行前简明说明意图，若用户拒绝则尊重决定。',
+  auto: '当前操作许可模式：【标准自主】。读取、整理画板便利贴、记忆/技能与常规创作页操作可直接执行；高影响/破坏性/外部计费/远端变更操作仍会经过确认卡审批。',
+}
+
+export interface PersistedMossBotState {
+  schemaVersion: 1
+  permissionMode: MossBotPermissionMode
+  activeThreadId: string
+  threads: MossBotThread[]
+  messages: Record<string, MossBotMessage[]>
+}
+
+export interface MossBotPromptContext {
+  capabilityDirectory?: string
+  skillDirectory?: string
+  permissionMode?: MossBotPermissionMode
+}
+
+let streamId = `mb_${randomUUID().slice(0, 8)}`
+let seq = 0
+let persistChain: Promise<void> = Promise.resolve()
+const eventLog: MossBotEventEnvelope[] = []
+let stateCache: PersistedMossBotState | null = null
+
+export function conciergePrompt(ctx: MossBotPromptContext = {}): string {
+  const digest = formatMemoryDigest()
+  const modeHint = PERMISSION_PROMPT_HINTS[ctx.permissionMode ?? getMossBotPermissionMode()]
+  return [
+    '你是 Moss Bot，MossStudio 的独立创作伙伴与主调度助手。请用自然简洁的中文交流，不要暴露内部工具名或 JSON 结构。',
+    '核心工作方式：左侧对话流是唯一主入口，右侧是可交互、可无限拓展的便利贴画板。',
+    modeHint,
+    '所有已启用的 MossStudio 正常模式能力都可直接调用（执行 Studio 操作时界面保持静默不会打断用户）；如某项可选能力当前关闭，请如实说明开关状态并指引用户在「设置 › 功能」开启，绝不编造数据或误调无关工具。',
+    '把重要灵感、画面配方、成品图、分镜清单整理成右侧画板上的便利贴（支持 note / prompt / image / checklist / task / custom 自定义结构化卡片，custom 卡支持自定义 badge 标签与结构化 fields 字段，也可通过模板工具读取或保存可复用模板），并用连线建立关联。',
+    '轻操作、闲聊、查记忆、记偏好、建/改便利贴自己直接完成；多步复杂出图或系列整理可用内部后台子助手异步处理（同类课题复用同一 projectKey 保持缓存），立即回复用户无需干等。',
+    ctx.skillDirectory ?? '',
+    ctx.capabilityDirectory ?? '',
+    digest,
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+}
+
+export function workerPrompt(ctx: MossBotPromptContext = {}): string {
+  const digest = formatMemoryDigest()
+  const modeHint = PERMISSION_PROMPT_HINTS[ctx.permissionMode ?? getMossBotPermissionMode()]
+  return [
+    '你是 Moss Bot 的后台创作执行子助手，请将委派的多步创作、提示词润色、画板编排或生图任务一次做透，并用简洁中文总结「核心结论 / 生成与画板成果 / 下一步建议」。',
+    modeHint,
+    '产出的关键配方、角色/分镜自定义卡、图片和清单请整理到右侧便利贴画板，并可使用全部已启用的 MossStudio 能力。',
+    ctx.skillDirectory ?? '',
+    ctx.capabilityDirectory ?? '',
+    digest,
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+}
+
+export function makeInitialState(permissionMode: MossBotPermissionMode = 'auto'): PersistedMossBotState {
+  const now = new Date().toISOString()
+  return {
+    schemaVersion: 1,
+    permissionMode,
+    activeThreadId: MAIN_THREAD_ID,
+    threads: [
+      {
+        id: MAIN_THREAD_ID,
+        title: 'Moss Bot',
+        role: 'concierge',
+        status: 'idle',
+        sessionId: randomUUID(),
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+    messages: { [MAIN_THREAD_ID]: [] },
+  }
+}
+
+export function loadMossBotState(): PersistedMossBotState {
+  if (stateCache) return stateCache
+  const file = paths.mossBotState()
+  if (existsSync(file)) {
+    try {
+      const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<PersistedMossBotState>
+      if (parsed.schemaVersion === 1 && Array.isArray(parsed.threads) && parsed.threads.some((t) => t.id === MAIN_THREAD_ID)) {
+        const mode =
+          typeof parsed.permissionMode === 'string' && VALID_PERMISSION_MODES.has(parsed.permissionMode as MossBotPermissionMode)
+            ? (parsed.permissionMode as MossBotPermissionMode)
+            : 'auto'
+        stateCache = {
+          schemaVersion: 1,
+          permissionMode: mode,
+          activeThreadId: typeof parsed.activeThreadId === 'string' ? parsed.activeThreadId : MAIN_THREAD_ID,
+          threads: parsed.threads.map((t) => ({
+            ...t,
+            status: t.status === 'running' ? 'idle' : t.status,
+            sessionId: typeof t.sessionId === 'string' && UUID_RE.test(t.sessionId) ? t.sessionId : randomUUID(),
+          })),
+          messages: parsed.messages && typeof parsed.messages === 'object' ? parsed.messages : { [MAIN_THREAD_ID]: [] },
+        }
+        return stateCache
+      }
+    } catch {
+      try {
+        renameSync(file, `${file}.broken-${Date.now()}`)
+      } catch {
+        // ignore if locked
+      }
+    }
+  }
+  stateCache = makeInitialState()
+  return stateCache
+}
+
+export function getMossBotPermissionMode(): MossBotPermissionMode {
+  return loadMossBotState().permissionMode
+}
+
+export function setMossBotPermissionModeState(mode: MossBotPermissionMode): MossBotPermissionMode {
+  const state = loadMossBotState()
+  if (state.permissionMode === mode) return mode
+  state.permissionMode = mode
+  persistMossBotState()
+  pushMossBotEvent({ kind: 'permission-updated', permissionMode: mode })
+  return mode
+}
+
+/** Serialized atomic write chain for `state.json` so concurrent updates never race on `.tmp`. */
+export function persistMossBotState(): void {
+  const snapshot = JSON.stringify(loadMossBotState(), null, 2)
+  persistChain = persistChain
+    .then(async () => {
+      mkdirSync(paths.mossBot(), { recursive: true })
+      await writeFileAtomic(paths.mossBotState(), snapshot)
+    })
+    .catch((error: unknown) => console.warn('[moss-bot] failed to persist state', error))
+}
+
+export async function flushMossBotPersistence(): Promise<void> {
+  await persistChain
+}
+
+export function getMossBotStreamCursor(): { streamId: string; seq: number } {
+  return { streamId, seq }
+}
+
+export function pushMossBotEvent(payload: MossBotEventPayload): MossBotEventEnvelope {
+  seq += 1
+  const envelope: MossBotEventEnvelope = structuredClone({ streamId, seq, timestamp: new Date().toISOString(), payload })
+  eventLog.push(envelope)
+  if (eventLog.length > MAX_EVENT_LOG) eventLog.splice(0, eventLog.length - MAX_EVENT_LOG)
+  emit(Events.mossBotEvent, envelope)
+  return envelope
+}
+
+export function listMossBotEventsSince(sinceSeq: number): {
+  streamId: string
+  seq: number
+  events: MossBotEventEnvelope[]
+  resyncRequired: boolean
+} {
+  const oldest = eventLog[0]?.seq ?? seq + 1
+  const resyncRequired = sinceSeq < oldest - 1 && seq > 0
+  return {
+    streamId,
+    seq,
+    events: resyncRequired ? [] : eventLog.filter((item) => item.seq > sinceSeq),
+    resyncRequired,
+  }
+}
+
+export function updateMossBotThread(threadId: string, patch: Partial<MossBotThread>): MossBotThread | null {
+  const state = loadMossBotState()
+  const idx = state.threads.findIndex((t) => t.id === threadId)
+  if (idx < 0) return null
+  const updated: MossBotThread = { ...state.threads[idx]!, ...patch, updatedAt: new Date().toISOString() }
+  state.threads = state.threads.map((t, i) => (i === idx ? updated : t))
+  persistMossBotState()
+  pushMossBotEvent({ kind: 'thread-updated', thread: updated })
+  return updated
+}
+
+export function appendMossBotMessage(threadId: string, message: MossBotMessage): void {
+  const state = loadMossBotState()
+  const list = [...(state.messages[threadId] ?? []), message]
+  state.messages[threadId] = list.length > MAX_MESSAGES_PER_THREAD ? list.slice(-MAX_MESSAGES_PER_THREAD) : list
+  persistMossBotState()
+}
+
+export function replaceMossBotMessage(threadId: string, message: MossBotMessage): void {
+  const state = loadMossBotState()
+  const list = state.messages[threadId] ?? []
+  const idx = list.findIndex((m) => m.id === message.id)
+  state.messages[threadId] = idx >= 0 ? list.map((m, i) => (i === idx ? message : m)) : [...list, message]
+  persistMossBotState()
+}
+
+export async function resetMossBotStateStore(): Promise<void> {
+  const preservedMode = stateCache?.permissionMode ?? 'auto'
+  stateCache = makeInitialState(preservedMode)
+  streamId = `mb_${randomUUID().slice(0, 8)}`
+  seq = 0
+  eventLog.length = 0
+  persistMossBotState()
+  await flushMossBotPersistence()
+}
+
+export const mossBotBoards = {
+  async create(title: string) {
+    const res = await createBoard(title)
+    pushMossBotEvent({ kind: 'board-updated', board: res.board, boards: res.boards, switchActive: true })
+    return res
+  },
+  async select(boardId: string) {
+    const res = await selectBoard(boardId)
+    pushMossBotEvent({ kind: 'board-updated', board: res.board, boards: res.boards, switchActive: true })
+    return res
+  },
+  async remove(boardId: string) {
+    const res = await deleteBoard(boardId)
+    pushMossBotEvent({ kind: 'board-updated', board: res.board, boards: res.boards, switchActive: true })
+    return res
+  },
+  async upsertCard(card: Parameters<typeof upsertStickyCard>[0], boardId?: string) {
+    const res = await upsertStickyCard(card, boardId)
+    pushMossBotEvent({ kind: 'board-updated', board: res.board, boards: res.boards })
+    return res
+  },
+  async deleteCard(cardId: string, boardId?: string) {
+    const res = await deleteStickyCard(cardId, boardId)
+    pushMossBotEvent({ kind: 'board-updated', board: res.board, boards: res.boards })
+    return res
+  },
+  async toggleLink(fromId: string, toId: string, label?: string, boardId?: string) {
+    const res = await toggleStickyLink(fromId, toId, label, boardId)
+    pushMossBotEvent({ kind: 'board-updated', board: res.board, boards: res.boards })
+    return res
+  },
+  importImage: importMossBotImage,
+}
+
+export const mossBotMemory = {
+  async saveProfile(profile: string) {
+    const memory = await saveMemoryProfile(profile)
+    pushMossBotEvent({ kind: 'memory-updated', memory })
+    return memory
+  },
+  async saveTopic(input: { slug?: string; title: string; content: string }) {
+    const res = await saveMemoryTopic(input)
+    pushMossBotEvent({ kind: 'memory-updated', memory: res.overview })
+    return res
+  },
+  async forgetTopic(slug: string) {
+    const memory = await forgetMemoryTopic(slug)
+    pushMossBotEvent({ kind: 'memory-updated', memory })
+    return memory
+  },
+}
