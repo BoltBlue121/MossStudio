@@ -1,0 +1,701 @@
+import { randomUUID } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
+import { readFile, stat } from 'node:fs/promises'
+import { extname, join } from 'node:path'
+import type { AiToolCall, AiToolResult } from '@shared/ai'
+import type {
+  MossBotAttachment,
+  MossBotCardRef,
+  MossBotMessage,
+  MossBotRuntimeInfo,
+  MossBotSendInput,
+  MossBotState,
+  MossBotThread,
+  MossBotToolStep,
+} from '@shared/mossBot'
+import { capabilityApprovalQueue } from '../agentHub'
+import { agentPicturePath } from '../capabilities/agentPaths'
+import type { MainCapabilityDispatcher } from '../capabilities/dispatcher'
+import { codedError } from '../lib/codedError'
+import { getSettings } from '../services/settings'
+import { listBoards, upsertStickyCard } from './boardStore'
+import { buildMossBotTools } from './capabilityBridge'
+import { getMemoryOverview } from './memoryStore'
+import { listMossBotSkills } from './skillStore'
+import { listStickyTemplates } from './templateStore'
+import {
+  buildIsolatedOmpEnv,
+  buildOmpRpcArgs,
+  probeOmpBinary,
+  redactMossBotSecrets,
+  resolveMossBotModelDetailed,
+  syncIsolatedOmpConfig,
+} from './modelBridge'
+import { createOmpRpcClient, type OmpPromptImage, type OmpRpcClient } from './ompRpcClient'
+import {
+  MAIN_THREAD_ID,
+  appendMossBotMessage,
+  conciergePrompt,
+  flushMossBotPersistence,
+  getMossBotPermissionMode,
+  getMossBotStreamCursor,
+  listMossBotEventsSince,
+  loadMossBotState,
+  persistMossBotState,
+  pushMossBotEvent,
+  replaceMossBotMessage,
+  resetMossBotStateStore,
+  updateMossBotThread,
+  workerPrompt,
+} from './stateStore'
+
+export { listMossBotEventsSince }
+
+const MAX_WARM_SESSIONS = 3
+const MAX_ACTIVE_WORKERS = 2
+const IDLE_EVICT_MS = 5 * 60_000
+const TURN_TIMEOUT_MS = 180_000
+const MAX_PROMPT_IMAGE_BYTES = 4 * 1024 * 1024
+const MAX_PROMPT_TOTAL_IMAGE_BYTES = 5 * 1024 * 1024
+
+interface ActiveTurn {
+  messageId: string
+  promptId: string | null
+  startedAt: number
+  text: string
+  tools: MossBotToolStep[]
+  refs: MossBotCardRef[]
+  timer: ReturnType<typeof setTimeout>
+  finished: boolean
+  onFinish?: (msg: MossBotMessage) => void
+}
+
+interface SessionSlot {
+  threadId: string
+  role: 'concierge' | 'worker'
+  generation: number
+  client: OmpRpcClient | null
+  secret: string
+  signature: string
+  settled: boolean
+  lastActiveAt: number
+  idleTimer: ReturnType<typeof setTimeout> | null
+  activeTurn: ActiveTurn | null
+}
+
+let lifecycleGen = 0
+const sessions = new Map<string, SessionSlot>()
+let boundDispatcher: MainCapabilityDispatcher | null = null
+let boundRendererRunner: ((call: AiToolCall, mode: 'auto' | 'advanced', conversationId?: string) => Promise<AiToolResult>) | null = null
+
+export function configureMossBotHost(options: {
+  dispatcher: MainCapabilityDispatcher
+  runInRenderer: (call: AiToolCall, mode: 'auto' | 'advanced', conversationId?: string) => Promise<AiToolResult>
+}): void {
+  boundDispatcher = options.dispatcher
+  boundRendererRunner = options.runInRenderer
+}
+
+export async function getMossBotRuntimeInfo(): Promise<MossBotRuntimeInfo> {
+  const settings = getSettings()
+  const omp = await probeOmpBinary(settings.mossBotOmpPath)
+  const { resolved, missingDedicatedId } = resolveMossBotModelDetailed(settings)
+  const toolCount = boundDispatcher
+    ? boundDispatcher.list({ profile: 'atomic', source: 'moss-bot', excludePacks: ['studio.ask'] }).actions.length
+    : 0
+  let error: string | undefined
+  if (!omp.found) error = '未检测到可用的 omp 命令，请先安装 omp 或在 设置 › 功能 › Moss Bot 中指定有效路径'
+  else if (missingDedicatedId) error = '所选的 Moss Bot 专属模型已被移除，请在 设置 › 语言模型 中重新选择'
+  else if (!resolved) error = '尚未连接语言模型，请先在 设置 › 语言模型 中添加模型'
+  else if (resolved.provider.kind !== 'ollama' && !resolved.apiKey) error = `模型「${resolved.provider.name}」缺少 API Key`
+  return {
+    ompFound: omp.found,
+    ompPath: omp.path,
+    ompVersion: omp.version,
+    providerId: resolved?.provider.id ?? null,
+    providerName: resolved?.provider.name ?? null,
+    model: resolved?.provider.model ?? null,
+    followsMainModel: resolved?.followsMainModel ?? !settings.mossBotProviderId,
+    activeToolCount: toolCount,
+    runningThreads: [...sessions.values()].filter((s) => s.activeTurn !== null).length,
+    ...(error ? { error } : {}),
+  }
+}
+
+/**
+ * Snapshot state AFTER async binary probing so `seq`, `board`, `memory`, and
+ * in-flight streamed turns are always captured atomically at one consistent cursor.
+ */
+export async function getMossBotState(): Promise<MossBotState> {
+  const runtime = await getMossBotRuntimeInfo()
+  const cursor = getMossBotStreamCursor()
+  const state = loadMossBotState()
+  const boardInfo = listBoards()
+  const memory = getMemoryOverview()
+  const mergedMessages: Record<string, MossBotMessage[]> = {}
+  for (const [tid, list] of Object.entries(state.messages)) {
+    const activeTurn = sessions.get(tid)?.activeTurn
+    mergedMessages[tid] = list.map((msg) =>
+      activeTurn && msg.id === activeTurn.messageId
+        ? {
+            ...msg,
+            text: activeTurn.text,
+            ...(activeTurn.tools.length ? { tools: activeTurn.tools.map((s) => ({ ...s })) } : {}),
+            ...(activeTurn.refs.length ? { refs: [...activeTurn.refs] } : {}),
+          }
+        : msg,
+    )
+  }
+  return {
+    streamId: cursor.streamId,
+    seq: cursor.seq,
+    runtime,
+    permissionMode: state.permissionMode,
+    activeThreadId: state.activeThreadId,
+    threads: state.threads.map((t) => ({ ...t })),
+    messages: mergedMessages,
+    activeBoardId: boardInfo.activeBoardId,
+    boards: boardInfo.boards,
+    board: boardInfo.board,
+    templates: listStickyTemplates(),
+    skills: listMossBotSkills(boundDispatcher),
+    memory,
+  }
+}
+
+function scheduleIdleEvict(slot: SessionSlot): void {
+  if (slot.idleTimer) clearTimeout(slot.idleTimer)
+  slot.idleTimer = setTimeout(() => {
+    if (sessions.get(slot.threadId) !== slot) return
+    if (slot.activeTurn || !slot.settled) return
+    void releaseSlot(slot)
+  }, IDLE_EVICT_MS)
+  slot.idleTimer.unref?.()
+}
+
+/** Idempotent single finalizer for every turn outcome (complete, error, abort, timeout, disable, quit). */
+function finishTurn(
+  slot: SessionSlot,
+  outcome: { status: 'completed' | 'aborted' | 'error'; errorMessage?: string; settled?: boolean },
+): void {
+  const turn = slot.activeTurn
+  if (!turn || turn.finished) return
+  turn.finished = true
+  clearTimeout(turn.timer)
+  slot.activeTurn = null
+  if (outcome.settled !== undefined) slot.settled = outcome.settled
+
+  const safeErr = outcome.errorMessage ? redactMossBotSecrets(outcome.errorMessage, slot.secret) : undefined
+  const durationMs = Math.max(0, Date.now() - turn.startedAt)
+  const finalTools = turn.tools.map((step) =>
+    step.status === 'running' ? { ...step, status: outcome.status === 'completed' ? ('ok' as const) : ('error' as const) } : { ...step },
+  )
+  const fallbackText = outcome.status === 'aborted' ? '已停止本次回复。' : safeErr ? `执行失败：${safeErr}` : ''
+  const text = turn.text.trim()
+    ? outcome.status === 'error' && safeErr
+      ? `${turn.text.trim()}\n\n（${safeErr}）`
+      : turn.text.trim()
+    : fallbackText
+
+  const finalMsg: MossBotMessage = {
+    id: turn.messageId,
+    threadId: slot.threadId,
+    role: 'assistant',
+    text,
+    createdAt: new Date().toISOString(),
+    ...(finalTools.length ? { tools: finalTools } : {}),
+    ...(turn.refs.length ? { refs: [...turn.refs] } : {}),
+    durationMs,
+    ...(outcome.status === 'error' ? { error: true } : {}),
+  }
+
+  replaceMossBotMessage(slot.threadId, finalMsg)
+  pushMossBotEvent({ kind: 'message-done', threadId: slot.threadId, message: finalMsg })
+  updateMossBotThread(slot.threadId, { status: outcome.status === 'error' ? 'error' : 'idle', lastError: safeErr })
+  turn.onFinish?.(finalMsg)
+  if (slot.settled && sessions.get(slot.threadId) === slot) scheduleIdleEvict(slot)
+}
+
+async function releaseSlot(slot: SessionSlot, reason = '已停止本次回复。'): Promise<void> {
+  if (sessions.get(slot.threadId) === slot) sessions.delete(slot.threadId)
+  if (slot.idleTimer) {
+    clearTimeout(slot.idleTimer)
+    slot.idleTimer = null
+  }
+  if (slot.activeTurn) {
+    finishTurn(slot, { status: 'aborted', errorMessage: reason, settled: true })
+  }
+  const client = slot.client
+  slot.client = null
+  if (client) await client.stop()
+}
+
+async function encodePromptImages(attachmentPaths: readonly string[]): Promise<{ images: OmpPromptImage[]; meta: MossBotAttachment[] }> {
+  const images: OmpPromptImage[] = []
+  const meta: MossBotAttachment[] = []
+  let totalBytes = 0
+  for (const rawPath of attachmentPaths) {
+    const real = await agentPicturePath(rawPath, 'moss-bot')
+    const info = await stat(real)
+    if (!info.isFile() || info.size <= 0 || info.size > MAX_PROMPT_IMAGE_BYTES) {
+      throw codedError('E_AGENT_PATH', '单张对话参考图不能超过 4 MB')
+    }
+    totalBytes += info.size
+    if (totalBytes > MAX_PROMPT_TOTAL_IMAGE_BYTES) {
+      throw codedError('E_AGENT_PATH', '单次对话附带图片总大小不能超过 5 MB')
+    }
+    const ext = extname(real).toLowerCase()
+    const mimeType = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg'
+    const bytes = await readFile(real)
+    images.push({ type: 'image', mimeType, data: bytes.toString('base64') })
+    meta.push({ path: real, name: real.split(/[\\/]/).pop() ?? 'image' })
+  }
+  return { images, meta }
+}
+
+/**
+ * Reserve thread ownership synchronously before any `await` so concurrent sends
+ * or feature-disable / app-quit races can never orphan an `omp` subprocess.
+ */
+async function ensureSession(thread: MossBotThread, boardId?: string): Promise<SessionSlot> {
+  if (getSettings().mossBotEnabled !== true) throw codedError('E_FEATURE_OFF', '请先在设置 › 功能中打开 Moss Bot')
+  if (!boundDispatcher || !boundRendererRunner) throw codedError('E_MOSS_BOT_INIT', 'Moss Bot 服务尚未初始化')
+
+  const existing = sessions.get(thread.id)
+  if (existing && !existing.client) {
+    throw codedError('E_MOSS_BOT_BUSY', '正在启动 Moss Bot 引擎，请稍候')
+  }
+  if (existing && existing.activeTurn) {
+    throw codedError('E_MOSS_BOT_BUSY', '当前回复还在生成中，可点击停止或直接追加纠偏')
+  }
+
+  const gen = lifecycleGen
+  const placeholderSlot: SessionSlot = {
+    threadId: thread.id,
+    role: thread.role,
+    generation: gen,
+    client: null,
+    secret: '',
+    signature: '',
+    settled: false,
+    lastActiveAt: Date.now(),
+    idleTimer: null,
+    activeTurn: null,
+  }
+  const canReuse = existing && existing.client?.alive && existing.settled && existing.generation === gen
+  if (!canReuse) {
+    if (existing) await releaseSlot(existing)
+    if (sessions.has(thread.id) || lifecycleGen !== gen || getSettings().mossBotEnabled !== true) {
+      throw codedError('E_MOSS_BOT_BUSY', 'Moss Bot 状态已变更，请重试')
+    }
+    sessions.set(thread.id, placeholderSlot)
+  }
+
+  try {
+    const settings = getSettings()
+    if (settings.mossBotEnabled !== true || lifecycleGen !== gen) {
+      throw codedError('E_FEATURE_OFF', 'Moss Bot 已关闭')
+    }
+    const omp = await probeOmpBinary(settings.mossBotOmpPath)
+    if (!omp.found || !omp.launch) {
+      throw codedError('E_OMP_MISSING', '未检测到可用的 omp 命令，请先安装 omp 或在 设置 › 功能 › Moss Bot 中指定有效路径')
+    }
+    const { resolved, missingDedicatedId } = resolveMossBotModelDetailed(settings)
+    if (missingDedicatedId) {
+      throw codedError('E_MOSS_BOT_NO_MODEL', '所选的 Moss Bot 专属模型已被移除，请在 设置 › 语言模型 中重新选择')
+    }
+    if (!resolved) {
+      throw codedError('E_MOSS_BOT_NO_MODEL', '请先在 设置 › 语言模型 中连接至少一个语言模型')
+    }
+
+    const toolBundle = buildMossBotTools({
+      dispatcher: boundDispatcher,
+      threadId: thread.id,
+      role: thread.role,
+      boardId,
+      getPermissionMode: getMossBotPermissionMode,
+      runInRenderer: boundRendererRunner,
+      onBoardChanged: (board, boards) => pushMossBotEvent({ kind: 'board-updated', board, boards }),
+      onMemoryChanged: (memory) => pushMossBotEvent({ kind: 'memory-updated', memory }),
+      onTemplatesChanged: (templates) => pushMossBotEvent({ kind: 'templates-updated', templates }),
+      onSkillsChanged: (skills) => pushMossBotEvent({ kind: 'skills-updated', skills }),
+      onStickyLinked: (card) => {
+        const slot = sessions.get(thread.id)
+        slot?.activeTurn?.refs.push({ kind: 'sticky', id: card.id, title: card.title, subtitle: card.summary })
+      },
+      dispatchWorker: thread.role === 'concierge' ? dispatchWorkerTask : undefined,
+      readWorkerStatus: thread.role === 'concierge' ? readWorkersSummary : undefined,
+    })
+
+    const signature = `${resolved.signature}|${omp.path}|${toolBundle.policySignature}|${boardId ?? ''}`
+    if (canReuse && existing && existing.signature === signature && lifecycleGen === gen) {
+      existing.lastActiveAt = Date.now()
+      if (existing.idleTimer) clearTimeout(existing.idleTimer)
+      return existing
+    }
+    if (canReuse && existing) {
+      await releaseSlot(existing)
+      if (lifecycleGen !== gen || getSettings().mossBotEnabled !== true) throw codedError('E_FEATURE_OFF', 'Moss Bot 已关闭')
+      sessions.set(thread.id, placeholderSlot)
+    }
+
+    if (sessions.size > MAX_WARM_SESSIONS) {
+      const victim = [...sessions.values()]
+        .filter((s) => s !== placeholderSlot && !s.activeTurn && s.settled && s.threadId !== MAIN_THREAD_ID)
+        .sort((a, b) => a.lastActiveAt - b.lastActiveAt)[0]
+      if (victim) await releaseSlot(victim)
+    }
+
+    const dirs = await syncIsolatedOmpConfig(resolved)
+    if (lifecycleGen !== gen || getSettings().mossBotEnabled !== true || sessions.get(thread.id) !== placeholderSlot) {
+      throw codedError('E_FEATURE_OFF', 'Moss Bot 已关闭或已重置')
+    }
+
+    const sessionDir = join(dirs.sessionsDir, thread.id)
+    mkdirSync(sessionDir, { recursive: true })
+    const promptCtx = {
+      capabilityDirectory: toolBundle.capabilityDirectory,
+      skillDirectory: toolBundle.skillDirectory,
+      permissionMode: getMossBotPermissionMode(),
+    }
+    const rpcArgs = buildOmpRpcArgs({
+      providerKey: dirs.providerKey,
+      modelId: dirs.modelId,
+      sessionDir,
+      sessionId: thread.sessionId,
+      systemPrompt: thread.role === 'concierge' ? conciergePrompt(promptCtx) : workerPrompt(promptCtx),
+    })
+    const env = buildIsolatedOmpEnv(dirs, resolved.apiKey, resolved.provider.kind, process.env, omp.launch.command)
+
+    placeholderSlot.signature = signature
+    placeholderSlot.secret = resolved.apiKey
+
+    const client = createOmpRpcClient({
+      command: omp.launch.command,
+      args: [...omp.launch.prefixArgs, ...rpcArgs],
+      cwd: dirs.workspaceDir,
+      env,
+      tools: toolBundle.tools,
+      redactSecret: resolved.apiKey,
+      onTextDelta: (delta) => {
+        const turn = placeholderSlot.activeTurn
+        if (!turn || turn.finished) return
+        turn.text += delta
+        pushMossBotEvent({ kind: 'message-delta', threadId: thread.id, messageId: turn.messageId, delta })
+      },
+      onToolStart: (callId, toolName) => {
+        const turn = placeholderSlot.activeTurn
+        if (!turn || turn.finished) return
+        const def = toolBundle.tools.find((t) => t.name === toolName)
+        const step: MossBotToolStep = {
+          id: callId,
+          name: toolName,
+          label: def?.label ?? toolName,
+          status: 'running',
+          startedAt: new Date().toISOString(),
+        }
+        turn.tools.push(step)
+        pushMossBotEvent({ kind: 'tool-step', threadId: thread.id, messageId: turn.messageId, step: { ...step } })
+      },
+      onToolEnd: (callId, _toolName, isError) => {
+        const turn = placeholderSlot.activeTurn
+        if (!turn || turn.finished) return
+        const step = turn.tools.find((s) => s.id === callId)
+        if (!step) return
+        step.status = isError ? 'error' : 'ok'
+        step.durationMs = Math.max(0, Date.now() - Date.parse(step.startedAt))
+        pushMossBotEvent({ kind: 'tool-step', threadId: thread.id, messageId: turn.messageId, step: { ...step } })
+      },
+      onPromptResult: (result) => {
+        const turn = placeholderSlot.activeTurn
+        if (!turn || turn.finished) return
+        if (turn.promptId && result.id && result.id !== turn.promptId) return
+        finishTurn(placeholderSlot, {
+          status: result.status,
+          errorMessage: result.status === 'error' ? result.error?.message || '模型返回错误' : undefined,
+          settled: result.sessionSettled,
+        })
+      },
+      onSessionSettled: () => {
+        placeholderSlot.settled = true
+        if (!placeholderSlot.activeTurn && sessions.get(thread.id) === placeholderSlot) {
+          scheduleIdleEvict(placeholderSlot)
+        }
+      },
+      onExit: (reason) => {
+        if (placeholderSlot.activeTurn) {
+          finishTurn(placeholderSlot, { status: 'error', errorMessage: `引擎异常中断：${reason}`, settled: true })
+        }
+        if (sessions.get(thread.id) === placeholderSlot) sessions.delete(thread.id)
+      },
+    })
+
+    placeholderSlot.client = client
+    await client.start()
+    if (lifecycleGen !== gen || getSettings().mossBotEnabled !== true || sessions.get(thread.id) !== placeholderSlot) {
+      await releaseSlot(placeholderSlot)
+      throw codedError('E_FEATURE_OFF', 'Moss Bot 已关闭或已重置')
+    }
+    placeholderSlot.settled = true
+    return placeholderSlot
+  } catch (error) {
+    if (sessions.get(thread.id) === placeholderSlot) {
+      await releaseSlot(placeholderSlot)
+    }
+    throw error
+  }
+}
+
+async function dispatchWorkerTask(input: { projectKey: string; title: string; prompt: string }): Promise<Record<string, unknown>> {
+  if (getSettings().mossBotEnabled !== true) throw codedError('E_FEATURE_OFF', 'Moss Bot 已关闭')
+  const activeWorkers = [...sessions.values()].filter((s) => s.role === 'worker' && (s.activeTurn !== null || !s.client)).length
+  if (activeWorkers >= MAX_ACTIVE_WORKERS) {
+    return { dispatched: false, busy: true, error: `已有 ${activeWorkers} 个后台任务正在运行，请等待其中一个完成后再派发` }
+  }
+
+  const state = loadMossBotState()
+  const key = input.projectKey.trim().toLowerCase().slice(0, 64) || 'default'
+  const originatingBoardId = listBoards().activeBoardId
+  let worker = state.threads.find((t) => t.role === 'worker' && t.projectKey === key)
+  if (worker && sessions.get(worker.id)?.activeTurn) {
+    return { dispatched: false, busy: true, threadId: worker.id, error: `课题「${worker.title}」的后台助手仍在运行中` }
+  }
+
+  if (!worker) {
+    const now = new Date().toISOString()
+    worker = {
+      id: `th_${randomUUID().slice(0, 8)}`,
+      title: input.title.trim().slice(0, 80) || '后台创作任务',
+      role: 'worker',
+      projectKey: key,
+      status: 'idle',
+      sessionId: randomUUID(),
+      createdAt: now,
+      updatedAt: now,
+    }
+    state.threads = [...state.threads, worker]
+    state.messages[worker.id] = []
+    persistMossBotState()
+    pushMossBotEvent({ kind: 'thread-updated', thread: worker })
+  }
+
+  const target = worker
+  const cardId = `task-${target.id}`
+  const cardRes = await upsertStickyCard(
+    {
+      id: cardId,
+      kind: 'task',
+      title: input.title.trim().slice(0, 80) || target.title,
+      summary: '后台创作助手执行中…',
+      body: input.prompt,
+      tone: 'accent',
+      threadId: target.id,
+      taskStatus: 'running',
+    },
+    originatingBoardId,
+  )
+  pushMossBotEvent({ kind: 'board-updated', board: cardRes.board, boards: cardRes.boards })
+
+  const updateTaskCardOnDone = (msg: MossBotMessage): void => {
+    void upsertStickyCard(
+      {
+        id: cardId,
+        kind: 'task',
+        title: target.title,
+        summary: (msg.text || '已完成').slice(0, 180),
+        body: msg.text || '已完成',
+        tone: msg.error ? 'danger' : 'ok',
+        threadId: target.id,
+        taskStatus: msg.error ? 'error' : 'done',
+      },
+      originatingBoardId,
+      { onlyIfExists: true },
+    )
+      .then((doneCard) => {
+        if (doneCard.card) pushMossBotEvent({ kind: 'board-updated', board: doneCard.board, boards: doneCard.boards })
+      })
+      .catch(() => undefined)
+  }
+
+  void startTurn({ threadId: target.id, message: input.prompt }, { boardId: originatingBoardId, onFinish: updateTaskCardOnDone }).catch(
+    (error: unknown) => {
+      const safeMsg = redactMossBotSecrets(error instanceof Error ? error.message : String(error))
+      void upsertStickyCard(
+        {
+          id: cardId,
+          kind: 'task',
+          title: target.title,
+          summary: safeMsg.slice(0, 180),
+          body: safeMsg,
+          tone: 'danger',
+          threadId: target.id,
+          taskStatus: 'error',
+        },
+        originatingBoardId,
+        { onlyIfExists: true },
+      )
+        .then((errCard) => {
+          if (errCard.card) pushMossBotEvent({ kind: 'board-updated', board: errCard.board, boards: errCard.boards })
+        })
+        .catch(() => undefined)
+    },
+  )
+
+  const mainSlot = sessions.get(MAIN_THREAD_ID)
+  mainSlot?.activeTurn?.refs.push({ kind: 'worker', id: target.id, title: target.title, status: 'running' })
+  return { dispatched: true, threadId: target.id, projectKey: key, reused: worker.createdAt !== worker.updatedAt }
+}
+
+function readWorkersSummary(threadId?: string): Record<string, unknown> {
+  const state = loadMossBotState()
+  const workers = state.threads
+    .filter((t) => t.role === 'worker' && (!threadId || t.id === threadId))
+    .map((t) => ({
+      id: t.id,
+      title: t.title,
+      projectKey: t.projectKey,
+      status: t.status,
+      latestReply:
+        (state.messages[t.id] ?? [])
+          .filter((m) => m.role === 'assistant')
+          .at(-1)
+          ?.text.slice(0, 400) ?? '',
+    }))
+  return { workers }
+}
+
+async function startTurn(
+  input: MossBotSendInput,
+  opts?: { boardId?: string; onFinish?: (msg: MossBotMessage) => void },
+): Promise<{ messageId: string; threadId: string }> {
+  if (getSettings().mossBotEnabled !== true) throw codedError('E_FEATURE_OFF', '请先在设置 › 功能中打开 Moss Bot')
+  const state = loadMossBotState()
+  const threadId = input.threadId || MAIN_THREAD_ID
+  const thread = state.threads.find((t) => t.id === threadId)
+  if (!thread) throw codedError('E_MOSS_BOT_THREAD', '找不到这个对话线程')
+
+  const existingSlot = sessions.get(threadId)
+  if (existingSlot?.activeTurn && input.steer) {
+    if (input.attachments?.length) {
+      throw codedError('E_MOSS_BOT_STEER', '追加纠偏暂不支持附带新图片，请等待当前回复结束或停止后再发图')
+    }
+    const turn = existingSlot.activeTurn
+    const client = existingSlot.client
+    if (!client) throw codedError('E_MOSS_BOT_BUSY', '引擎正在启动，请稍候')
+    const steerMsg: MossBotMessage = {
+      id: `msg-${randomUUID().slice(0, 8)}`,
+      threadId,
+      role: 'user',
+      text: input.message,
+      createdAt: new Date().toISOString(),
+    }
+    appendMossBotMessage(threadId, steerMsg)
+    pushMossBotEvent({ kind: 'message-done', threadId, message: steerMsg })
+    await client.steer(input.message)
+    return { messageId: turn.messageId, threadId }
+  }
+  if (existingSlot?.activeTurn || (existingSlot && !existingSlot.client)) {
+    throw codedError('E_MOSS_BOT_BUSY', '当前回复还在生成中，可点击停止或直接追加纠偏')
+  }
+
+  const { images, meta } = await encodePromptImages(input.attachments ?? [])
+  const slot = await ensureSession(thread, opts?.boardId)
+  if (!slot.client) throw codedError('E_OMP_CLOSED', 'Moss Bot 引擎未就绪')
+
+  const userMsg: MossBotMessage = {
+    id: `msg-${randomUUID().slice(0, 8)}`,
+    threadId,
+    role: 'user',
+    text: input.message,
+    createdAt: new Date().toISOString(),
+    ...(meta.length ? { attachments: meta } : {}),
+  }
+  appendMossBotMessage(threadId, userMsg)
+  pushMossBotEvent({ kind: 'message-done', threadId, message: userMsg })
+
+  const assistantId = `msg-${randomUUID().slice(0, 8)}`
+  const placeholder: MossBotMessage = {
+    id: assistantId,
+    threadId,
+    role: 'assistant',
+    text: '',
+    createdAt: new Date().toISOString(),
+    tools: [],
+  }
+  appendMossBotMessage(threadId, placeholder)
+  pushMossBotEvent({ kind: 'message-start', threadId, message: placeholder })
+  updateMossBotThread(threadId, { status: 'running', lastError: undefined })
+
+  slot.settled = false
+  const timer = setTimeout(() => {
+    void slot.client?.abort()
+    finishTurn(slot, { status: 'error', errorMessage: '本轮回复超时，已自动停止', settled: false })
+    void releaseSlot(slot)
+  }, TURN_TIMEOUT_MS)
+  timer.unref?.()
+
+  const turn: ActiveTurn = {
+    messageId: assistantId,
+    promptId: null,
+    startedAt: Date.now(),
+    text: '',
+    tools: [],
+    refs: [],
+    timer,
+    finished: false,
+    onFinish: opts?.onFinish,
+  }
+  slot.activeTurn = turn
+
+  try {
+    turn.promptId = await slot.client.prompt(input.message, { images })
+  } catch (error) {
+    const rawMsg = error instanceof Error ? error.message : String(error)
+    finishTurn(slot, { status: 'error', errorMessage: `发送失败：${rawMsg}`, settled: true })
+    throw codedError('E_MOSS_BOT_SEND', redactMossBotSecrets(rawMsg, slot.secret))
+  }
+
+  return { messageId: assistantId, threadId }
+}
+
+export function sendMossBotMessage(input: MossBotSendInput): Promise<{ messageId: string; threadId: string }> {
+  return startTurn(input)
+}
+
+export async function stopMossBotThread(threadId?: string): Promise<boolean> {
+  const targets = threadId ? [sessions.get(threadId)].filter((s): s is SessionSlot => Boolean(s)) : [...sessions.values()]
+  await Promise.all(
+    targets.map(async (slot) => {
+      if (slot.client) await slot.client.abort()
+      setTimeout(() => {
+        if (slot.activeTurn && sessions.get(slot.threadId) === slot) {
+          void releaseSlot(slot, '已停止本次回复。')
+        }
+      }, 2500).unref?.()
+    }),
+  )
+  return targets.length > 0
+}
+
+/** Tear down all warm `omp` sessions (called when model/provider/settings change). */
+export async function invalidateMossBotSessions(): Promise<void> {
+  lifecycleGen += 1
+  await Promise.all([...sessions.values()].map((slot) => releaseSlot(slot, '模型或设置已变更，已重新连接。')))
+  if (getSettings().mossBotEnabled === true) {
+    pushMossBotEvent({ kind: 'runtime-updated', runtime: await getMossBotRuntimeInfo() })
+  }
+}
+
+/** Disable or quit Moss Bot cleanly: kill every `omp` tree, flush state, and drop only `'moss-bot'` approvals. */
+export async function stopMossBot(): Promise<void> {
+  lifecycleGen += 1
+  capabilityApprovalQueue.clear('moss-bot')
+  await Promise.all([...sessions.values()].map((slot) => releaseSlot(slot, 'Moss Bot 已停止。')))
+  await flushMossBotPersistence()
+}
+
+export async function resetMossBotConversation(): Promise<MossBotState> {
+  await stopMossBot()
+  await resetMossBotStateStore()
+  return getMossBotState()
+}
