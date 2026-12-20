@@ -24,7 +24,13 @@ import {
   saveMossBotSkill,
   toggleMossBotSkill,
 } from '@main/mossBot/skillStore'
-import { deleteStickyTemplate, listStickyTemplates, saveStickyTemplate } from '@main/mossBot/templateStore'
+import {
+  deleteStickyTemplate,
+  listStickyTemplates,
+  resetBuiltinTemplateOverride,
+  saveBuiltinTemplateOverride,
+  saveStickyTemplate,
+} from '@main/mossBot/templateStore'
 import type { MossBotPermissionMode } from '@shared/mossBot'
 import {
   appendMemoryLesson,
@@ -327,9 +333,12 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     )
     expect(allEnabled.capabilityDirectory).toContain('远程主机与 Worker 远程主机均已开启')
 
-    // Custom sticky cards and custom templates persist cleanly and protect built-in templates.
-    const builtinCount = listStickyTemplates().length
-    expect(builtinCount).toBeGreaterThanOrEqual(7)
+    // Canonical 11 MossStudio feature stickies + 4 Bot management index cards persist cleanly and protect built-in & legacy IDs.
+    const builtinList = listStickyTemplates()
+    const builtinCount = builtinList.length
+    expect(builtinCount).toBe(15)
+    expect(builtinList.filter((t) => t.category === 'studio')).toHaveLength(11)
+    expect(builtinList.filter((t) => t.category === 'bot')).toHaveLength(4)
     const savedTpl = await saveStickyTemplate({
       name: '世界观词条',
       badge: '世界观',
@@ -337,7 +346,18 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
       fields: [{ label: '时代背景' }, { label: '核心规则', multiline: true }],
     })
     expect(savedTpl.templates).toHaveLength(builtinCount + 1)
-    await expect(deleteStickyTemplate('tpl-character')).rejects.toThrow(/内置模板/)
+    await expect(deleteStickyTemplate('tpl-character')).rejects.toThrow(/内置便利贴种类/)
+    await expect(deleteStickyTemplate('tpl-studio-gen')).rejects.toThrow(/内置便利贴种类/)
+    await expect(saveStickyTemplate({ id: 'tpl-studio-gen', name: 'x', badge: 'y', fields: [] })).rejects.toThrow(/内置便利贴种类/)
+    // Sparse built-in presentation overrides work cleanly and reset back to defaults.
+    await saveBuiltinTemplateOverride('tpl-studio-gen', { name: '我的出图配方', hidden: true })
+    expect(listStickyTemplates().find((t) => t.id === 'tpl-studio-gen')?.name).toBe('我的出图配方')
+    expect(listStickyTemplates().find((t) => t.id === 'tpl-studio-gen')?.hidden).toBe(true)
+    expect(listStickyTemplates().find((t) => t.id === 'tpl-studio-gen')?.hasOverride).toBe(true)
+    await resetBuiltinTemplateOverride('tpl-studio-gen')
+    expect(listStickyTemplates().find((t) => t.id === 'tpl-studio-gen')?.name).toBe('画面配方')
+    expect(listStickyTemplates().find((t) => t.id === 'tpl-studio-gen')?.hidden).toBeUndefined()
+    expect(listStickyTemplates().find((t) => t.id === 'tpl-studio-gen')?.hasOverride).toBeUndefined()
     const customUpsert = allEnabled.tools.find((t) => t.name === 'moss_bot_sticky_upsert')!
     await customUpsert.execute(
       {

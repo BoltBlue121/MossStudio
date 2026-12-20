@@ -434,14 +434,33 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
   }, [resolveMutationBoardId, toast])
 
   const handleUpsertCard = useCallback(
-    (card: Partial<MossBotStickyCard>) => {
+    (card: Partial<MossBotStickyCard>, opts?: { selectCreated?: boolean }) => {
       const targetBoardId = resolveMutationBoardId()
       if (targetBoardId === null && expectedBoardIdRef.current) return
-      void call(Ipc.mossBotCardUpsert, { card, ...(targetBoardId ? { boardId: targetBoardId } : {}) }).catch((error: unknown) =>
-        toast.push(error instanceof Error ? error.message : String(error), 'error'),
-      )
+      void call<{ card?: MossBotStickyCard }>(Ipc.mossBotCardUpsert, { card, ...(targetBoardId ? { boardId: targetBoardId } : {}) })
+        .then((res) => {
+          if (!opts?.selectCreated || !res?.card) return
+          const created = res.card
+          setSelectedCardId(created.id)
+          const panel = getBotManagementPanel(created.templateId)
+          if (panel) {
+            onLeftModeChange((prev) => ({
+              kind: 'management',
+              panel,
+              cardId: created.id,
+              pinned: prev.kind === 'closed' ? false : prev.pinned,
+            }))
+          } else {
+            onLeftModeChange((prev) => ({
+              kind: 'sticky',
+              stickyId: created.id,
+              pinned: prev.kind === 'closed' ? false : prev.pinned,
+            }))
+          }
+        })
+        .catch((error: unknown) => toast.push(error instanceof Error ? error.message : String(error), 'error'))
     },
-    [resolveMutationBoardId, toast],
+    [onLeftModeChange, resolveMutationBoardId, toast],
   )
 
   const handleDeleteCard = useCallback(
@@ -643,12 +662,13 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
   )
 
   const handleAddQuickCard = useCallback(
-    (kind: MossBotStickyKind, at?: Point) => handleUpsertCard(buildQuickStickyDraft(kind, nextQuickSpot(at))),
+    (kind: MossBotStickyKind, at?: Point) => handleUpsertCard(buildQuickStickyDraft(kind, nextQuickSpot(at)), { selectCreated: true }),
     [handleUpsertCard, nextQuickSpot],
   )
 
   const handleAddTemplateCard = useCallback(
-    (template: MossBotStickyTemplate, at?: Point) => handleUpsertCard(buildTemplateStickyDraft(template, nextQuickSpot(at))),
+    (template: MossBotStickyTemplate, at?: Point) =>
+      handleUpsertCard(buildTemplateStickyDraft(template, nextQuickSpot(at)), { selectCreated: true }),
     [handleUpsertCard, nextQuickSpot],
   )
 
