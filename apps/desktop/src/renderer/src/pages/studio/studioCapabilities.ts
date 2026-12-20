@@ -584,17 +584,20 @@ export function registerStudioCapabilities(
         'studio.projects.open': app<'studio.projects.open'>(async ({ id }) => {
           const { project } = getDeps()
           if (!project.openProject) throw new CapabilityFailure('当前环境不支持切换项目')
-          await project.openProject(id)
+          const opened = await project.openProject(id)
+          if (opened === false) throw new CapabilityFailure('无法打开项目：请先保存当前项目或检查项目是否存在')
           return { opened: id }
         }),
         'studio.projects.create': app<'studio.projects.create'>(async ({ name }) => {
           const { project } = getDeps()
           if (!project.newProject) throw new CapabilityFailure('当前环境不支持新建项目')
-          await project.newProject()
+          const created = await project.newProject()
+          if (created === false) throw new CapabilityFailure('当前项目的改动尚未保存，已取消新建项目')
           if (name) getDeps().project.rename?.(name)
           const saved = (await getDeps().project.saveNow?.()) ?? null
+          if (!saved) throw new CapabilityFailure('新建项目没有保存成功，请稍后再试')
           const live = getDeps().project
-          return { created: true, id: saved?.id ?? live.projectId, name: name ?? live.projectName }
+          return { created: true, id: saved.id, name: name ?? live.projectName }
         }),
         'studio.projects.rename': app<'studio.projects.rename'>(({ name }) => {
           const { project } = getDeps()
@@ -606,7 +609,8 @@ export function registerStudioCapabilities(
           const { project } = getDeps()
           if (!project.saveNow) throw new CapabilityFailure('当前环境不支持立即保存')
           const saved = await project.saveNow()
-          return { saved: Boolean(saved), id: saved?.id ?? project.projectId, updatedAt: saved?.updatedAt ?? null }
+          if (!saved) throw new CapabilityFailure('项目没有保存成功，请稍后再试')
+          return { saved: true, id: saved.id, updatedAt: saved.updatedAt ?? null }
         }),
         'studio.projects.import_image': app<'studio.projects.import_image'>(async ({ path, select = true }, context) => {
           const deps = getDeps()

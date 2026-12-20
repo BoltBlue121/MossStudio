@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import type { GalleryItem, GpuInventorySnapshot, ManagedHost, ProjectCanvas, ProjectLayer } from '@shared/types'
 import { normalizeCanvasAdapters } from '@shared/adapters'
@@ -142,10 +142,11 @@ function initialWidths(): { left: number; right: number } {
 
 /** True while the element is laid out (pages stay mounted but hidden). */
 function useIsShown(ref: React.RefObject<HTMLElement | null>): boolean {
-  const [shown, setShown] = useState(true)
-  useEffect(() => {
+  const [shown, setShown] = useState(false)
+  useLayoutEffect(() => {
     const element = ref.current
     if (!element) return
+    setShown(element.getClientRects().length > 0)
     const observer = new ResizeObserver(() => setShown(element.getClientRects().length > 0))
     observer.observe(element)
     return () => observer.disconnect()
@@ -710,8 +711,8 @@ export function StudioPage(): React.JSX.Element {
   }
 
   // The assistant drives the canvas through these; every call reads live state.
-  const live = useRef({ project, generate, notify: toast.push })
-  live.current = { project, generate, notify: toast.push }
+  const live = useRef({ project, generate, notify: toast.push, shown })
+  live.current = { project, generate, notify: toast.push, shown }
   // Capabilities with no built-in tool (cards, wires, runs, projects) for external Agents over MCP.
   const capabilityDeps = useRef<StudioCapabilityDeps | null>(null)
   // An external Agent's call is one undo step, also what it changes after an await.
@@ -945,11 +946,13 @@ export function StudioPage(): React.JSX.Element {
         const compiled = compileCanvasPrompt(canvas)
         return compiled.ok ? [] : compiled.errors
       },
+      isLoaded: () => live.current.project.loaded,
       oneStep: (key, call, run) => live.current.project.history.within({ key, label: '助手的修改', call }, run),
-      followExternal: async (call, run) => {
+      followExternal: async (call, run, options) => {
         const { project: p } = live.current
         const before = { canvases: p.canvasesRef.current, selectedId: p.selectedRef.current, session: p.sessionKey }
         const result = await externalSteps.follow(call, run)
+        if (options?.silent || !live.current.shown) return result
         const after = live.current.project
         // Opening or creating a project is not the Agent adding every card in it: a new session reports nothing.
         const focus = externalFocusOf(before, {

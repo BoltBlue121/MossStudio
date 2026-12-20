@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { HashRouter, useLocation, useNavigate } from 'react-router-dom'
 import { Events } from '@shared/channels'
 import type { Diagnostic } from '@shared/types'
@@ -37,13 +37,19 @@ const PAGE_COMPONENTS: Record<string, React.ComponentType> = {
 
 /**
  * Pages stay mounted once visited (Studio is expensive to rebuild), but only the
- * current one is shown. Each page owns its own layout and background tone.
+ * current one is shown. `backgroundMounted` lets Moss Bot mount `/studio` hidden
+ * to execute Studio capabilities without stealing the active route.
  */
-function PageHost({ active }: { active: string }): React.JSX.Element {
-  const [mounted, setMounted] = useState<Set<string>>(() => new Set([active]))
+function PageHost({ active, backgroundMounted }: { active: string; backgroundMounted: ReadonlySet<string> }): React.JSX.Element {
+  const [mounted, setMounted] = useState<Set<string>>(() => new Set([active, ...backgroundMounted]))
   useEffect(() => {
-    setMounted((previous) => (previous.has(active) ? previous : new Set([...previous, active])))
-  }, [active])
+    setMounted((previous) => {
+      let changed = !previous.has(active)
+      for (const key of backgroundMounted) if (!previous.has(key)) changed = true
+      if (!changed) return previous
+      return new Set([...previous, active, ...backgroundMounted])
+    })
+  }, [active, backgroundMounted])
   return (
     <>
       {[...mounted].map((key) => {
@@ -76,10 +82,13 @@ function useWindowIntents(): void {
   }, [navigate, openActivity])
 }
 
-/** An external Agent's board calls reach the Studio from any page: it opens the Studio when it is not there yet. */
-function useExternalAgentBridge(enabled: boolean): void {
+/** External Agents open `/studio`; Moss Bot mounts it silently in the background without navigating away. */
+function useExternalAgentBridge(enabled: boolean, mountStudio: () => void): void {
   const navigate = useNavigate()
-  useEffect(() => (enabled ? installExternalToolBridge({ openStudio: () => void navigate('/studio') }) : undefined), [enabled, navigate])
+  useEffect(
+    () => (enabled ? installExternalToolBridge({ openStudio: () => void navigate('/studio'), mountStudio }) : undefined),
+    [enabled, mountStudio, navigate],
+  )
 }
 
 function useDiagnosticToasts(): void {
@@ -98,9 +107,15 @@ function StudioShell(): React.JSX.Element {
   const navigate = useNavigate()
   const settings = useApp((state) => state.settings)
   const openActivity = useShell((state) => state.openActivity)
+  const [backgroundMounted, setBackgroundMounted] = useState<ReadonlySet<string>>(() => new Set())
+  const mountStudio = useCallback(() => {
+    setBackgroundMounted((previous) => (previous.has('/studio') ? previous : new Set([...previous, '/studio'])))
+  }, [])
   useWindowIntents()
   useDiagnosticToasts()
-  useExternalAgentBridge(settings?.externalAgentsEnabled === true)
+  const externalAgentsEnabled = settings?.externalAgentsEnabled === true
+  const mossBotEnabled = settings?.mossBotEnabled === true
+  useExternalAgentBridge(externalAgentsEnabled || mossBotEnabled, mountStudio)
 
   const pathname = location.pathname
   const root = routeRoot(pathname)
@@ -141,9 +156,11 @@ function StudioShell(): React.JSX.Element {
       <div className="flex min-h-0 flex-1">
         <Rail current={active} onNavigate={navigate} />
         <main className="relative min-w-0 flex-1 overflow-hidden rounded-tl-xl">
-          <PageHost active={active} />
+          <PageHost active={active} backgroundMounted={backgroundMounted} />
           <ActivityPanel />
-          {settings?.externalAgentsEnabled ? <GlobalApprovalOverlay /> : null}
+          {externalAgentsEnabled || mossBotEnabled ? (
+            <GlobalApprovalOverlay externalAgentsEnabled={externalAgentsEnabled} mossBotEnabled={mossBotEnabled} />
+          ) : null}
         </main>
       </div>
       <ModelImportHost />

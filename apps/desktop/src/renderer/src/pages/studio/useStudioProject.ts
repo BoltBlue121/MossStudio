@@ -192,8 +192,8 @@ export interface StudioProject {
   /** Removes the canvas and every link that pointed at it; returns how many links went. */
   removeCanvas: (id: string) => number
   saveNow: (override?: { canvases: ProjectCanvas[]; selectedCanvasId: string | null }) => Promise<ProjectDocument | null>
-  openProject: (id: string) => Promise<void>
-  newProject: () => Promise<void>
+  openProject: (id: string) => Promise<boolean | void>
+  newProject: () => Promise<boolean | void>
   /** Saves an empty project under `name` without leaving the open one; its id, or null when the save failed. */
   createProject: (name: string) => Promise<string | null>
   rename: (name: string) => void
@@ -509,10 +509,19 @@ export function useStudioProject(options: {
     if (started.current) return
     started.current = true
     void (async () => {
-      const list = await client.listProjects().catch(() => [] as ProjectSummary[])
-      setProjects(list)
-      if (!(list[0] && (await load(list[0].id)))) blankProject(list.map((item) => item.name))
-      setLoaded(true)
+      try {
+        const list = await client.listProjects()
+        setProjects(list)
+        if (list[0]) {
+          const ok = await load(list[0].id)
+          if (!ok) return
+        } else {
+          blankProject([])
+        }
+        setLoaded(true)
+      } catch (error) {
+        onErrorRef.current(error instanceof Error ? error.message : String(error))
+      }
     })()
   }, [blankProject, client, load])
 
@@ -752,19 +761,20 @@ export function useStudioProject(options: {
   }, [saveNow])
 
   const openProject = useCallback(
-    async (id: string) => {
-      if (id === projectIdRef.current) return
-      if (!(await saveBeforeLeaving())) return
-      await load(id)
+    async (id: string): Promise<boolean> => {
+      if (id === projectIdRef.current) return true
+      if (!(await saveBeforeLeaving())) return false
+      return await load(id)
     },
     [load, saveBeforeLeaving],
   )
 
-  const newProject = useCallback(async () => {
-    if (!(await saveBeforeLeaving())) return
+  const newProject = useCallback(async (): Promise<boolean> => {
+    if (!(await saveBeforeLeaving())) return false
     const list = await client.listProjects().catch(() => projects)
     setProjects(list)
     blankProject(list.map((item) => item.name))
+    return true
   }, [blankProject, client, projects, saveBeforeLeaving])
 
   const createProject = useCallback(

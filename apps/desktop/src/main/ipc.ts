@@ -27,6 +27,7 @@ import { listLoraProfiles, saveLoraProfile, cachedSafetensorsTriggers } from './
 import { isNetworkPath, pathLinksToNetwork } from './lib/localPath'
 import { agentHub, attachCapabilityApproval, capabilityApprovalQueue, stopAgentHub } from './agentHub'
 import { assertExternalAgentsOn, externalAgentsOn } from './externalAgents'
+import { randomUUID } from 'node:crypto'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
 import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs'
 import { totalmem } from 'node:os'
@@ -213,8 +214,34 @@ const handleExternal: typeof handle = (channel, schema, fn) =>
     return fn(input, event)
   })
 
+/** A channel of the Moss Bot feature: refused while 设置 › 功能 › Moss Bot is off. */
+const handleMossBot: typeof handle = (channel, schema, fn) =>
+  handle(channel, schema, (input, event) => {
+    if (getSettings().mossBotEnabled !== true) throw codedError('E_FEATURE_OFF', '请先在设置 › 功能中打开 Moss Bot')
+    return fn(input, event)
+  })
+
+/** Short-lived main-owned grants for images chosen via native `dialog:pick-images`. */
+const PICKED_IMAGE_TTL_MS = 15 * 60_000
+const pickedImageGrants = new Map<string, number>()
+
+function grantPickedImages(filePaths: readonly string[]): void {
+  const now = Date.now()
+  for (const [key, exp] of pickedImageGrants) {
+    if (exp <= now) pickedImageGrants.delete(key)
+  }
+  for (const filePath of filePaths) {
+    pickedImageGrants.set(filePath, now + PICKED_IMAGE_TTL_MS)
+  }
+  while (pickedImageGrants.size > 200) {
+    const oldest = pickedImageGrants.keys().next().value
+    if (!oldest) break
+    pickedImageGrants.delete(oldest)
+  }
+}
+
 /** Tool calls are executed by the renderer (it owns the Studio state); main only relays. */
-const pendingToolCalls = new Map<string, (result: AiToolResult) => void>()
+const pendingToolCalls = new Map<string, { senderId: number; resolve: (result: AiToolResult) => void }>()
 
 function runToolInRenderer(event: Electron.IpcMainInvokeEvent, call: AiToolCall, mode: AgentMode, turnId: string): Promise<AiToolResult> {
   const sender = event.sender
@@ -225,9 +252,12 @@ function runToolInRenderer(event: Electron.IpcMainInvokeEvent, call: AiToolCall,
       resolve(result)
     }
     const timer = setTimeout(() => settle({ ok: false, content: JSON.stringify({ error: 'tool timed out after 60s' }) }), 60_000)
-    pendingToolCalls.set(callId, (result) => {
-      clearTimeout(timer)
-      settle(result)
+    pendingToolCalls.set(callId, {
+      senderId: sender.id,
+      resolve: (result) => {
+        clearTimeout(timer)
+        settle(result)
+      },
     })
     if (sender.isDestroyed()) {
       settle({ ok: false, content: JSON.stringify({ error: 'window closed' }) })
@@ -243,9 +273,11 @@ function runToolOnWebContents(
   mode: AgentMode,
   conversationId?: string,
   timeoutMs = 60_000,
+  silentMount = false,
 ): Promise<AiToolResult> {
   return new Promise<AiToolResult>((resolve) => {
-    const callId = call.id
+    // Always mint a fresh main-owned callId so concurrent workers cannot collide on pendingToolCalls.
+    const callId = `rpc-${randomUUID()}`
     const settle = (result: AiToolResult): void => {
       pendingToolCalls.delete(callId)
       resolve(result)
@@ -254,9 +286,12 @@ function runToolOnWebContents(
       () => settle({ ok: false, content: JSON.stringify({ error: `tool timed out after ${Math.round(timeoutMs / 1000)}s` }) }),
       timeoutMs,
     )
-    pendingToolCalls.set(callId, (result) => {
-      clearTimeout(timer)
-      settle(result)
+    pendingToolCalls.set(callId, {
+      senderId: sender.id,
+      resolve: (result) => {
+        clearTimeout(timer)
+        settle(result)
+      },
     })
     if (sender.isDestroyed()) {
       clearTimeout(timer)
@@ -270,10 +305,16 @@ function runToolOnWebContents(
       mode,
       conversationId,
       external: true,
+      ...(silentMount ? { silentMount: true } : {}),
     } satisfies AiToolCallRequest)
   })
 }
-export async function runToolInStudioWindow(call: AiToolCall, mode: AgentMode, conversationId?: string): Promise<AiToolResult> {
+export async function runToolInStudioWindow(
+  call: AiToolCall,
+  mode: AgentMode,
+  conversationId?: string,
+  options?: { silentMount?: boolean },
+): Promise<AiToolResult> {
   const win = BrowserWindow.getAllWindows().find((item) => !item.isDestroyed() && !item.webContents.isDestroyed())
   if (!win) {
     return { ok: false, content: JSON.stringify({ error: 'Studio 窗口尚未打开，无法执行画板操作' }) }
@@ -294,7 +335,7 @@ export async function runToolInStudioWindow(call: AiToolCall, mode: AgentMode, c
   }
   // Remote generation submission includes SSH checks and worker queueing before it acknowledges the job.
   const timeoutMs = call.name === 'studio.runs.generate' || call.name === 'studio_generate' ? 45_000 : 15_000
-  return runToolOnWebContents(win.webContents, call, mode, conversationId, timeoutMs)
+  return runToolOnWebContents(win.webContents, call, mode, conversationId, timeoutMs, options?.silentMount === true)
 }
 
 /**
@@ -379,6 +420,12 @@ export function registerIpc(): void {
   const capabilities = createBuiltinMainDispatcher()
   attachCapabilityApproval(capabilities)
 
+  // 设置 › 功能 › Moss Bot gates scoped approvals for Moss Bot callers.
+  handleMossBot(Ipc.mossBotApprovals, null, () => capabilityApprovalQueue.listPending('moss-bot'))
+  handleMossBot(Ipc.mossBotResolveApproval, schemas.mossBotResolveApproval, ({ id, decision }) =>
+    capabilityApprovalQueue.resolve(id, decision, ['moss-bot']),
+  )
+
   // 设置 › 功能 › 外部 Agent gates every channel of the MCP server, the 协同 panel and its approvals.
   handleExternal(Ipc.agentHubBackends, null, () => agentHub.backends())
   handleExternal(Ipc.agentHubModels, schemas.agentHubModels, ({ backendId, sessionId }) => agentHub.models(backendId, sessionId))
@@ -394,9 +441,9 @@ export function registerIpc(): void {
   handleExternal(Ipc.agentHubMessages, schemas.agentHubSession, ({ backendId, sessionId }) => agentHub.messages(backendId, sessionId))
   handleExternal(Ipc.agentHubSend, schemas.agentHubSend, (input) => agentHub.send(input))
   handleExternal(Ipc.agentHubStop, schemas.agentHubSession, ({ backendId, sessionId }) => agentHub.stop(backendId, sessionId))
-  handleExternal(Ipc.agentHubApprovals, null, () => capabilityApprovalQueue.listPending())
+  handleExternal(Ipc.agentHubApprovals, null, () => capabilityApprovalQueue.listPending().filter((item) => item.source !== 'moss-bot'))
   handleExternal(Ipc.agentHubResolveApproval, schemas.agentHubResolveApproval, ({ id, decision }) =>
-    capabilityApprovalQueue.resolve(id, decision),
+    capabilityApprovalQueue.resolve(id, decision, ['external-agent', 'assistant', 'ipc', 'system']),
   )
 
   handleExternal(Ipc.capabilitiesList, schemas.capabilitiesList, (input) =>
@@ -409,7 +456,9 @@ export function registerIpc(): void {
   handleExternal(Ipc.capabilitiesExecute, schemas.capabilitiesExecute, ({ name, arguments: args }) =>
     capabilities.execute({ name, arguments: args, source: 'ipc', readOnly: true }),
   )
-  handleExternal(Ipc.capabilitiesAudit, schemas.capabilitiesAudit, (input) => listCapabilityAudit(input ?? {}))
+  handleExternal(Ipc.capabilitiesAudit, schemas.capabilitiesAudit, (input) =>
+    listCapabilityAudit({ ...(input ?? {}), source: 'external-agent' }),
+  )
 
   handleExternal(Ipc.mcpClientsStatus, schemas.mcpClientsStatus, () => getMcpClientsStatus())
   handleExternal(Ipc.mcpClientInstall, schemas.mcpClientInstall, ({ clientId, resetPolicy }) => installMcpClient(clientId, { resetPolicy }))
@@ -487,8 +536,9 @@ export function registerIpc(): void {
 
   handle(Ipc.aiComplete, schemas.aiComplete, (input) => completeWithDefault(input))
 
-  handle(Ipc.aiToolResult, schemas.aiToolResult, ({ callId, result }) => {
-    pendingToolCalls.get(callId)?.(result)
+  handle(Ipc.aiToolResult, schemas.aiToolResult, ({ callId, result }, event) => {
+    const pending = pendingToolCalls.get(callId)
+    if (pending && pending.senderId === event.sender.id) pending.resolve(result)
     return true
   })
 
@@ -804,6 +854,9 @@ export function registerIpc(): void {
     }
     if (externalAgentsOn(before) !== externalAgentsOn(settings)) {
       await syncExternalAgents(settings).catch((error: unknown) => console.warn('[mcp]', error))
+    }
+    if (before.mossBotEnabled && !settings.mossBotEnabled) {
+      capabilityApprovalQueue.clear('moss-bot')
     }
     if (workerHostsOn(before) && !workerHostsOn(settings)) {
       await stopAllWorkerHostTunnels()
@@ -1229,7 +1282,9 @@ export function registerIpc(): void {
       properties: ['openFile', 'multiSelections'],
       filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp'] }],
     })
-    return result.canceled ? [] : result.filePaths
+    if (result.canceled) return []
+    grantPickedImages(result.filePaths)
+    return result.filePaths
   })
 
   handle(Ipc.openPath, schemas.openPath, async ({ path }) => {

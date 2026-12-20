@@ -417,14 +417,15 @@ export function Board(props: BoardProps): React.JSX.Element {
   const selectedWireId = wireSelection.selectedWireId
   const setSelectedWireId = wireSelection.select
 
-  const fit = useCallback(() => {
+  const fit = useCallback((): boolean => {
     const size = viewportSize()
-    if (!size.width || !size.height) return
+    if (!size.width || !size.height) return false
     const list = boardCanvases(latest.current.canvases)
     const choice = list.find((canvas) => canvas.id === latest.current.selectedCanvasId) ?? { width: 1024, height: 1024 }
     const spot = nextFreeSpot(list, choice)
     const extra = { x: spot.x, y: spot.y, w: cardWidth(choice), h: CARD_HEADER + cardBodyHeight(choice) }
     changeView(fitView(size, boardBounds(list, extra), FIT_PADDING))
+    return true
   }, [changeView])
 
   const reveal = useCallback(
@@ -481,13 +482,25 @@ export function Board(props: BoardProps): React.JSX.Element {
 
   useImperativeHandle(props.ref, () => ({ fit, reveal, keepInView }), [fit, reveal, keepInView])
 
-  // Fit once per opened project, as soon as its cards are measurable.
+  // Fit once per opened project, only once the viewport actually has non-zero layout dimensions.
   const fitted = useRef<string | null>(null)
   useLayoutEffect(() => {
     if (fitted.current === props.projectKey || props.canvases.length === 0) return
-    fitted.current = props.projectKey
-    fit()
+    if (fit()) fitted.current = props.projectKey
   }, [props.projectKey, props.canvases.length, fit])
+
+  // Background-mounted Studio starts hidden at 0x0: defer the initial fit until first visible paint.
+  useEffect(() => {
+    const element = viewport.current
+    if (!element || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      const { projectKey, canvases } = latest.current
+      if (fitted.current === projectKey || canvases.length === 0) return
+      if (fit()) fitted.current = projectKey
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [fit])
 
   // Wheel zooms around the pointer. Ticks within one frame add up and render once:
   // a trackpad or a fast wheel sends several per frame.
