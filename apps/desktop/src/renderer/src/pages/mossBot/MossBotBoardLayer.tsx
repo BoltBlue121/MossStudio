@@ -18,8 +18,8 @@ import { Popover } from '../../components/common/Popover'
 import { Button, IconButton, cn } from '../../components/ui'
 import { cardRect, type Rect } from '../studio/boardLayout'
 import { rectLinkPath, stickyDimensions } from './boardMath'
-import { getTemplateIcon, getTemplateToneDot } from './MossBotTemplateSheet'
-import { StickyCard } from './StickyCard'
+import { getBotManagementPanel, getTemplateIcon, getTemplateToneDot } from './stickyMeta'
+import { StickyCard, type StickyLiveSummary } from './StickyCard'
 
 export interface BotBoardToolbarProps {
   open?: boolean
@@ -55,8 +55,10 @@ export function BotBoardToolbar({
   onManageTemplates,
 }: BotBoardToolbarProps): React.JSX.Element | null {
   const [templateMenuOpen, setTemplateMenuOpen] = useState(false)
-  const builtinTemplates = templates.filter((tpl) => tpl.builtin)
-  const customTemplates = templates.filter((tpl) => !tpl.builtin)
+  const visibleTemplates = templates.filter((tpl) => !tpl.hidden)
+  const studioTemplates = visibleTemplates.filter((tpl) => tpl.builtin && tpl.category !== 'bot')
+  const botTemplates = visibleTemplates.filter((tpl) => tpl.builtin && tpl.category === 'bot')
+  const customTemplates = visibleTemplates.filter((tpl) => !tpl.builtin)
 
   return (
     <div
@@ -129,9 +131,9 @@ export function BotBoardToolbar({
           )}
         >
           {(close) => (
-            <div className="flex max-h-80 w-72 flex-col gap-1 overflow-y-auto p-2">
-              <span className="px-1.5 pt-0.5 text-micro font-medium text-ink-2">内置便签模板</span>
-              {builtinTemplates.map((tpl) => {
+            <div className="flex max-h-96 w-72 flex-col gap-1 overflow-y-auto p-2">
+              <span className="px-1.5 pt-0.5 text-micro font-medium text-ink-2">MossStudio 功能便签</span>
+              {studioTemplates.map((tpl) => {
                 const Icon = getTemplateIcon(tpl.icon)
                 return (
                   <button
@@ -156,9 +158,39 @@ export function BotBoardToolbar({
                   </button>
                 )
               })}
+              {botTemplates.length ? (
+                <>
+                  <span className="mt-1 px-1.5 pt-1 text-micro font-medium text-ink-2">Bot 管理索引页</span>
+                  {botTemplates.map((tpl) => {
+                    const Icon = getTemplateIcon(tpl.icon)
+                    return (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        data-template-item={tpl.id}
+                        onClick={() => {
+                          onAddTemplateCard(tpl)
+                          close()
+                        }}
+                        className="flex items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-well"
+                      >
+                        <span className={cn('mt-1.5 size-2 shrink-0 rounded-full', getTemplateToneDot(tpl.tone))} aria-hidden="true" />
+                        <Icon className="mt-0.5 size-3.5 shrink-0 text-ink-2" strokeWidth={1.6} aria-hidden="true" />
+                        <span className="flex min-w-0 flex-1 flex-col">
+                          <span className="flex items-center justify-between gap-2 text-caption font-medium text-ink">
+                            <span className="truncate">{tpl.name}</span>
+                            <span className="shrink-0 text-micro font-normal text-ink-2">{tpl.badge}</span>
+                          </span>
+                          {tpl.description ? <span className="truncate text-micro text-ink-2">{tpl.description}</span> : null}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </>
+              ) : null}
               {customTemplates.length ? (
                 <>
-                  <span className="mt-1 px-1.5 pt-1 text-micro font-medium text-ink-2">自定义模板</span>
+                  <span className="mt-1 px-1.5 pt-1 text-micro font-medium text-ink-2">自定义种类</span>
                   {customTemplates.map((tpl) => {
                     const Icon = getTemplateIcon(tpl.icon)
                     return (
@@ -215,7 +247,7 @@ export function BotBoardToolbar({
                   }}
                 >
                   <Settings2 className="size-3.5" strokeWidth={1.6} />
-                  管理 / 新建自定义模板…
+                  管理便利贴种类…
                 </Button>
               ) : null}
             </div>
@@ -245,13 +277,12 @@ export interface BotBoardWorldProps {
   linkingFromId: string | null
   stickiesVisible?: boolean
   recentlyUpdatedIds?: ReadonlySet<string>
+  /** Live reactive summaries for the 4 Bot management index cards. */
+  liveSummaries?: Partial<Record<'memory' | 'skills' | 'templates' | 'console', StickyLiveSummary>>
   onSelectCard: (id: string | null) => void
   onStartOrToggleLink: (cardId: string) => void
   onUpsertCard: (card: Partial<MossBotStickyCard>) => void
-  onDeleteCard: (cardId: string) => void
   onSendToBot: (card: MossBotStickyCard) => void
-  onSaveTemplate: (card: MossBotStickyCard) => void
-  onOpenStudioCanvas: (canvasId: string) => void
   onOpenWorker: (threadId: string) => void
 }
 
@@ -268,13 +299,11 @@ export function BotBoardWorld({
   linkingFromId,
   stickiesVisible = true,
   recentlyUpdatedIds,
+  liveSummaries,
   onSelectCard,
   onStartOrToggleLink,
   onUpsertCard,
-  onDeleteCard,
   onSendToBot,
-  onSaveTemplate,
-  onOpenStudioCanvas,
   onOpenWorker,
 }: BotBoardWorldProps): React.JSX.Element {
   const zoomRef = useRef(zoom)
@@ -405,62 +434,61 @@ export function BotBoardWorld({
         })}
       </svg>
 
-      {renderedCards.map((card) => (
-        <StickyCard
-          key={card.id}
-          card={card}
-          selected={selectedCardId === card.id}
-          linkingFrom={linkingFromId === card.id}
-          recentlyUpdated={recentlyUpdatedIds?.has(card.id)}
-          onSelect={() => {
-            if (linkingFromId && linkingFromId !== card.id) {
-              onStartOrToggleLink(card.id)
-              return
-            }
-            onSelectCard(card.id)
-          }}
-          onStartDrag={(event) => {
-            if (event.button !== 0) return
-            event.stopPropagation()
-            onSelectCard(card.id)
-            setDragState({
-              mode: 'move',
-              pointerId: event.pointerId,
-              cardId: card.id,
-              startX: event.clientX,
-              startY: event.clientY,
-              origX: card.x,
-              origY: card.y,
-              origW: card.w,
-              origH: card.h,
-            })
-          }}
-          onStartResize={(event) => {
-            if (event.button !== 0) return
-            event.stopPropagation()
-            setDragState({
-              mode: 'resize',
-              pointerId: event.pointerId,
-              cardId: card.id,
-              startX: event.clientX,
-              startY: event.clientY,
-              origX: card.x,
-              origY: card.y,
-              origW: card.w,
-              origH: card.h,
-            })
-          }}
-          onUpdate={(patch) => onUpsertCard({ id: card.id, ...patch })}
-          onDelete={() => onDeleteCard(card.id)}
-          onStartLink={() => onStartOrToggleLink(card.id)}
-          onSendToBot={onSendToBot}
-          onSaveTemplate={onSaveTemplate}
-          onOpenStudio={(c) => {
-            if (c.studioCanvasId) onOpenStudioCanvas(c.studioCanvasId)
-          }}
-          onOpenWorker={onOpenWorker}
-        />
-      ))}
+      {renderedCards.map((card) => {
+        const panel = getBotManagementPanel(card.templateId)
+        return (
+          <StickyCard
+            key={card.id}
+            card={card}
+            selected={selectedCardId === card.id}
+            linkingFrom={linkingFromId === card.id}
+            recentlyUpdated={recentlyUpdatedIds?.has(card.id)}
+            liveSummary={panel ? liveSummaries?.[panel] : undefined}
+            onSelect={() => {
+              if (linkingFromId && linkingFromId !== card.id) {
+                onStartOrToggleLink(card.id)
+                return
+              }
+              onSelectCard(card.id)
+            }}
+            onStartDrag={(event) => {
+              if (event.button !== 0) return
+              event.stopPropagation()
+              onSelectCard(card.id)
+              setDragState({
+                mode: 'move',
+                pointerId: event.pointerId,
+                cardId: card.id,
+                startX: event.clientX,
+                startY: event.clientY,
+                origX: card.x,
+                origY: card.y,
+                origW: card.w,
+                origH: card.h,
+              })
+            }}
+            onStartResize={(event) => {
+              if (event.button !== 0) return
+              event.stopPropagation()
+              setDragState({
+                mode: 'resize',
+                pointerId: event.pointerId,
+                cardId: card.id,
+                startX: event.clientX,
+                startY: event.clientY,
+                origX: card.x,
+                origY: card.y,
+                origW: card.w,
+                origH: card.h,
+              })
+            }}
+            onUpdate={(patch) => onUpsertCard({ id: card.id, ...patch })}
+            onStartLink={() => onStartOrToggleLink(card.id)}
+            onSendToBot={onSendToBot}
+            onOpenWorker={onOpenWorker}
+          />
+        )
+      })}
     </div>
   )
 }
