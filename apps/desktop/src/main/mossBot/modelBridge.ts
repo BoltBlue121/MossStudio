@@ -1,0 +1,423 @@
+import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdirSync, realpathSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, isAbsolute, join } from 'node:path'
+import { languageProvider, type AiProviderInfo, type AiProviderKind } from '@shared/ai'
+import type { Settings } from '@shared/types'
+import { writeFileAtomic } from '../lib/atomicWrite'
+import { cliLaunch, findCli } from '../lib/cliDiscovery'
+import { codedError } from '../lib/codedError'
+import { isNetworkPath, pathLinksToNetwork } from '../lib/localPath'
+import { paths } from '../lib/paths'
+import { getProviderSecret, listProviders } from '../services/ai'
+
+const ENV_API_KEY_NAME = 'MOSS_BOT_API_KEY'
+const OMP_PROVIDER_KEY = 'mossbot'
+const TRUSTED_OMP_BASENAMES = new Set(['omp', 'omp.exe', 'omp.cmd'])
+const PROBE_TIMEOUT_MS = 4_000
+
+let configWriteChain: Promise<void> = Promise.resolve()
+
+export interface ResolvedMossBotModel {
+  provider: AiProviderInfo
+  apiKey: string
+  followsMainModel: boolean
+  signature: string
+}
+
+export interface OmpLaunchSpec {
+  command: string
+  prefixArgs: string[]
+  displayPath: string
+}
+
+export interface DiscoveredOmp {
+  found: boolean
+  path: string | null
+  version: string | null
+  launch: OmpLaunchSpec | null
+}
+
+/**
+ * Redact the active API key and common credential patterns before any
+ * subprocess-originated error reaches persisted state, events, IPC or logs.
+ */
+export function redactMossBotSecrets(raw: string, secret?: string): string {
+  let out = raw
+  if (secret && secret.length >= 4) {
+    out = out.split(secret).join('[REDACTED]')
+    const encoded = encodeURIComponent(secret)
+    if (encoded !== secret) out = out.split(encoded).join('[REDACTED]')
+  }
+  out = out
+    .replace(/(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi, '$1 [REDACTED]')
+    .replace(/\b(?:sk|pk|key|pat|ghp|gho|xox[baprs])-[A-Za-z0-9_-]{8,}\b/g, '[REDACTED]')
+    .replace(/(https?:\/\/)([^/\s@:]+(?::[^/\s@]*)?)@/gi, '$1[REDACTED]@')
+    .replace(/([?&](?:api_?key|key|token|access_token|secret)=)[^&\s]+/gi, '$1[REDACTED]')
+  return out
+}
+
+function buildMinimalSafeEnv(hostEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { NO_COLOR: '1' }
+  const keep = [
+    'PATH',
+    'Path',
+    'PATHEXT',
+    'SystemRoot',
+    'SYSTEMROOT',
+    'WINDIR',
+    'ComSpec',
+    'COMSPEC',
+    'LANG',
+    'LC_ALL',
+    'SSL_CERT_FILE',
+    'NODE_EXTRA_CA_CERTS',
+    'NO_PROXY',
+    'no_proxy',
+  ]
+  for (const key of keep) {
+    const value = hostEnv[key]
+    if (typeof value === 'string' && value.length > 0) env[key] = value
+  }
+  return env
+}
+
+/**
+ * Resolve a trusted `omp` launch command without shell expansion or network paths.
+ * Custom override paths are restricted to canonicalized `omp` / `omp.exe` / valid
+ * npm `omp.cmd` shims so a renderer cannot redirect execution to arbitrary binaries.
+ */
+export async function resolveOmpLaunch(
+  overridePath?: string | null,
+  env = process.env,
+  platform = process.platform,
+): Promise<OmpLaunchSpec | null> {
+  const custom = overridePath?.trim()
+  if (custom) {
+    if (!isAbsolute(custom) || isNetworkPath(custom) || (await pathLinksToNetwork(custom))) return null
+    let real: string
+    try {
+      real = realpathSync(custom)
+    } catch {
+      return null
+    }
+    if (isNetworkPath(real) || !statSync(real, { throwIfNoEntry: false })?.isFile()) return null
+    if (!TRUSTED_OMP_BASENAMES.has(basename(real).toLowerCase())) return null
+    try {
+      const launched = cliLaunch(real, [], { env, platform })
+      return { command: launched.command, prefixArgs: launched.args, displayPath: real }
+    } catch {
+      return null
+    }
+  }
+
+  const discovered = findCli('omp', { env, platform })
+  if (discovered.kind === 'ready') {
+    try {
+      const launched = cliLaunch('omp', [], { env, platform })
+      return { command: launched.command, prefixArgs: launched.args, displayPath: discovered.path }
+    } catch {
+      // Fall through to standard install paths.
+    }
+  }
+
+  const home = homedir()
+  const extra =
+    platform === 'win32'
+      ? [env.LOCALAPPDATA && join(env.LOCALAPPDATA, 'omp', 'omp.exe'), join(home, 'AppData', 'Local', 'omp', 'omp.exe')]
+      : [join(home, '.local', 'bin', 'omp'), '/usr/local/bin/omp']
+  for (const candidate of extra) {
+    if (!candidate || isNetworkPath(candidate) || (await pathLinksToNetwork(candidate))) continue
+    let real: string
+    try {
+      real = realpathSync(candidate)
+    } catch {
+      continue
+    }
+    if (isNetworkPath(real)) continue
+    if (statSync(real, { throwIfNoEntry: false })?.isFile()) {
+      return { command: real, prefixArgs: [], displayPath: real }
+    }
+  }
+  return null
+}
+
+/** Synchronous discovery helper kept for simple path checks. */
+export function findOmpBinary(overridePath?: string | null, env = process.env, platform = process.platform): string | null {
+  const custom = overridePath?.trim()
+  if (custom) {
+    if (!isAbsolute(custom) || isNetworkPath(custom)) return null
+    let real: string
+    try {
+      real = realpathSync(custom)
+    } catch {
+      return null
+    }
+    if (isNetworkPath(real) || !TRUSTED_OMP_BASENAMES.has(basename(real).toLowerCase())) return null
+    return statSync(real, { throwIfNoEntry: false })?.isFile() ? real : null
+  }
+  const discovered = findCli('omp', { env, platform })
+  if (discovered.kind === 'ready') return discovered.path
+  const home = homedir()
+  const extra =
+    platform === 'win32'
+      ? [env.LOCALAPPDATA && join(env.LOCALAPPDATA, 'omp', 'omp.exe'), join(home, 'AppData', 'Local', 'omp', 'omp.exe')]
+      : [join(home, '.local', 'bin', 'omp'), '/usr/local/bin/omp']
+  for (const candidate of extra) {
+    if (!candidate || isNetworkPath(candidate)) continue
+    if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate
+  }
+  return null
+}
+
+/**
+ * Probe `omp --version` under a strictly isolated environment (no API key,
+ * no host credentials, no ambient proxy env). Failed or unrecognized binaries
+ * report `found: false`.
+ */
+export async function probeOmpBinary(overridePath?: string | null): Promise<DiscoveredOmp> {
+  const launch = await resolveOmpLaunch(overridePath)
+  if (!launch) return { found: false, path: null, version: null, launch: null }
+  const probeEnv: NodeJS.ProcessEnv = {
+    ...buildMinimalSafeEnv(),
+    ...(launch.command === process.execPath ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
+  }
+  const version = await new Promise<string | null>((resolve) => {
+    execFile(
+      launch.command,
+      [...launch.prefixArgs, '--version'],
+      {
+        env: probeEnv,
+        timeout: PROBE_TIMEOUT_MS,
+        windowsHide: true,
+        maxBuffer: 64 * 1024,
+      },
+      (error, stdout) => {
+        if (error) {
+          resolve(null)
+          return
+        }
+        const firstLine = stdout.trim().split(/\r?\n/)[0]?.trim() ?? ''
+        // Require a recognizable omp version string before trusting the executable.
+        resolve(/\bomp\b|^\d+\.\d+\.\d+/i.test(firstLine) ? firstLine : null)
+      },
+    )
+  })
+  if (!version) return { found: false, path: null, version: null, launch: null }
+  return { found: true, path: launch.displayPath, version, launch }
+}
+
+export interface MossBotModelResolution {
+  resolved: ResolvedMossBotModel | null
+  missingDedicatedId?: string
+}
+
+/**
+ * Resolve Moss Bot's provider. When a dedicated `mossBotProviderId` was explicitly
+ * selected and later removed, fail closed instead of silently redirecting traffic
+ * to a different provider.
+ */
+export function resolveMossBotModelDetailed(settings: Pick<Settings, 'languageProviderId' | 'mossBotProviderId'>): MossBotModelResolution {
+  const providers = listProviders()
+  if (settings.mossBotProviderId) {
+    const dedicated = providers.find((item) => item.id === settings.mossBotProviderId)
+    if (!dedicated) return { resolved: null, missingDedicatedId: settings.mossBotProviderId }
+    const secret = getProviderSecret(dedicated.id)
+    const apiKey = secret?.apiKey?.trim() ?? ''
+    const keyHash = createHash('sha256').update(apiKey).digest('hex').slice(0, 12)
+    const signature = JSON.stringify([dedicated.id, dedicated.kind, dedicated.baseUrl, dedicated.model, dedicated.temperature, keyHash])
+    return { resolved: { provider: dedicated, apiKey, followsMainModel: false, signature } }
+  }
+  if (!providers.length) return { resolved: null }
+  const provider = languageProvider(providers, settings.languageProviderId)
+  if (!provider) return { resolved: null }
+  const secret = getProviderSecret(provider.id)
+  const apiKey = secret?.apiKey?.trim() ?? ''
+  const keyHash = createHash('sha256').update(apiKey).digest('hex').slice(0, 12)
+  const signature = JSON.stringify([provider.id, provider.kind, provider.baseUrl, provider.model, provider.temperature, keyHash])
+  return { resolved: { provider, apiKey, followsMainModel: true, signature } }
+}
+
+export function resolveMossBotModel(settings: Pick<Settings, 'languageProviderId' | 'mossBotProviderId'>): ResolvedMossBotModel | null {
+  return resolveMossBotModelDetailed(settings).resolved
+}
+
+function ompApiFor(kind: AiProviderKind): string {
+  if (kind === 'anthropic') return 'anthropic-messages'
+  if (kind === 'gemini') return 'google-generative-ai'
+  return 'openai-completions'
+}
+
+function normalizeBaseUrl(kind: AiProviderKind, rawUrl: string): string {
+  let parsed: URL
+  try {
+    parsed = new URL(rawUrl)
+  } catch {
+    throw codedError('E_MOSS_BOT_URL', '模型服务地址格式无效')
+  }
+  if (parsed.username || parsed.password) {
+    throw codedError('E_MOSS_BOT_URL', 'Moss Bot 模型地址不能包含内嵌账号或密码，请使用 API Key 鉴权')
+  }
+  const trimmed = rawUrl.replace(/\/+$/, '')
+  if (kind === 'ollama') return trimmed.endsWith('/v1') ? trimmed : `${trimmed}/v1`
+  if (kind === 'openai' && /api\.deepseek\.com$/i.test(trimmed)) return `${trimmed}/v1`
+  return trimmed
+}
+
+function isDeepSeekModel(baseUrl: string, model: string): boolean {
+  return /deepseek/i.test(baseUrl) || /^deepseek/i.test(model)
+}
+
+function yamlString(value: string): string {
+  return JSON.stringify(value)
+}
+
+/**
+ * Render a zero-secret `models.yml` for isolated `omp`. `apiKey` names the
+ * environment variable (never the secret itself) so no key is written to disk.
+ */
+export function renderOmpModelsYml(provider: Pick<AiProviderInfo, 'kind' | 'baseUrl' | 'model' | 'name' | 'noImageInput'>): string {
+  const api = ompApiFor(provider.kind)
+  const baseUrl = normalizeBaseUrl(provider.kind, provider.baseUrl)
+  const deepseek = provider.kind === 'openai' && isDeepSeekModel(baseUrl, provider.model)
+  const supportsVision = !provider.noImageInput && provider.kind !== 'ollama'
+  const lines = [
+    'providers:',
+    `  ${OMP_PROVIDER_KEY}:`,
+    `    baseUrl: ${yamlString(baseUrl)}`,
+    `    apiKey: ${ENV_API_KEY_NAME}`,
+    `    api: ${api}`,
+    '    authHeader: true',
+    '    models:',
+    `      - id: ${yamlString(provider.model)}`,
+    `        name: ${yamlString(`${provider.name} (${provider.model})`)}`,
+    `        api: ${api}`,
+    `        reasoning: ${deepseek ? 'true' : 'false'}`,
+    '        input:',
+    '          - text',
+    ...(supportsVision ? ['          - image'] : []),
+    `        contextWindow: ${deepseek ? 1000000 : 128000}`,
+    `        maxTokens: ${deepseek ? 384000 : 16384}`,
+  ]
+  if (deepseek) {
+    lines.push(
+      '        compat:',
+      '          supportsStore: false',
+      '          supportsDeveloperRole: false',
+      '          supportsReasoningEffort: true',
+      '          supportsToolChoice: false',
+      '          maxTokensField: max_tokens',
+      '          thinkingFormat: openai',
+      '          reasoningContentField: reasoning_content',
+      '          requiresReasoningContentForToolCalls: true',
+      '          requiresAssistantContentForToolCalls: true',
+    )
+  }
+  return `${lines.join('\n')}\n`
+}
+
+export async function syncIsolatedOmpConfig(resolved: ResolvedMossBotModel): Promise<{
+  providerKey: string
+  modelId: string
+  agentDir: string
+  homeDir: string
+  tempDir: string
+  workspaceDir: string
+  sessionsDir: string
+}> {
+  if (resolved.provider.kind !== 'ollama' && !resolved.apiKey) {
+    throw codedError('E_MOSS_BOT_NO_KEY', `模型「${resolved.provider.name}」缺少 API Key，请在 设置 › 语言模型 中补充后再试`)
+  }
+  const rendered = renderOmpModelsYml(resolved.provider)
+  const agentDir = paths.mossBotOmpHome()
+  const homeDir = paths.mossBotHome()
+  const tempDir = paths.mossBotTemp()
+  const workspaceDir = paths.mossBotWorkspace()
+  const sessionsDir = paths.mossBotSessions()
+
+  // Serialize atomic writes to models.yml across concurrent Concierge/Worker starts.
+  const write = configWriteChain.then(async () => {
+    for (const dir of [agentDir, homeDir, tempDir, workspaceDir, sessionsDir]) {
+      mkdirSync(dir, { recursive: true })
+    }
+    await writeFileAtomic(join(agentDir, 'models.yml'), rendered)
+  })
+  configWriteChain = write.catch(() => undefined)
+  await write
+
+  return {
+    providerKey: OMP_PROVIDER_KEY,
+    modelId: resolved.provider.model,
+    agentDir,
+    homeDir,
+    tempDir,
+    workspaceDir,
+    sessionsDir,
+  }
+}
+
+/**
+ * Minimal allowlisted child environment for `omp`. Never inherits full
+ * `process.env`, host `~/.omp`, or ambient HTTP/HTTPS proxy credentials.
+ */
+export function buildIsolatedOmpEnv(
+  dirs: { agentDir: string; homeDir: string; tempDir: string },
+  apiKey: string,
+  kind: AiProviderKind,
+  hostEnv: NodeJS.ProcessEnv = process.env,
+  command?: string,
+): NodeJS.ProcessEnv {
+  const effectiveKey = apiKey || (kind === 'ollama' ? 'ollama-local' : '')
+  if (!effectiveKey) throw codedError('E_MOSS_BOT_NO_KEY', '缺少有效的模型 API Key')
+  return {
+    ...buildMinimalSafeEnv(hostEnv),
+    HOME: dirs.homeDir,
+    USERPROFILE: dirs.homeDir,
+    XDG_CONFIG_HOME: join(dirs.homeDir, '.config'),
+    XDG_DATA_HOME: join(dirs.homeDir, '.local', 'share'),
+    XDG_CACHE_HOME: join(dirs.homeDir, '.cache'),
+    TEMP: dirs.tempDir,
+    TMP: dirs.tempDir,
+    TMPDIR: dirs.tempDir,
+    PI_CODING_AGENT_DIR: dirs.agentDir,
+    [ENV_API_KEY_NAME]: effectiveKey,
+    ...(command && command === process.execPath ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
+  }
+}
+
+/** Lockdown CLI flags ensuring `omp` can only execute registered host tools. */
+export function buildOmpRpcArgs(input: {
+  providerKey: string
+  modelId: string
+  sessionDir: string
+  sessionId: string
+  systemPrompt: string
+}): string[] {
+  return [
+    '--mode',
+    'rpc',
+    '--provider',
+    input.providerKey,
+    '--model',
+    input.modelId,
+    '--thinking',
+    'off',
+    '--session-dir',
+    input.sessionDir,
+    '--session-id',
+    input.sessionId,
+    '--no-tools',
+    '--no-extensions',
+    '--no-skills',
+    '--no-rules',
+    '--no-context-files',
+    '--no-prewalk',
+    '--no-lsp',
+    '--no-pty',
+    '--no-title',
+    '--no-ui',
+    '--append-system-prompt',
+    input.systemPrompt,
+  ]
+}
