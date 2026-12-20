@@ -358,6 +358,27 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     expect(listStickyTemplates().find((t) => t.id === 'tpl-studio-gen')?.name).toBe('画面配方')
     expect(listStickyTemplates().find((t) => t.id === 'tpl-studio-gen')?.hidden).toBeUndefined()
     expect(listStickyTemplates().find((t) => t.id === 'tpl-studio-gen')?.hasOverride).toBeUndefined()
+    // Malformed persisted overrides do not crash listing, and colliding legacy custom IDs migrate deterministically.
+    writeFileSync(
+      paths.mossBotTemplates(),
+      JSON.stringify({
+        schemaVersion: 1,
+        templates: [{ id: 'tpl-training', name: '我的旧训练卡', badge: '旧训练', tone: 'warn', fields: [{ label: '备注' }] }],
+        builtinOverrides: {
+          'tpl-studio-gen': { name: '安全覆盖', description: null, tone: 'neon', fields: [{ label: 42 }, { label: '有效字段' }] },
+        },
+      }),
+      'utf8',
+    )
+    const recovered = listStickyTemplates()
+    const recoveredGen = recovered.find((t) => t.id === 'tpl-studio-gen')
+    expect(recoveredGen?.name).toBe('安全覆盖')
+    expect(recoveredGen?.tone).toBe('accent')
+    expect(recoveredGen?.fields.map((f) => f.label)).toEqual(['有效字段'])
+    const migrated = recovered.find((t) => t.name === '我的旧训练卡' && !t.builtin)
+    expect(migrated?.id).toMatch(/^tpl-custom-[0-9a-f]{8}$/)
+    await deleteStickyTemplate(migrated!.id)
+    await resetBuiltinTemplateOverride('tpl-studio-gen')
     const customUpsert = allEnabled.tools.find((t) => t.name === 'moss_bot_sticky_upsert')!
     await customUpsert.execute(
       {

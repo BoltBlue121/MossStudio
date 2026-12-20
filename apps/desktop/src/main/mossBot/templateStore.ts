@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs'
 import type { MossBotStickyTemplate, MossBotStickyTemplateField, MossBotStickyTone } from '@shared/mossBot'
 import { writeFileAtomic } from '../lib/atomicWrite'
@@ -292,28 +292,88 @@ interface StoredTemplates {
   builtinOverrides?: Record<string, BuiltinTemplateOverride>
 }
 
+const VALID_FIELD_TYPES = new Set(['text', 'textarea', 'tags', 'checklist'])
+
+function sanitizeFields(fields: unknown): MossBotStickyTemplateField[] {
+  if (!Array.isArray(fields)) return []
+  return fields
+    .filter(
+      (f): f is Record<string, unknown> => Boolean(f) && typeof f === 'object' && typeof (f as { label?: unknown }).label === 'string',
+    )
+    .map((f) => {
+      const label = (f.label as string).trim().slice(0, 60)
+      const placeholder = typeof f.placeholder === 'string' ? f.placeholder.trim().slice(0, 120) : ''
+      const fieldType =
+        typeof f.fieldType === 'string' && VALID_FIELD_TYPES.has(f.fieldType)
+          ? (f.fieldType as MossBotStickyTemplateField['fieldType'])
+          : undefined
+      const multiline = f.multiline === true || fieldType === 'textarea'
+      return {
+        label,
+        ...(placeholder ? { placeholder } : {}),
+        ...(multiline ? { multiline: true } : {}),
+        ...(fieldType ? { fieldType } : {}),
+      }
+    })
+    .filter((f) => f.label.length > 0)
+    .slice(0, 20)
+}
+
+function sanitizeOverride(raw: unknown): BuiltinTemplateOverride | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const r = raw as Record<string, unknown>
+  const out: BuiltinTemplateOverride = {}
+  if (typeof r.name === 'string' && r.name.trim()) out.name = r.name.trim().slice(0, 60)
+  if (typeof r.badge === 'string' && r.badge.trim()) out.badge = r.badge.trim().slice(0, 32)
+  if (typeof r.tone === 'string' && VALID_TONES.has(r.tone as MossBotStickyTone)) out.tone = r.tone as MossBotStickyTone
+  if (typeof r.description === 'string') out.description = r.description.trim().slice(0, 160)
+  if (typeof r.icon === 'string' && r.icon.trim()) out.icon = r.icon.trim().slice(0, 40)
+  if (typeof r.hidden === 'boolean') out.hidden = r.hidden
+  if (Array.isArray(r.fields)) out.fields = sanitizeFields(r.fields)
+  if (typeof r.defaultBody === 'string') out.defaultBody = r.defaultBody.slice(0, 10_000)
+  return Object.keys(out).length ? out : null
+}
+
+function migratedCustomId(originalId: string): string {
+  const digest = createHash('sha1').update(originalId).digest('hex').slice(0, 8)
+  return `tpl-custom-${digest}`
+}
+
 function readStore(): { templates: MossBotStickyTemplate[]; builtinOverrides: Record<string, BuiltinTemplateOverride> } {
   const file = paths.mossBotTemplates()
   if (!existsSync(file)) return { templates: [], builtinOverrides: {} }
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<StoredTemplates>
     if (parsed.schemaVersion === 1) {
-      const templates = Array.isArray(parsed.templates)
-        ? parsed.templates.filter(
-            (t): t is MossBotStickyTemplate =>
-              Boolean(t) &&
-              typeof t.id === 'string' &&
-              !PROTECTED_IDS.has(t.id) &&
-              typeof t.name === 'string' &&
-              typeof t.badge === 'string' &&
-              Array.isArray(t.fields),
-          )
-        : []
+      const templates: MossBotStickyTemplate[] = []
+      const seenIds = new Set<string>()
+      if (Array.isArray(parsed.templates)) {
+        for (const raw of parsed.templates) {
+          if (!raw || typeof raw !== 'object') continue
+          const t = raw as Partial<MossBotStickyTemplate>
+          if (typeof t.id !== 'string' || typeof t.name !== 'string' || typeof t.badge !== 'string' || !Array.isArray(t.fields)) continue
+          // Deterministically migrate any pre-existing custom template whose ID now collides with a built-in/legacy alias.
+          const id = PROTECTED_IDS.has(t.id) ? migratedCustomId(t.id) : t.id
+          if (seenIds.has(id)) continue
+          seenIds.add(id)
+          templates.push({
+            ...t,
+            id,
+            name: t.name,
+            badge: t.badge,
+            tone: typeof t.tone === 'string' && VALID_TONES.has(t.tone as MossBotStickyTone) ? (t.tone as MossBotStickyTone) : 'surface',
+            fields: sanitizeFields(t.fields),
+            category: 'custom',
+            builtin: false,
+          })
+        }
+      }
       const builtinOverrides: Record<string, BuiltinTemplateOverride> = {}
-      if (parsed.builtinOverrides && typeof parsed.builtinOverrides === 'object') {
+      if (parsed.builtinOverrides && typeof parsed.builtinOverrides === 'object' && !Array.isArray(parsed.builtinOverrides)) {
         for (const [id, raw] of Object.entries(parsed.builtinOverrides)) {
-          if (!BUILTIN_IDS.has(id) || !raw || typeof raw !== 'object') continue
-          builtinOverrides[id] = raw
+          if (!BUILTIN_IDS.has(id)) continue
+          const safe = sanitizeOverride(raw)
+          if (safe) builtinOverrides[id] = safe
         }
       }
       return { templates, builtinOverrides }
@@ -341,31 +401,13 @@ async function writeStore(
   await writeFileAtomic(paths.mossBotTemplates(), JSON.stringify(payload, null, 2))
 }
 
-function sanitizeFields(fields: readonly MossBotStickyTemplateField[]): MossBotStickyTemplateField[] {
-  return fields
-    .map((f) => ({
-      label: f.label.trim().slice(0, 60),
-      ...(f.placeholder?.trim() ? { placeholder: f.placeholder.trim().slice(0, 120) } : {}),
-      ...(f.multiline || f.fieldType === 'textarea' ? { multiline: true } : {}),
-      ...(f.fieldType ? { fieldType: f.fieldType } : {}),
-    }))
-    .filter((f) => f.label.length > 0)
-    .slice(0, 20)
-}
-
 function applyBuiltinOverride(base: MossBotStickyTemplate, override?: BuiltinTemplateOverride): MossBotStickyTemplate {
   const cloned: MossBotStickyTemplate = { ...base, fields: base.fields.map((f) => ({ ...f })) }
-  if (!override || !Object.keys(override).length) return cloned
+  const safe = sanitizeOverride(override)
+  if (!safe) return cloned
   return {
     ...cloned,
-    ...(override.name?.trim() ? { name: override.name.trim().slice(0, 60) } : {}),
-    ...(override.badge?.trim() ? { badge: override.badge.trim().slice(0, 32) } : {}),
-    ...(override.tone && VALID_TONES.has(override.tone) ? { tone: override.tone } : {}),
-    ...(override.description !== undefined ? { description: override.description.trim().slice(0, 160) } : {}),
-    ...(override.icon?.trim() ? { icon: override.icon.trim().slice(0, 40) } : {}),
-    ...(override.hidden !== undefined ? { hidden: Boolean(override.hidden) } : {}),
-    ...(Array.isArray(override.fields) ? { fields: sanitizeFields(override.fields) } : {}),
-    ...(override.defaultBody !== undefined ? { defaultBody: override.defaultBody.slice(0, 10_000) } : {}),
+    ...safe,
     hasOverride: true,
   }
 }
