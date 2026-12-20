@@ -241,7 +241,18 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
     writeStorage(ASSISTANT_MODE_KEY, mode)
   }
   const [widths, setWidths] = useState(initialWidths)
-  const [botDetailsCollapsed, setBotDetailsCollapsed] = useState(false)
+  // In Bot mode, the left details sidebar starts collapsed and auto-pops open when clicking a canvas card.
+  const [botLeftPinned, setBotLeftPinned] = useState(false)
+  const [botLeftAutoOpen, setBotLeftAutoOpen] = useState(false)
+  const botDetailsCollapsed = botActive && !botLeftPinned && !botLeftAutoOpen
+  const [prevBotModeForSidebar, setPrevBotModeForSidebar] = useState(botActive)
+  if (botActive !== prevBotModeForSidebar) {
+    setPrevBotModeForSidebar(botActive)
+    if (botActive) {
+      setBotLeftPinned(false)
+      setBotLeftAutoOpen(false)
+    }
+  }
   const animationsOn = useUiAnimationEnabled()
   const [viewer, setViewer] = useState<{ canvasId: string; index: number } | null>(null)
   const [adapterPickerOpen, setAdapterPickerOpen] = useState(false)
@@ -1164,7 +1175,14 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
                 size="xs"
                 aria-pressed={!botDetailsCollapsed}
                 data-bot-toggle-details
-                onClick={() => setBotDetailsCollapsed((value) => !value)}
+                onClick={() => {
+                  if (botDetailsCollapsed) {
+                    setBotLeftPinned(true)
+                  } else {
+                    setBotLeftPinned(false)
+                    setBotLeftAutoOpen(false)
+                  }
+                }}
                 className="no-drag ml-1"
               >
                 {botDetailsCollapsed ? (
@@ -1219,7 +1237,14 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
               <span className="size-1.5 rounded-full bg-accent" aria-hidden="true" />
               窗口详情 · 与 Bot 同步
             </span>
-            <IconButton label="收起窗口详情" className="size-7 text-ink" onClick={() => setBotDetailsCollapsed(true)}>
+            <IconButton
+              label="收起窗口详情"
+              className="size-7 text-ink"
+              onClick={() => {
+                setBotLeftPinned(false)
+                setBotLeftAutoOpen(false)
+              }}
+            >
               <PanelLeftClose className="size-3.5" strokeWidth={1.6} />
             </IconButton>
           </div>
@@ -1298,7 +1323,23 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
         </div>
       </StudioSidebar>
 
-      <main aria-label="画布" data-moss-bot-board={botActive || undefined} className="min-w-120 flex-1">
+      <main
+        aria-label="画布"
+        data-moss-bot-board={botActive || undefined}
+        onPointerDownCapture={(event) => {
+          if (!botActive || botWorkspace?.isLinking) return
+          const target = event.target as HTMLElement | null
+          if (!target || target.closest('[data-board-ui]')) return
+          if (target.closest('[data-canvas-card]')) setBotLeftAutoOpen(true)
+        }}
+        className={cn('relative min-w-120 flex-1 overflow-hidden', botActive && 'studio-notebook-page my-2.5 ml-3 rounded-l-2xl')}
+      >
+        {botActive ? (
+          <>
+            <div aria-hidden="true" className="studio-notebook-margin pointer-events-none absolute inset-0 z-10" />
+            <div aria-hidden="true" className="studio-notebook-spine pointer-events-none absolute inset-y-0 right-0 z-10 w-8" />
+          </>
+        ) : null}
         {shown && settings?.externalImageEditEnabled === true && edit?.session === project.sessionKey && (
           <ImageEditDialog key={edit.path} path={edit.path} project={project} onClose={() => setEdit(null)} />
         )}
@@ -1313,7 +1354,14 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
           onSendCanvasToBot={botActive ? botWorkspace?.onSendCanvasToBot : undefined}
           onInterceptCardSelect={botActive ? botWorkspace?.onInterceptCardSelect : undefined}
           extraFitBounds={botActive ? botWorkspace?.extraFitBounds : undefined}
-          onBoardBackgroundClick={botActive ? botWorkspace?.onBoardBackgroundClick : undefined}
+          onBoardBackgroundClick={
+            botActive
+              ? () => {
+                  setBotLeftAutoOpen(false)
+                  botWorkspace?.onBoardBackgroundClick()
+                }
+              : undefined
+          }
           toolHubEnabled={shown && project.loaded && settings?.toolHubEnabled === true}
           onOpenGbc={() => setActivePanelId('gbc')}
           projectKey={String(project.sessionKey)}
@@ -1334,7 +1382,10 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
           }}
           selectedRegionId={selectedRegionId}
           onSelectRegion={setSelectedRegionId}
-          onSelectCanvas={(id) => project.select(id)}
+          onSelectCanvas={(id) => {
+            if (botActive) setBotLeftAutoOpen(true)
+            project.select(id)
+          }}
           onMoveCanvas={(id, x, y) => project.updateCanvas(id, { x, y })}
           onChangeLayers={changeLayers}
           onUnderlay={(canvasId, pick) =>
@@ -1445,10 +1496,10 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
             cabinAnimating && 'studio-bot-cabin-animating',
             rightPanelsOpen && 'studio-bot-cabin-overlay',
             botCabinOpen
-              ? 'my-2.5 mr-2.5 h-[calc(100%-20px)] min-w-60 translate-x-0 rounded-2xl bg-surface opacity-100 shadow-float'
+              ? 'my-2.5 mr-2.5 h-[calc(100%-20px)] min-w-60 translate-x-0 rounded-r-2xl bg-surface opacity-100 shadow-float'
               : cabinAnimating
-                ? 'pointer-events-none my-0 mr-0 h-full min-w-0 translate-x-10 rounded-2xl bg-surface opacity-0'
-                : 'pointer-events-none my-0 mr-0 h-full min-w-0 translate-x-0 rounded-2xl bg-surface opacity-0',
+                ? 'pointer-events-none my-0 mr-0 h-full min-w-0 translate-x-10 rounded-r-2xl bg-surface opacity-0'
+                : 'pointer-events-none my-0 mr-0 h-full min-w-0 translate-x-0 rounded-r-2xl bg-surface opacity-0',
           )}
           style={{ flex: botCabinOpen ? `0 1 ${widths.bot}px` : '0 0 0px', '--bot-cabin-width': `${widths.bot}px` } as React.CSSProperties}
         >

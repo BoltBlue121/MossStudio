@@ -149,17 +149,17 @@
   transition-delay: 60ms;
 }
 
-/* Whole-workspace cutscene when switching between /studio and /moss-bot (~520ms, zero blocking). */
+/* Whole-workspace 3D book-page flip cutscene when switching between /studio and /moss-bot (~600ms, zero blocking). */
 .studio-stage-to-bot,
 .studio-stage-to-studio {
   transform-origin: center center;
-  animation: studio-stage-breath 480ms var(--bot-ease) both;
+  animation: studio-stage-breath 560ms var(--bot-ease) both;
 }
 
 @keyframes studio-stage-breath {
   0% {
-    transform: scale(0.982);
-    opacity: 0.92;
+    transform: scale(0.986);
+    opacity: 0.94;
   }
   100% {
     transform: scale(1);
@@ -167,61 +167,156 @@
   }
 }
 
-.studio-iris-to-bot {
-  background: radial-gradient(circle at 0% 18%, var(--accent-soft) 0%, var(--accent-soft) 55%, transparent 100%);
-  animation: studio-iris-expand 520ms var(--bot-ease) both;
+.studio-page-turn-stage {
+  perspective: 1800px;
 }
 
-@keyframes studio-iris-expand {
+.studio-page-turn-backdrop-bot {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--ink) 8%, transparent) 49%,
+    color-mix(in srgb, var(--accent-soft) 80%, transparent) 51%,
+    transparent 100%
+  );
+  animation: studio-page-backdrop-fade 600ms var(--bot-ease) both;
+}
+
+.studio-page-turn-backdrop-studio {
+  background: linear-gradient(
+    270deg,
+    transparent 0%,
+    color-mix(in srgb, var(--ink) 8%, transparent) 49%,
+    var(--well) 51%,
+    transparent 100%
+  );
+  animation: studio-page-backdrop-fade 600ms var(--bot-ease) both;
+}
+
+@keyframes studio-page-backdrop-fade {
   0% {
-    clip-path: circle(0% at 0% 18%);
-    opacity: 0.95;
+    opacity: 0;
   }
-  65% {
-    clip-path: circle(155% at 0% 18%);
-    opacity: 0.52;
+  25% {
+    opacity: 0.9;
   }
   100% {
-    clip-path: circle(155% at 0% 18%);
     opacity: 0;
   }
 }
 
-.studio-iris-to-studio {
-  background: radial-gradient(circle at 0% 18%, var(--well-strong) 0%, var(--well) 55%, transparent 100%);
-  animation: studio-iris-contract 520ms var(--bot-ease) both;
+.studio-page-flip-sheet-bot {
+  transform-origin: left center;
+  backface-visibility: hidden;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--well-strong) 85%, transparent) 0%,
+    var(--surface) 14%,
+    var(--panel) 88%,
+    var(--well) 100%
+  );
+  box-shadow: var(--shadow-float);
+  animation: studio-page-flip-forward 600ms var(--bot-ease) both;
 }
 
-@keyframes studio-iris-contract {
+@keyframes studio-page-flip-forward {
   0% {
-    clip-path: circle(155% at 0% 18%);
-    opacity: 0.65;
+    transform: rotateY(0deg);
+    opacity: 0.92;
+  }
+  45% {
+    transform: rotateY(-78deg);
+    opacity: 0.85;
   }
   100% {
-    clip-path: circle(0% at 0% 18%);
+    transform: rotateY(-165deg);
     opacity: 0;
   }
+}
+
+.studio-page-flip-sheet-studio {
+  transform-origin: right center;
+  backface-visibility: hidden;
+  background: linear-gradient(
+    270deg,
+    color-mix(in srgb, var(--well-strong) 85%, transparent) 0%,
+    var(--surface) 14%,
+    var(--panel) 88%,
+    var(--well) 100%
+  );
+  box-shadow: var(--shadow-float);
+  animation: studio-page-flip-back 600ms var(--bot-ease) both;
+}
+
+@keyframes studio-page-flip-back {
+  0% {
+    transform: rotateY(0deg);
+    opacity: 0.92;
+  }
+  45% {
+    transform: rotateY(78deg);
+    opacity: 0.85;
+  }
+  100% {
+    transform: rotateY(165deg);
+    opacity: 0;
+  }
+}
+
+/* Open creative notebook paper spread for Bot mode (pure theme tokens, zero borders, zero hex). */
+.studio-notebook-page {
+  background-color: var(--panel);
+  box-shadow:
+    -3px 0 0 var(--surface),
+    -6px 0 0 var(--well-strong),
+    -9px 0 0 var(--panel),
+    var(--shadow-float);
+}
+
+.studio-notebook-margin {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    transparent 52px,
+    color-mix(in srgb, var(--accent) 22%, transparent) 52px,
+    color-mix(in srgb, var(--accent) 22%, transparent) 53.5px,
+    transparent 53.5px
+  );
+}
+
+.studio-notebook-spine {
+  background: linear-gradient(270deg, color-mix(in srgb, var(--ink) 12%, transparent) 0%, transparent 100%);
+}
+
+.studio-sticky-note {
+  box-shadow:
+    0 1px 2px color-mix(in srgb, var(--ink) 8%, transparent),
+    0 4px 12px color-mix(in srgb, var(--ink) 6%, transparent);
+}
+
+.studio-sticky-note:hover {
+  box-shadow: var(--shadow-float);
 }
 
 .studio-cutscene-emblem {
-  animation: studio-cutscene-emblem 520ms var(--bot-ease) both;
+  animation: studio-cutscene-emblem 600ms var(--bot-ease) both;
 }
 
 @keyframes studio-cutscene-emblem {
   0% {
-    transform: scale(0.86) translateY(12px);
+    transform: scale(0.88) translateY(12px);
     opacity: 0;
   }
   26% {
     transform: scale(1) translateY(0);
     opacity: 1;
   }
-  64% {
+  68% {
     transform: scale(1) translateY(0);
     opacity: 1;
   }
   100% {
-    transform: scale(1.04) translateY(-8px);
+    transform: scale(1.03) translateY(-8px);
     opacity: 0;
   }
 }
@@ -249,8 +344,10 @@ html[data-ui-animation='off']
     .studio-bot-pulse,
     .studio-stage-to-bot,
     .studio-stage-to-studio,
-    .studio-iris-to-bot,
-    .studio-iris-to-studio,
+    .studio-page-turn-backdrop-bot,
+    .studio-page-turn-backdrop-studio,
+    .studio-page-flip-sheet-bot,
+    .studio-page-flip-sheet-studio,
     .studio-cutscene-emblem
   ) {
   animation: none;
@@ -279,8 +376,10 @@ html[data-ui-animation='off']
       .studio-bot-pulse,
       .studio-stage-to-bot,
       .studio-stage-to-studio,
-      .studio-iris-to-bot,
-      .studio-iris-to-studio,
+      .studio-page-turn-backdrop-bot,
+      .studio-page-turn-backdrop-studio,
+      .studio-page-flip-sheet-bot,
+      .studio-page-flip-sheet-studio,
       .studio-cutscene-emblem
     ) {
     animation: none;
