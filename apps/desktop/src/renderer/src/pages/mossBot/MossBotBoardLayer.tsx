@@ -1,8 +1,7 @@
-import { CheckSquare, Eye, EyeOff, Image as ImageIcon, Plus, SlidersHorizontal, Sparkles, StickyNote, X } from 'lucide-react'
+import { Bot, CheckSquare, Eye, EyeOff, Image as ImageIcon, Plus, SlidersHorizontal, Sparkles, StickyNote, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { MossBotBoard, MossBotStickyCard, MossBotStickyKind, MossBotStickyTemplate } from '@shared/mossBot'
 import type { ProjectCanvas } from '@shared/types'
-import { Presence } from '../../components/motion'
 import { Popover } from '../../components/common/Popover'
 import { Button, IconButton } from '../../components/ui'
 import { cardRect, type Rect } from '../studio/boardLayout'
@@ -43,17 +42,22 @@ export function BotBoardToolbar({
   const [templateMenuOpen, setTemplateMenuOpen] = useState(false)
 
   return (
-    <Presence
-      open={open}
-      preset="toast"
+    <div
       data-board-ui
-      className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex flex-col items-center gap-2 px-4"
+      data-open={open ? 'true' : 'false'}
+      aria-hidden={!open || undefined}
+      inert={!open}
+      className={
+        open
+          ? 'studio-bot-dock pointer-events-none absolute inset-x-0 bottom-4 z-20 flex translate-y-0 scale-100 flex-col items-center gap-2 px-4 opacity-100'
+          : 'studio-bot-dock pointer-events-none absolute inset-x-0 bottom-4 z-20 flex translate-y-7 scale-[0.94] flex-col items-center gap-2 px-4 opacity-0'
+      }
     >
       {linkingFromId ? (
         <div
           data-board-ui
           data-sticky-link-banner
-          className="pointer-events-auto flex items-center gap-2 rounded-xl bg-raised px-3 py-1.5 shadow-float"
+          className="pointer-events-auto flex items-center gap-2 rounded-2xl bg-surface px-3 py-1.5 shadow-float"
         >
           <span className="text-caption text-ink">点击另一张便利贴或画布卡片即可建立或断开连线</span>
           <Button size="xs" tone="ghost" onClick={onCancelLink}>
@@ -67,8 +71,11 @@ export function BotBoardToolbar({
         aria-label="便利贴工具"
         data-board-ui
         data-bot-board-toolbar
-        className="pointer-events-auto flex items-center gap-1 rounded-xl bg-raised px-2 py-1.5 shadow-float"
+        className="pointer-events-auto flex items-center gap-1 rounded-2xl bg-surface px-2.5 py-1.5 shadow-float"
       >
+        <span aria-hidden="true" className="mr-0.5 flex size-6 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
+          <Bot className="size-3.5" strokeWidth={1.7} />
+        </span>
         <Button size="xs" tone="ghost" onClick={() => onAddQuickCard('note')} data-add-sticky="note">
           <StickyNote className="size-3.5" strokeWidth={1.6} />
           便利贴
@@ -91,8 +98,15 @@ export function BotBoardToolbar({
           role="dialog"
           label="自定义便利贴模板"
           trigger={({ toggle, ...triggerProps }) => (
-            <Button {...triggerProps} size="xs" tone="ghost" onClick={toggle} data-add-sticky="custom">
-              <SlidersHorizontal className="size-3.5" strokeWidth={1.6} />
+            <Button
+              {...triggerProps}
+              size="xs"
+              tone="ghost"
+              className="bg-accent-soft text-ink enabled:hover:bg-well"
+              onClick={toggle}
+              data-add-sticky="custom"
+            >
+              <SlidersHorizontal className="size-3.5 text-accent" strokeWidth={1.6} />
               自定义
             </Button>
           )}
@@ -148,7 +162,7 @@ export function BotBoardToolbar({
           <span>{stickiesVisible ? `显隐 ${stickyCount}` : `已隐藏 ${stickyCount}`}</span>
         </Button>
       </div>
-    </Presence>
+    </div>
   )
 }
 
@@ -291,7 +305,7 @@ export function BotBoardWorld({
       data-visible={stickiesVisible ? 'true' : 'false'}
       aria-hidden={!stickiesVisible || undefined}
       inert={!stickiesVisible}
-      className={stickiesVisible ? 'studio-bot-world opacity-100' : 'studio-bot-world pointer-events-none opacity-0'}
+      className={stickiesVisible ? 'studio-bot-world scale-100 opacity-100' : 'studio-bot-world pointer-events-none scale-[0.96] opacity-0'}
     >
       <svg className="pointer-events-none absolute left-0 top-0 z-0 overflow-visible" width={1} height={1} aria-hidden="true">
         {board.links.map((link) => {

@@ -226,19 +226,23 @@ export function Board(props: BoardProps): React.JSX.Element {
    */
   const viewRef = useRef(view)
   const world = useRef<HTMLDivElement>(null)
-  const dotPatternRef = useRef<SVGPatternElement>(null)
+  const dotMinorRef = useRef<SVGPatternElement>(null)
+  const dotMajorRef = useRef<SVGPatternElement>(null)
   const syncDotGrid = useCallback((next: View): void => {
-    const pattern = dotPatternRef.current
-    if (!pattern) return
-    // Keep fractional spacing (halving/doubling only at octave bounds) so dots stay world-aligned across zoom levels.
+    // Keep fractional spacing (doubling only below 16px) so dual-scale blueprint dots stay world-aligned at every zoom.
     let spacing = 28 * next.zoom
     while (spacing < 16) spacing *= 2
-    const offsetX = ((next.pan.x % spacing) + spacing) % spacing
-    const offsetY = ((next.pan.y % spacing) + spacing) % spacing
-    pattern.setAttribute('width', String(spacing))
-    pattern.setAttribute('height', String(spacing))
-    pattern.setAttribute('x', String(offsetX))
-    pattern.setAttribute('y', String(offsetY))
+    const apply = (pattern: SVGPatternElement | null, step: number): void => {
+      if (!pattern) return
+      const offsetX = ((next.pan.x % step) + step) % step
+      const offsetY = ((next.pan.y % step) + step) % step
+      pattern.setAttribute('width', String(step))
+      pattern.setAttribute('height', String(step))
+      pattern.setAttribute('x', String(offsetX))
+      pattern.setAttribute('y', String(offsetY))
+    }
+    apply(dotMinorRef.current, spacing)
+    apply(dotMajorRef.current, spacing * 4)
   }, [])
   /** Who draws from the live view without re-rendering (the minimap). */
   const viewListeners = useRef(new Set<() => void>())
@@ -1260,6 +1264,11 @@ export function Board(props: BoardProps): React.JSX.Element {
       onPaste={onPaste}
       onContextMenu={openMenu}
     >
+      <div
+        aria-hidden="true"
+        data-bot-aura
+        className={cn('studio-bot-aura pointer-events-none absolute inset-0', props.botMode ? 'opacity-100' : 'opacity-0')}
+      />
       <svg
         aria-hidden="true"
         data-bot-dot-grid
@@ -1267,11 +1276,15 @@ export function Board(props: BoardProps): React.JSX.Element {
         className={cn('studio-bot-grid pointer-events-none absolute inset-0 size-full', props.botMode ? 'opacity-100' : 'opacity-0')}
       >
         <defs>
-          <pattern ref={dotPatternRef} id="studio-bot-dots" width={28} height={28} patternUnits="userSpaceOnUse">
-            <circle cx={2} cy={2} r={1.35} fill="var(--well-strong)" />
+          <pattern ref={dotMinorRef} id="studio-bot-dots-minor" width={28} height={28} patternUnits="userSpaceOnUse">
+            <circle cx={2} cy={2} r={1.35} fill="var(--ink-3)" fillOpacity={0.32} />
+          </pattern>
+          <pattern ref={dotMajorRef} id="studio-bot-dots-major" width={112} height={112} patternUnits="userSpaceOnUse">
+            <circle cx={2} cy={2} r={2.1} fill="var(--ink-3)" fillOpacity={0.48} />
           </pattern>
         </defs>
-        <rect width="100%" height="100%" fill="url(#studio-bot-dots)" />
+        <rect width="100%" height="100%" fill="url(#studio-bot-dots-minor)" />
+        <rect width="100%" height="100%" fill="url(#studio-bot-dots-major)" />
       </svg>
       <Toolbar
         tool={props.tool}

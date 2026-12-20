@@ -220,8 +220,8 @@ export function MossBotChat({
 
   const content = (
     <>
-      {/* Top bar — soft tonal accent surface distinguishes Bot partner panel */}
-      <header data-moss-bot-header className="flex shrink-0 items-center gap-1.5 bg-accent-soft px-3 py-2.5 text-ink">
+      {/* Top bar — unmistakable tonal Bot partner header */}
+      <header data-moss-bot-header className="flex shrink-0 items-center gap-2 bg-accent-soft px-3 py-3 text-ink">
         {isWorker ? (
           <>
             <IconButton label="返回 Moss Bot" className="size-7 text-ink" onClick={() => onSelectThread('th_main')}>
@@ -234,9 +234,16 @@ export function MossBotChat({
           </>
         ) : (
           <>
-            <Bot className="size-4 shrink-0 text-accent" strokeWidth={1.7} aria-hidden="true" />
-            <span className="text-control font-semibold text-ink">Moss Bot</span>
-            <StatusDot status={runtimeDot} />
+            <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-accent text-on-accent" aria-hidden="true">
+              <Bot className="size-4" strokeWidth={1.7} />
+            </span>
+            <div className="flex min-w-0 flex-col">
+              <div className="flex items-center gap-1.5">
+                <span className="truncate text-control font-semibold leading-tight text-ink">Moss Bot</span>
+                <StatusDot status={runtimeDot} />
+              </div>
+              <span className="truncate text-micro leading-tight text-ink-2">自由共创伙伴</span>
+            </div>
             <div className="flex-1" />
             <Popover
               align="end"
@@ -418,7 +425,7 @@ export function MossBotChat({
                 data-moss-bot-message={message.role}
                 className={cn(
                   'flex flex-col gap-1.5 rounded-xl px-3 py-2.5',
-                  isUser ? 'ml-6 bg-accent-soft text-ink' : 'mr-2 bg-surface text-ink',
+                  isUser ? 'ml-6 bg-accent-soft text-ink' : width === undefined ? 'mr-2 bg-well text-ink' : 'mr-2 bg-surface text-ink',
                 )}
               >
                 {message.attachments?.length ? (
@@ -601,7 +608,7 @@ export function MossBotChat({
 
   if (width === undefined) {
     return (
-      <div data-moss-bot-chat className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-panel">
+      <div data-moss-bot-chat className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-surface">
         {content}
       </div>
     )

@@ -6,11 +6,12 @@ import { cliGpuUuids, generationGpus } from '@shared/bundleFit'
 import { MAX_QUEUED_RUNS, activeCanvasBranchIds, blockedCanvasIds } from '@shared/canvasJobBranch'
 import { Events, Ipc } from '@shared/channels'
 import { Bot, PanelLeftClose, PanelLeftOpen, ScanLine, Sparkles } from 'lucide-react'
-import { Presence } from '../../components/motion'
-import { Button, StatusDot, useToast } from '../../components/ui'
+import { useUiAnimationEnabled } from '../../components/motion'
+import { Button, IconButton, StatusDot, cn, useToast } from '../../components/ui'
 import { TitlebarPortal } from '../../components/shell/Titlebar'
 import { AdapterPicker } from '../../components/studio/AdapterPicker'
 import { loraProfileStore, recommendedStrength, useLoraProfiles } from '../../components/studio/loraProfilesClient'
+import { StudioDivider } from '../../components/studio/StudioDivider'
 import { StudioSidebar } from '../../components/studio/StudioSidebar'
 import { installStudioToolBridge, registerStudioTools, type AddedLayer, type LayerBox, type StudioToolApi } from '../../lib/agentTools'
 import { call, onEvent } from '../../lib/api'
@@ -102,6 +103,7 @@ import { createExternalSteps, externalFocusMessage, externalFocusOf, useStudioPr
 import { LOCAL_HOST_ID, registerStudioCapabilities, type StudioCapabilityDeps } from './studioCapabilities'
 import { ownsUndoKey } from './history'
 import { usePictureRegions } from './usePictureRegions'
+import { BotModeTransition, type BotModeTransitionDirection } from '../mossBot/BotModeTransition'
 import { useMossBotWorkspace } from '../mossBot/useMossBotWorkspace'
 
 const BUNDLE_KEY = 'mossstudio.modelBundleId'
@@ -240,6 +242,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
   }
   const [widths, setWidths] = useState(initialWidths)
   const [botDetailsCollapsed, setBotDetailsCollapsed] = useState(false)
+  const animationsOn = useUiAnimationEnabled()
   const [viewer, setViewer] = useState<{ canvasId: string; index: number } | null>(null)
   const [adapterPickerOpen, setAdapterPickerOpen] = useState(false)
   // 从作品选择: the input a picture from 作品 goes into.
@@ -1086,9 +1089,63 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
   }
   const viewerCanvas = viewer ? (project.canvases.find((canvas) => canvas.id === viewer.canvasId) ?? null) : null
   const viewerJob = viewerCanvas?.jobId ? jobs.find((job) => job.id === viewerCanvas.jobId) : undefined
+  const botCabinOpen = botActive && Boolean(botWorkspace) && !gbcOpen
+  const [cabinAnimating, setCabinAnimating] = useState(false)
+  const [prevCabinOpen, setPrevCabinOpen] = useState(botCabinOpen)
+  if (botCabinOpen !== prevCabinOpen) {
+    setPrevCabinOpen(botCabinOpen)
+    if (animationsOn) setCabinAnimating(true)
+  }
+  useEffect(() => {
+    if (!cabinAnimating) return
+    const timer = window.setTimeout(() => setCabinAnimating(false), 420)
+    return () => window.clearTimeout(timer)
+  }, [cabinAnimating, botCabinOpen])
+  const showCabinContent = botCabinOpen || cabinAnimating
+  const rightPanelsOpen = !botCabinOpen && (gbcOpen || assistantOpen)
+
+  // Whole-workspace cutscene on genuine /studio <-> /moss-bot toggles (never on cold load or reduced motion).
+  const [modeCutscene, setModeCutscene] = useState<{ direction: BotModeTransitionDirection; nonce: number } | null>(null)
+  const cutsceneNonceRef = useRef(0)
+  const prevBotActiveRef = useRef<boolean | null>(null)
+  useEffect(() => {
+    if (!animationsOn) setModeCutscene(null)
+  }, [animationsOn])
+  useEffect(() => {
+    if (!settings || !project.loaded) return
+    if (prevBotActiveRef.current === null) {
+      prevBotActiveRef.current = botActive
+      return
+    }
+    if (prevBotActiveRef.current !== botActive) {
+      const direction: BotModeTransitionDirection = botActive ? 'to-bot' : 'to-studio'
+      prevBotActiveRef.current = botActive
+      if (animationsOn) {
+        cutsceneNonceRef.current += 1
+        setModeCutscene({ direction, nonce: cutsceneNonceRef.current })
+      }
+    }
+  }, [animationsOn, botActive, project.loaded, settings])
+  const clearModeCutscene = useCallback(() => setModeCutscene(null), [])
 
   return (
-    <div ref={root} data-moss-bot-page={botActive || undefined} className="studio-workbench relative flex h-full min-h-0 bg-board">
+    <div
+      ref={root}
+      data-moss-bot-page={botActive || undefined}
+      className={cn(
+        'studio-workbench relative flex h-full min-h-0 overflow-clip bg-board',
+        modeCutscene?.direction === 'to-bot' && 'studio-stage-to-bot',
+        modeCutscene?.direction === 'to-studio' && 'studio-stage-to-studio',
+      )}
+    >
+      <div
+        aria-hidden="true"
+        data-bot-accent-bar
+        className={cn(
+          'studio-bot-accent-bar pointer-events-none absolute inset-x-0 top-0 z-30 h-[3px] bg-accent',
+          botActive ? 'scale-x-100 opacity-100' : 'scale-x-0 opacity-0',
+        )}
+      />
       {shown && project.loaded ? (
         <TitlebarPortal>
           <ProjectSwitcher project={project} />
@@ -1152,79 +1209,93 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
         side="left"
         label="生成设置"
         width={widths.left}
+        floating={botActive}
         collapsed={botActive && botDetailsCollapsed}
         onWidthChange={(left) => setWidths((value) => ({ ...value, left }))}
       >
-        <ParamsPanel
-          canvas={selected}
-          regionCount={selected?.layers.length ?? 0}
-          catalog={catalog}
-          bundle={bundle}
-          workerModels={
-            workerHost
-              ? {
-                  models: workerModels.inventory?.models ?? [],
-                  unsupported: workerModels.inventory?.unsupported,
-                  loading: workerModels.loading,
-                  error: workerModels.error,
-                  reload: workerModels.reload,
-                }
-              : null
-          }
-          workerAdapters={workerHost ? workerAdapters : undefined}
-          settings={settings}
-          gpuInventory={gpuInventory}
-          hosts={hosts}
-          remoteHostId={remoteHostId}
-          onRemoteHostChange={selectRemoteHost}
-          blockers={panelBlockers}
-          waiting={waiting}
-          prompt={selected ? (readiness.prompt ?? null) : null}
-          blocked={selectedBlocked}
-          going={selectedGoing}
-          queued={selectedQueued}
-          full={selectedFull}
-          onChange={changeSelected}
-          onPickBundle={(id) => {
-            // A few-step model (Turbo / Heal) brings its own steps and CFG.
-            const from = bundle.bundle
-            if (workerHost) {
-              const item = workerModels.inventory?.models.find((model) => model.id === id)
-              const to = item ? workerModelBundles([item])[0] : undefined
-              const over = canvasModelForWorkerPick(item, catalog, selected?.modelBundleId)
-              changeSelected((canvas) => ({ ...canvas, ...samplingForBundle(canvas, from, to), modelBundleId: over }))
-              const picks = new Map(workerPicks)
-              if (id) picks.set(workerHost.id, { id, over })
-              else picks.delete(workerHost.id)
-              setWorkerPicks(picks)
-              writeStorage(WORKER_MODEL_KEY, JSON.stringify(Object.fromEntries(picks)))
-              return
+        {botActive ? (
+          <div data-bot-left-header className="flex shrink-0 items-center justify-between bg-well px-3 py-2">
+            <span className="inline-flex items-center gap-1.5 text-caption font-medium text-ink">
+              <span className="size-1.5 rounded-full bg-accent" aria-hidden="true" />
+              窗口详情 · 与 Bot 同步
+            </span>
+            <IconButton label="收起窗口详情" className="size-7 text-ink" onClick={() => setBotDetailsCollapsed(true)}>
+              <PanelLeftClose className="size-3.5" strokeWidth={1.6} />
+            </IconButton>
+          </div>
+        ) : null}
+        <div className="flex min-h-0 flex-1 flex-col">
+          <ParamsPanel
+            canvas={selected}
+            regionCount={selected?.layers.length ?? 0}
+            catalog={catalog}
+            bundle={bundle}
+            workerModels={
+              workerHost
+                ? {
+                    models: workerModels.inventory?.models ?? [],
+                    unsupported: workerModels.inventory?.unsupported,
+                    loading: workerModels.loading,
+                    error: workerModels.error,
+                    reload: workerModels.reload,
+                  }
+                : null
             }
-            const to = catalog?.bundles.find((item) => item.id === id)
-            changeSelected((canvas) => ({ ...canvas, ...samplingForBundle(canvas, from, to), modelBundleId: id || undefined }))
-            setPreferredBundleId(id)
-            writeStorage(BUNDLE_KEY, id || null)
-          }}
-          onOpenAdapters={() => setAdapterPickerOpen(true)}
-          onGenerate={runPrimary}
-          onCopyAsLayout={() => {
-            if (selected) project.addCanvas(selected)
-          }}
-          onAddCanvas={() => project.addCanvas()}
-          onNavigate={(to) => navigate(to)}
-          inputs={inputsWiring}
-          onUseAsStart={(id) => newCanvasFromPicture(id)}
-          regions={
-            <InspectorPanel
-              canvas={selected}
-              selectedRegionId={selectedRegionId}
-              onSelectRegion={setSelectedRegionId}
-              onChangeLayers={(update) => {
-                if (selected) changeLayers(selected.id, update)
-              }}
-            />
-          }
-        />
+            workerAdapters={workerHost ? workerAdapters : undefined}
+            settings={settings}
+            gpuInventory={gpuInventory}
+            hosts={hosts}
+            remoteHostId={remoteHostId}
+            onRemoteHostChange={selectRemoteHost}
+            blockers={panelBlockers}
+            waiting={waiting}
+            prompt={selected ? (readiness.prompt ?? null) : null}
+            blocked={selectedBlocked}
+            going={selectedGoing}
+            queued={selectedQueued}
+            full={selectedFull}
+            onChange={changeSelected}
+            onPickBundle={(id) => {
+              // A few-step model (Turbo / Heal) brings its own steps and CFG.
+              const from = bundle.bundle
+              if (workerHost) {
+                const item = workerModels.inventory?.models.find((model) => model.id === id)
+                const to = item ? workerModelBundles([item])[0] : undefined
+                const over = canvasModelForWorkerPick(item, catalog, selected?.modelBundleId)
+                changeSelected((canvas) => ({ ...canvas, ...samplingForBundle(canvas, from, to), modelBundleId: over }))
+                const picks = new Map(workerPicks)
+                if (id) picks.set(workerHost.id, { id, over })
+                else picks.delete(workerHost.id)
+                setWorkerPicks(picks)
+                writeStorage(WORKER_MODEL_KEY, JSON.stringify(Object.fromEntries(picks)))
+                return
+              }
+              const to = catalog?.bundles.find((item) => item.id === id)
+              changeSelected((canvas) => ({ ...canvas, ...samplingForBundle(canvas, from, to), modelBundleId: id || undefined }))
+              setPreferredBundleId(id)
+              writeStorage(BUNDLE_KEY, id || null)
+            }}
+            onOpenAdapters={() => setAdapterPickerOpen(true)}
+            onGenerate={runPrimary}
+            onCopyAsLayout={() => {
+              if (selected) project.addCanvas(selected)
+            }}
+            onAddCanvas={() => project.addCanvas()}
+            onNavigate={(to) => navigate(to)}
+            inputs={inputsWiring}
+            onUseAsStart={(id) => newCanvasFromPicture(id)}
+            regions={
+              <InspectorPanel
+                canvas={selected}
+                selectedRegionId={selectedRegionId}
+                onSelectRegion={setSelectedRegionId}
+                onChangeLayers={(update) => {
+                  if (selected) changeLayers(selected.id, update)
+                }}
+              />
+            }
+          />
+        </div>
       </StudioSidebar>
 
       <main aria-label="画布" data-moss-bot-board={botActive || undefined} className="min-w-120 flex-1">
@@ -1360,25 +1431,46 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
         />
       </main>
 
-      <Presence
-        open={botActive && Boolean(botWorkspace) && !gbcOpen}
-        preset="sheet"
-        className="studio-bot-drawer flex h-full min-h-0 min-w-60 shrink-0"
-        style={{ flex: `0 1 ${widths.bot}px`, '--bot-drawer-width': `${widths.bot}px` } as React.CSSProperties}
-      >
-        {botWorkspace ? (
-          <StudioSidebar
-            side="right"
-            label="Moss Bot 对话"
-            width={widths.bot}
-            className="w-full"
-            onWidthChange={(bot) => setWidths((value) => ({ ...value, bot }))}
-          >
-            {botWorkspace.chat}
-          </StudioSidebar>
-        ) : null}
-      </Presence>
-      {!(botActive && botWorkspace && !gbcOpen) ? (
+      {mossBotEnabled ? (
+        <div
+          role={botCabinOpen ? 'complementary' : undefined}
+          aria-label={botCabinOpen ? 'Moss Bot 对话' : undefined}
+          aria-hidden={!botCabinOpen || undefined}
+          inert={!botCabinOpen}
+          data-side="right"
+          data-bot-cabin
+          data-open={botCabinOpen ? 'true' : 'false'}
+          className={cn(
+            'studio-bot-cabin relative flex min-h-0 flex-col overflow-hidden',
+            cabinAnimating && 'studio-bot-cabin-animating',
+            rightPanelsOpen && 'studio-bot-cabin-overlay',
+            botCabinOpen
+              ? 'my-2.5 mr-2.5 h-[calc(100%-20px)] min-w-60 translate-x-0 rounded-2xl bg-surface opacity-100 shadow-float'
+              : cabinAnimating
+                ? 'pointer-events-none my-0 mr-0 h-full min-w-0 translate-x-10 rounded-2xl bg-surface opacity-0'
+                : 'pointer-events-none my-0 mr-0 h-full min-w-0 translate-x-0 rounded-2xl bg-surface opacity-0',
+          )}
+          style={{ flex: botCabinOpen ? `0 1 ${widths.bot}px` : '0 0 0px', '--bot-cabin-width': `${widths.bot}px` } as React.CSSProperties}
+        >
+          {showCabinContent && botWorkspace ? (
+            <>
+              {botWorkspace.chat}
+              {botCabinOpen ? (
+                <div onPointerDownCapture={() => setCabinAnimating(false)}>
+                  <StudioDivider
+                    label="调整右侧面板宽度"
+                    value={widths.bot}
+                    direction={-1}
+                    onChange={(bot) => setWidths((value) => ({ ...value, bot }))}
+                    className="left-0"
+                  />
+                </div>
+              ) : null}
+            </>
+          ) : null}
+        </div>
+      ) : null}
+      {!botCabinOpen ? (
         <StudioPanels
           active={activePanelId}
           assistant={
@@ -1492,6 +1584,9 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
       />
       {regions.dialog}
       {botActive ? botWorkspace?.dialogs : null}
+      {modeCutscene && animationsOn ? (
+        <BotModeTransition key={modeCutscene.nonce} direction={modeCutscene.direction} onDone={clearModeCutscene} />
+      ) : null}
     </div>
   )
 }

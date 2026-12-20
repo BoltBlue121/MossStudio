@@ -83,11 +83,14 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     // Three-column layout: left ParamsPanel, center shared Board, right MossBotChat.
     await page.locator('aside[aria-label="生成设置"]').waitFor()
     await page.locator('[data-moss-bot-board] [data-board]').waitFor()
-    await page.locator('aside[aria-label="Moss Bot 对话"] [data-moss-bot-chat]').waitFor()
+    await page.locator('[data-bot-cabin][aria-label="Moss Bot 对话"] [data-moss-bot-chat]').waitFor()
 
-    // Unmistakable Bot visual identity: titlebar pill, dot-grid backdrop, bottom-center dock, accent chat header.
+    // Unmistakable Bot visual identity: top accent bar, floating cards, blueprint dot grid, bottom-center dock, accent chat header.
     expect(await page.locator('[data-bot-mode-pill]').textContent()).toContain('Bot 协作 · 自主')
     expect(await page.locator('[data-bot-dot-grid]').getAttribute('data-active')).toBe('true')
+    expect(await page.locator('aside[aria-label="生成设置"]').getAttribute('data-floating')).toBe('true')
+    expect(await page.locator('[data-bot-cabin]').getAttribute('data-open')).toBe('true')
+    await page.locator('[data-bot-left-header]').waitFor()
     await page.locator('[data-bot-board-toolbar]').waitFor()
     await page.locator('[data-moss-bot-header]').waitFor()
 
@@ -104,17 +107,27 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     await page.locator('[data-bot-toggle-stickies]').click()
     await expect.poll(() => page.locator('[data-sticky-layer]').getAttribute('data-visible')).toBe('true')
 
-    // Switching back to /studio cleanly drops Bot identity pill, dot-grid, and dock.
+    // Switching back to /studio cleanly drops Bot identity pill, floating chrome, cabin, and blueprint grid.
     await page.evaluate(() => {
+      document.documentElement.dataset.uiAnimation = 'on'
       window.location.hash = '#/studio'
     })
+    await expect.poll(() => page.locator('[data-mode-transition="to-studio"]').count()).toBe(1)
     await expect.poll(() => page.locator('[data-bot-mode-pill]').count()).toBe(0)
     await expect.poll(() => page.locator('[data-bot-dot-grid]').getAttribute('data-active')).toBe('false')
+    await expect.poll(() => page.locator('aside[aria-label="生成设置"]').getAttribute('data-floating')).toBeNull()
+    await expect.poll(() => page.locator('[data-bot-cabin]').getAttribute('data-open')).toBe('false')
+    await expect.poll(() => page.locator('[data-mode-transition]').count()).toBe(0)
     await page.evaluate(() => {
       window.location.hash = '#/moss-bot'
     })
+    await expect.poll(() => page.locator('[data-mode-transition="to-bot"]').count()).toBe(1)
     await page.locator('[data-bot-mode-pill]').waitFor()
     await page.locator('[data-bot-board-toolbar]').waitFor()
+    await expect.poll(() => page.locator('[data-mode-transition]').count()).toBe(0)
+    await page.evaluate(() => {
+      delete document.documentElement.dataset.uiAnimation
+    })
 
     // Both native Studio CanvasCard and Moss Bot StickyCards live on the exact same board!
     const nativeCard = page.locator('article[data-canvas-card="canvas-poster"]')

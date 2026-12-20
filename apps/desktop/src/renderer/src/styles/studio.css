@@ -62,32 +62,168 @@
   }
 }
 
-/* Bot mode dot-grid backdrop cross-fade synced to the app motion duration. */
-.studio-bot-grid {
-  transition: opacity var(--motion-normal) var(--motion-ease);
+/* Bot mode: choreographed ~360ms easing curve shared across frame, panels, grid, and dock. */
+:root {
+  --bot-ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* Bot sticky-card layer visibility cross-fade. */
-.studio-bot-world {
-  transition: opacity var(--motion-normal) var(--motion-ease);
-}
-
-/* Collapsible left details sidebar transition in Bot mode (only active during collapse/expand so divider resize stays instant). */
-.studio-sidebar-collapsible {
+/* 3px top mode accent bar illuminating the workbench frame on entering Bot mode. */
+.studio-bot-accent-bar {
+  transform-origin: left center;
   transition:
-    flex-basis var(--motion-normal) var(--motion-ease),
-    min-width var(--motion-normal) var(--motion-ease),
-    opacity var(--motion-normal) var(--motion-ease);
+    transform 360ms var(--bot-ease),
+    scale 360ms var(--bot-ease),
+    opacity 260ms ease;
 }
 
-/* Exiting right Bot panel slides over the edge instead of taking a second flex column beside StudioPanels. */
-.studio-bot-drawer[data-motion-state='closed'] {
+/* Soft ambient tonal wash behind the Bot whiteboard (pure token gradient, zero hex). */
+.studio-bot-aura {
+  background: radial-gradient(ellipse 65% 38% at 65% 0%, var(--accent-soft), transparent 72%);
+  transition: opacity 380ms var(--bot-ease);
+}
+
+/* Dual-scale blueprint dot-grid backdrop cross-fade. */
+.studio-bot-grid {
+  transition: opacity 380ms var(--bot-ease);
+}
+
+/* Bot sticky-card layer gentle bloom & cross-fade (staggered 80ms on enter). */
+.studio-bot-world {
+  transform-origin: center center;
+  transition:
+    opacity 320ms var(--bot-ease),
+    transform 320ms var(--bot-ease),
+    scale 320ms var(--bot-ease);
+}
+
+.studio-bot-world[data-visible='true'] {
+  transition-delay: 80ms;
+}
+
+/* Floating left details sidebar morph (only enabled during collapse/floating transitions so divider drag stays instant). */
+.studio-sidebar-morph {
+  transition:
+    flex-basis 360ms var(--bot-ease),
+    min-width 360ms var(--bot-ease),
+    margin 360ms var(--bot-ease),
+    border-radius 360ms var(--bot-ease),
+    background-color 320ms var(--bot-ease),
+    box-shadow 360ms var(--bot-ease),
+    opacity 260ms ease;
+}
+
+/* Right Bot partner cabin: true flex-basis + slide + fade glide (never snaps board width on frame 1). */
+.studio-bot-cabin {
+  transform-origin: right center;
+}
+
+.studio-bot-cabin-animating {
+  transition:
+    flex-basis 360ms var(--bot-ease),
+    min-width 360ms var(--bot-ease),
+    margin 360ms var(--bot-ease),
+    transform 360ms var(--bot-ease),
+    translate 360ms var(--bot-ease),
+    opacity 280ms ease;
+}
+
+/* Take exiting cabin out of flex flow when StudioPanels opens so the board never double-squeezes at 1280px. */
+.studio-bot-cabin-overlay[data-open='false'] {
   position: absolute;
   inset-block: 0;
   right: 0;
-  z-index: 25;
-  width: var(--bot-drawer-width, 340px);
-  pointer-events: none;
+  z-index: 20;
+  width: var(--bot-cabin-width, 340px);
+}
+
+/* Bottom-center Bot creation dock staggered rise. */
+.studio-bot-dock {
+  transition:
+    transform 340ms var(--bot-ease),
+    translate 340ms var(--bot-ease),
+    scale 340ms var(--bot-ease),
+    opacity 280ms ease;
+}
+
+.studio-bot-dock[data-open='true'] {
+  transition-delay: 60ms;
+}
+
+/* Whole-workspace cutscene when switching between /studio and /moss-bot (~520ms, zero blocking). */
+.studio-stage-to-bot,
+.studio-stage-to-studio {
+  transform-origin: center center;
+  animation: studio-stage-breath 480ms var(--bot-ease) both;
+}
+
+@keyframes studio-stage-breath {
+  0% {
+    transform: scale(0.982);
+    opacity: 0.92;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.studio-iris-to-bot {
+  background: radial-gradient(circle at 0% 18%, var(--accent-soft) 0%, var(--accent-soft) 55%, transparent 100%);
+  animation: studio-iris-expand 520ms var(--bot-ease) both;
+}
+
+@keyframes studio-iris-expand {
+  0% {
+    clip-path: circle(0% at 0% 18%);
+    opacity: 0.95;
+  }
+  65% {
+    clip-path: circle(155% at 0% 18%);
+    opacity: 0.52;
+  }
+  100% {
+    clip-path: circle(155% at 0% 18%);
+    opacity: 0;
+  }
+}
+
+.studio-iris-to-studio {
+  background: radial-gradient(circle at 0% 18%, var(--well-strong) 0%, var(--well) 55%, transparent 100%);
+  animation: studio-iris-contract 520ms var(--bot-ease) both;
+}
+
+@keyframes studio-iris-contract {
+  0% {
+    clip-path: circle(155% at 0% 18%);
+    opacity: 0.65;
+  }
+  100% {
+    clip-path: circle(0% at 0% 18%);
+    opacity: 0;
+  }
+}
+
+.studio-cutscene-emblem {
+  animation: studio-cutscene-emblem 520ms var(--bot-ease) both;
+}
+
+@keyframes studio-cutscene-emblem {
+  0% {
+    transform: scale(0.86) translateY(12px);
+    opacity: 0;
+  }
+  26% {
+    transform: scale(1) translateY(0);
+    opacity: 1;
+  }
+  64% {
+    transform: scale(1) translateY(0);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1.04) translateY(-8px);
+    opacity: 0;
+  }
 }
 
 /* Soft accent pulse on sticky cards recently created or updated by Moss Bot. */
@@ -105,20 +241,62 @@
   }
 }
 
-html[data-ui-animation='off'] :is(.studio-card-running, .studio-progress-indeterminate, .studio-wire-flow, .studio-bot-pulse) {
+html[data-ui-animation='off']
+  :is(
+    .studio-card-running,
+    .studio-progress-indeterminate,
+    .studio-wire-flow,
+    .studio-bot-pulse,
+    .studio-stage-to-bot,
+    .studio-stage-to-studio,
+    .studio-iris-to-bot,
+    .studio-iris-to-studio,
+    .studio-cutscene-emblem
+  ) {
   animation: none;
 }
 
-html[data-ui-animation='off'] :is(.studio-bot-grid, .studio-bot-world, .studio-sidebar-collapsible) {
+html[data-ui-animation='off']
+  :is(
+    .studio-bot-accent-bar,
+    .studio-bot-aura,
+    .studio-bot-grid,
+    .studio-bot-world,
+    .studio-sidebar-morph,
+    .studio-bot-cabin-animating,
+    .studio-bot-dock
+  ) {
   transition: none;
+  transition-delay: 0ms;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  html:not([data-ui-animation='on']) :is(.studio-card-running, .studio-progress-indeterminate, .studio-wire-flow, .studio-bot-pulse) {
+  html:not([data-ui-animation='on'])
+    :is(
+      .studio-card-running,
+      .studio-progress-indeterminate,
+      .studio-wire-flow,
+      .studio-bot-pulse,
+      .studio-stage-to-bot,
+      .studio-stage-to-studio,
+      .studio-iris-to-bot,
+      .studio-iris-to-studio,
+      .studio-cutscene-emblem
+    ) {
     animation: none;
   }
 
-  html:not([data-ui-animation='on']) :is(.studio-bot-grid, .studio-bot-world, .studio-sidebar-collapsible) {
+  html:not([data-ui-animation='on'])
+    :is(
+      .studio-bot-accent-bar,
+      .studio-bot-aura,
+      .studio-bot-grid,
+      .studio-bot-world,
+      .studio-sidebar-morph,
+      .studio-bot-cabin-animating,
+      .studio-bot-dock
+    ) {
     transition: none;
+    transition-delay: 0ms;
   }
 }

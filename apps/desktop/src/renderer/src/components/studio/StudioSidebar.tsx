@@ -12,6 +12,7 @@ export function StudioSidebar({
   width,
   onWidthChange,
   collapsed = false,
+  floating = false,
   children,
   className,
 }: {
@@ -20,20 +21,29 @@ export function StudioSidebar({
   width: number
   onWidthChange: (value: number) => void
   collapsed?: boolean
+  /** Morphs the sidebar from flush `bg-panel` workbench pane into a floating rounded `bg-surface` card. */
+  floating?: boolean
   children: ReactNode
   className?: string
 }): React.JSX.Element {
-  const [animatingCollapse, setAnimatingCollapse] = useState(false)
-  const [prevCollapsed, setPrevCollapsed] = useState(collapsed)
-  if (collapsed !== prevCollapsed) {
-    setPrevCollapsed(collapsed)
-    setAnimatingCollapse(true)
+  const [animatingMorph, setAnimatingMorph] = useState(false)
+  const [prevState, setPrevState] = useState({ collapsed, floating })
+  if (collapsed !== prevState.collapsed || floating !== prevState.floating) {
+    setPrevState({ collapsed, floating })
+    setAnimatingMorph(true)
   }
   useEffect(() => {
-    if (!animatingCollapse) return
-    const timer = window.setTimeout(() => setAnimatingCollapse(false), 260)
+    if (!animatingMorph) return
+    const timer = window.setTimeout(() => setAnimatingMorph(false), 420)
     return () => window.clearTimeout(timer)
-  }, [animatingCollapse])
+  }, [animatingMorph, collapsed, floating])
+
+  const floatingClasses =
+    floating && !collapsed
+      ? side === 'left'
+        ? 'my-2.5 ml-2.5 h-[calc(100%-20px)] rounded-2xl bg-surface shadow-float overflow-hidden'
+        : 'my-2.5 mr-2.5 h-[calc(100%-20px)] rounded-2xl bg-surface shadow-float overflow-hidden'
+      : 'h-full bg-panel'
 
   return (
     <aside
@@ -42,23 +52,37 @@ export function StudioSidebar({
       inert={collapsed}
       data-side={side}
       data-collapsed={collapsed ? 'true' : undefined}
+      data-floating={floating && !collapsed ? 'true' : undefined}
       className={cn(
-        'relative flex h-full min-h-0 flex-col bg-panel',
-        animatingCollapse && 'studio-sidebar-collapsible',
-        collapsed ? 'pointer-events-none min-w-0 overflow-hidden opacity-0' : 'min-w-60 opacity-100',
+        'relative flex min-h-0 flex-col',
+        floatingClasses,
+        animatingMorph && 'studio-sidebar-morph',
+        collapsed ? 'pointer-events-none h-full min-w-0 overflow-hidden opacity-0' : 'min-w-60 opacity-100',
         className,
       )}
       style={{ flex: collapsed ? '0 0 0px' : `0 1 ${width}px` }}
     >
       {children}
-      {!collapsed ? (
-        <StudioDivider
-          label={side === 'left' ? '调整左侧面板宽度' : '调整右侧面板宽度'}
-          value={width}
-          direction={side === 'left' ? 1 : -1}
-          onChange={onWidthChange}
-          className={side === 'left' ? 'right-0 translate-x-1/2' : 'left-0 -translate-x-1/2'}
-        />
+      {!collapsed && !floating ? (
+        <div onPointerDownCapture={() => setAnimatingMorph(false)}>
+          <StudioDivider
+            label={side === 'left' ? '调整左侧面板宽度' : '调整右侧面板宽度'}
+            value={width}
+            direction={side === 'left' ? 1 : -1}
+            onChange={onWidthChange}
+            className={side === 'left' ? 'right-0 translate-x-1/2' : 'left-0 -translate-x-1/2'}
+          />
+        </div>
+      ) : !collapsed && floating ? (
+        <div onPointerDownCapture={() => setAnimatingMorph(false)}>
+          <StudioDivider
+            label={side === 'left' ? '调整左侧面板宽度' : '调整右侧面板宽度'}
+            value={width}
+            direction={side === 'left' ? 1 : -1}
+            onChange={onWidthChange}
+            className={side === 'left' ? 'right-0' : 'left-0'}
+          />
+        </div>
       ) : null}
     </aside>
   )
