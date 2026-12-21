@@ -104,6 +104,7 @@ import { LOCAL_HOST_ID, registerStudioCapabilities, type StudioCapabilityDeps } 
 import { ownsUndoKey } from './history'
 import { usePictureRegions } from './usePictureRegions'
 import { BotModeTransition, type BotModeTransitionDirection } from '../mossBot/BotModeTransition'
+import { parseStickyRegions, parseStickySizeHint } from '../mossBot/regionParser'
 import { useMossBotWorkspace, type LeftPanelMode } from '../mossBot/useMossBotWorkspace'
 
 const BUNDLE_KEY = 'mossstudio.modelBundleId'
@@ -289,11 +290,59 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
     onCreateCanvasFromSticky: (card) => {
       const promptField = card.fields?.find((f) => f.label.includes('描述'))?.value ?? ''
       const text = promptField.trim() || card.body.trim() || card.summary.trim()
+      const sizeField = card.fields?.find((f) => f.label.includes('尺寸'))?.value ?? card.sizeHint
+      const parsedSize = parseStickySizeHint(sizeField)
       const created = project.addCanvas()
-      project.updateCanvas(created.id, (canvas) => withDescription({ ...canvas, title: card.title.trim() || canvas.title }, text))
+      project.updateCanvas(created.id, (canvas) =>
+        withDescription({ ...canvas, title: card.title.trim() || canvas.title, ...(parsedSize ?? {}) }, text),
+      )
       project.select(created.id)
       requestAnimationFrame(() => board.current?.reveal(created.id))
       toast.push(`已从便利贴新建画面「${card.title}」`, 'success')
+    },
+    onApplyStickyToCanvas: (card) => {
+      const target = project.canvasesRef.current.find((c) => c.id === project.selectedRef.current)
+      if (!target || target.kind !== 'layout') {
+        toast.push('请先在画板选中一张可编辑的画面卡片', 'info')
+        return
+      }
+      const promptField = card.fields?.find((f) => f.label.includes('描述'))?.value ?? ''
+      const text = promptField.trim() || card.body.trim() || card.summary.trim()
+      const sizeField = card.fields?.find((f) => f.label.includes('尺寸'))?.value ?? card.sizeHint
+      const parsedSize = parseStickySizeHint(sizeField)
+      if (!text && !parsedSize) {
+        toast.push('便利贴暂无可应用的描述或画幅尺寸', 'info')
+        return
+      }
+      project.updateCanvas(target.id, (canvas) => {
+        const sized = parsedSize ? { ...canvas, ...parsedSize } : canvas
+        return text ? withDescription(sized, text) : sized
+      })
+      toast.push(`已应用到画面「${target.title}」`, 'success')
+    },
+    onApplyRegionsFromSticky: (card) => {
+      const target = project.canvasesRef.current.find((c) => c.id === project.selectedRef.current)
+      if (!target || target.kind !== 'layout') {
+        toast.push('请先在画板选中一张可编辑的画面卡片', 'info')
+        return
+      }
+      const parsed = parseStickyRegions(card, target.layers.length)
+      if (!parsed.ok) {
+        toast.push(parsed.error, 'error')
+        return
+      }
+      project.updateCanvas(target.id, (canvas) => {
+        let next = canvas
+        for (const region of parsed.regions) {
+          next = addRegion(next, region).canvas
+        }
+        return next
+      })
+      toast.push(`已向「${target.title}」写入 ${parsed.regions.length} 个区域`, 'success')
+    },
+    onPickGalleryFromSticky: () => {
+      const at = board.current?.viewportCenter() ?? { x: 240, y: 120 }
+      setGalleryTarget({ at })
     },
     onCreateStyleFromSticky: (card) => {
       const styleField = card.fields?.find((f) => f.label.includes('画风'))?.value ?? ''

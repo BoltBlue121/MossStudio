@@ -8,6 +8,9 @@ import { FEATURE_FLAG_LABEL, TEMPLATE_TONES, getFeatureBinding, getTemplateIcon,
 
 export interface StickyInspectorActions {
   onCreateCanvasFromSticky: (card: MossBotStickyCard) => void
+  onApplyStickyToCanvas?: (card: MossBotStickyCard) => void
+  onApplyRegionsFromSticky?: (card: MossBotStickyCard) => void
+  onPickGalleryFromSticky?: (card: MossBotStickyCard) => void
   onCreateStyleFromSticky: (card: MossBotStickyCard) => void
   onCreateUpscaleFromSticky: (card: MossBotStickyCard) => void
   onOpenRoute: (route: '/manga' | '/training' | '/models' | '/settings/remote' | '/settings/image-edit' | '/settings/features') => void
@@ -122,6 +125,11 @@ export function MossBotStickyInspector({
               <Plus className="size-3.5" strokeWidth={1.6} />
               一键新建画面
             </Button>
+            {actions.onApplyStickyToCanvas ? (
+              <Button size="xs" tone="secondary" onClick={() => actions.onApplyStickyToCanvas?.(card)} data-sticky-apply-canvas>
+                应用到当前画面
+              </Button>
+            ) : null}
             {send('请根据这张画面配方便利贴在当前画板创建或更新画面并生成', '发给 Bot 生成')}
           </>
         ) : canonicalId === 'tpl-studio-style' ? (
@@ -144,9 +152,25 @@ export function MossBotStickyInspector({
             {send('请按这张高清放大便利贴的倍率与幅度配置放大节点', '发给 Bot 放大')}
           </>
         ) : canonicalId === 'tpl-studio-regions' ? (
-          send('请把这张空间布局便利贴写入当前选中画面的区域和文字框', '发给 Bot 写入区域')
+          <>
+            {actions.onApplyRegionsFromSticky ? (
+              <Button size="xs" tone="secondary" onClick={() => actions.onApplyRegionsFromSticky?.(card)} data-sticky-apply-regions>
+                <Plus className="size-3.5" strokeWidth={1.6} />
+                一键写入区域
+              </Button>
+            ) : null}
+            {send('请把这张空间布局便利贴写入当前选中画面的区域和文字框', '发给 Bot 写入区域')}
+          </>
         ) : canonicalId === 'tpl-studio-wire' ? (
-          send('请按这张参考与连线便利贴配置当前画面的输入连线', '发给 Bot 连线')
+          <>
+            {actions.onPickGalleryFromSticky ? (
+              <Button size="xs" tone="secondary" onClick={() => actions.onPickGalleryFromSticky?.(card)} data-sticky-pick-gallery>
+                <Plus className="size-3.5" strokeWidth={1.6} />
+                从作品库导图
+              </Button>
+            ) : null}
+            {send('请按这张参考与连线便利贴配置当前画面的输入连线', '发给 Bot 连线')}
+          </>
         ) : canonicalId === 'tpl-image-edit' ? (
           <>
             <Button size="xs" tone="secondary" onClick={() => actions.onOpenRoute('/settings/image-edit')}>

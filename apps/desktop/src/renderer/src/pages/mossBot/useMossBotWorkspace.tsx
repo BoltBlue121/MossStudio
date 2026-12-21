@@ -94,6 +94,9 @@ export interface UseMossBotWorkspaceOptions {
   leftMode: LeftPanelMode
   onLeftModeChange: (next: LeftPanelMode | ((prev: LeftPanelMode) => LeftPanelMode)) => void
   onCreateCanvasFromSticky: (card: MossBotStickyCard) => void
+  onApplyStickyToCanvas?: (card: MossBotStickyCard) => void
+  onApplyRegionsFromSticky?: (card: MossBotStickyCard) => void
+  onPickGalleryFromSticky?: (card: MossBotStickyCard) => void
   onCreateStyleFromSticky: (card: MossBotStickyCard) => void
   onCreateUpscaleFromSticky: (card: MossBotStickyCard) => void
   onOpenGbc: () => void
@@ -138,6 +141,9 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
     leftMode,
     onLeftModeChange,
     onCreateCanvasFromSticky,
+    onApplyStickyToCanvas,
+    onApplyRegionsFromSticky,
+    onPickGalleryFromSticky,
     onCreateStyleFromSticky,
     onCreateUpscaleFromSticky,
     onOpenGbc,
@@ -1356,6 +1362,9 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
         onUpdate={(patch) => handleUpsertCard({ id: selectedSticky.id, ...patch })}
         actions={{
           onCreateCanvasFromSticky,
+          onApplyStickyToCanvas,
+          onApplyRegionsFromSticky,
+          onPickGalleryFromSticky,
           onCreateStyleFromSticky,
           onCreateUpscaleFromSticky,
           onOpenRoute: (route) => void navigate(route),
