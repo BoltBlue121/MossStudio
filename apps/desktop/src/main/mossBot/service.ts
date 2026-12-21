@@ -1049,16 +1049,17 @@ async function startTurn(
   try {
     const turnProjectId = tryParseProjectIdFromBoardId(turnBoardId)
     const curMemRev = getMemoryRevision()
-    for (let attempt = 0; attempt < 5; attempt += 1) {
+    // Drain all queued thinking-level updates regardless of earlier failures; bound retries per failed target.
+    const failedThinkingTargets = new Set<MossBotThinkingLevel>()
+    while (!turn.finished && !turn.stopRequested && slot.activeTurn === turn) {
       if (slot.thinkingSyncChain && (slot.thinkingSyncPending ?? 0) > 0) {
         await slot.thinkingSyncChain
+        continue
       }
-      if (turn.finished || turn.stopRequested || slot.activeTurn !== turn) break
       const desiredThinking = getMossBotThinkingLevel()
-      if (slot.effectiveThinkingLevel === desiredThinking && (slot.thinkingSyncPending ?? 0) === 0) break
+      if (slot.effectiveThinkingLevel === desiredThinking || failedThinkingTargets.has(desiredThinking)) break
       const ok = await applySlotThinkingLevel(slot, desiredThinking)
-      if (!ok) break
-      if (turn.finished || turn.stopRequested || slot.activeTurn !== turn) break
+      if (!ok) failedThinkingTargets.add(desiredThinking)
     }
     // Revalidate ownership, active-turn identity, and stop requests after awaiting thinking-level sync.
     if (turn.finished || slot.activeTurn !== turn) {
