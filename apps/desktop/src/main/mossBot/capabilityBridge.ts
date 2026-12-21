@@ -1162,7 +1162,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
       execute: (_args, ctx) => {
         assertNotAborted(ctx.signal)
         const state = listBookmarks()
-        const neutralize = (value: string): string => value.replace(/<<</g, '< < <').replace(/>>>/g, '> > >')
+        const neutralize = (value: string): string => value.replace(/<{3,}/g, '‹‹‹').replace(/>{3,}/g, '›››')
         return JSON.stringify({
           visibleBuiltins: state.visibleBuiltins,
           untrusted: true,
@@ -1213,6 +1213,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
           tone: parsed.tone,
           ...(sanitizedDueHint ? { dueHint: sanitizedDueHint } : {}),
         }
+        const initialMode = getPermissionMode()
         const blocked = await guardBookmarkWrite(
           {
             actionId: 'moss_bot.bookmarks.pin',
@@ -1224,13 +1225,12 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
           ctx.signal,
         )
         if (blocked) return blocked
-        const approvedMode = getPermissionMode()
         try {
           const res = await upsertBookmark(sanitized, 'bot', {
             beforeWrite: () => {
               assertNotAborted(ctx.signal)
               const currentMode = getPermissionMode()
-              if (currentMode === 'readonly' || currentMode === 'plan' || (approvedMode === 'auto' && currentMode === 'confirm')) {
+              if (currentMode === 'readonly' || currentMode === 'plan' || (initialMode === 'auto' && currentMode === 'confirm')) {
                 throw codedError('BOOKMARK_MODE_CHANGED', '权限模式已变更，已取消顶端书签修改')
               }
             },
@@ -1261,6 +1261,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
       execute: async (args, ctx) => {
         assertNotAborted(ctx.signal)
         const parsed = nativeBookmarkUnpinSchema.parse(args)
+        const initialMode = getPermissionMode()
         const blocked = await guardBookmarkWrite(
           {
             actionId: 'moss_bot.bookmarks.unpin',
@@ -1272,13 +1273,12 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
           ctx.signal,
         )
         if (blocked) return blocked
-        const approvedMode = getPermissionMode()
         try {
           const res = await removeBookmark(parsed.id, 'bot', {
             beforeWrite: () => {
               assertNotAborted(ctx.signal)
               const currentMode = getPermissionMode()
-              if (currentMode === 'readonly' || currentMode === 'plan' || (approvedMode === 'auto' && currentMode === 'confirm')) {
+              if (currentMode === 'readonly' || currentMode === 'plan' || (initialMode === 'auto' && currentMode === 'confirm')) {
                 throw codedError('BOOKMARK_MODE_CHANGED', '权限模式已变更，已取消顶端书签修改')
               }
             },
