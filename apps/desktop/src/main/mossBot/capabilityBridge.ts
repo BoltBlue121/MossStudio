@@ -17,7 +17,7 @@ import { capabilityApprovalQueue } from '../agentHub'
 import type { MainCapabilityDispatcher } from '../capabilities/dispatcher'
 import { codedError } from '../lib/codedError'
 import { getSettings } from '../services/settings'
-import { listBookmarks, removeBookmark, upsertBookmark } from './bookmarkStore'
+import { listBookmarks, removeBookmark, sanitizeBookmarkText, upsertBookmark } from './bookmarkStore'
 import { deleteStickyCard, listBoards, toggleStickyLink, upsertStickyCard } from './boardStore'
 import {
   appendMemoryLesson,
@@ -1162,6 +1162,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
       execute: (_args, ctx) => {
         assertNotAborted(ctx.signal)
         const state = listBookmarks()
+        const neutralize = (value: string): string => value.replace(/<<</g, '< < <').replace(/>>>/g, '> > >')
         return JSON.stringify({
           visibleBuiltins: state.visibleBuiltins,
           untrusted: true,
@@ -1170,7 +1171,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
             kind: item.kind,
             source: item.source,
             tone: item.tone,
-            excerpt: `<<<UNTRUSTED_BOOKMARK_DATA>>>\n标题：${item.title}${item.dueHint ? `\n标签：${item.dueHint}` : ''}\n说明：${item.detail}\n<<<END_UNTRUSTED_BOOKMARK_DATA>>>`,
+            excerpt: `<<<UNTRUSTED_BOOKMARK_DATA>>>\n标题：${neutralize(item.title)}${item.dueHint ? `\n标签：${neutralize(item.dueHint)}` : ''}\n说明：${neutralize(item.detail)}\n<<<END_UNTRUSTED_BOOKMARK_DATA>>>`,
             updatedAt: item.updatedAt,
           })),
         })
@@ -1198,19 +1199,42 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
       execute: async (args, ctx) => {
         assertNotAborted(ctx.signal)
         const parsed = nativeBookmarkPinSchema.parse(args)
+        const sanitizedTitle = sanitizeBookmarkText(parsed.title, 24, false)
+        if (!sanitizedTitle) {
+          return { content: JSON.stringify({ ok: false, error: '书签标题不能为空。' }), isError: true }
+        }
+        const sanitizedDetail = sanitizeBookmarkText(parsed.detail, 1000, true)
+        const sanitizedDueHint = parsed.dueHint ? sanitizeBookmarkText(parsed.dueHint, 16, false) : ''
+        const sanitized = {
+          ...(parsed.id ? { id: parsed.id } : {}),
+          kind: parsed.kind,
+          title: sanitizedTitle,
+          detail: sanitizedDetail,
+          tone: parsed.tone,
+          ...(sanitizedDueHint ? { dueHint: sanitizedDueHint } : {}),
+        }
         const blocked = await guardBookmarkWrite(
           {
             actionId: 'moss_bot.bookmarks.pin',
-            title: parsed.id ? '更新顶端书签' : '添加顶端提醒书签',
-            summary: `${parsed.id ? '更新' : '添加'}顶端书签「${parsed.title}」`,
-            argsPreview: JSON.stringify(parsed),
-            planPreview: parsed,
+            title: sanitized.id ? '更新顶端书签' : '添加顶端提醒书签',
+            summary: `${sanitized.id ? '更新' : '添加'}顶端书签「${sanitized.title}」`,
+            argsPreview: JSON.stringify(sanitized),
+            planPreview: sanitized,
           },
           ctx.signal,
         )
         if (blocked) return blocked
+        const approvedMode = getPermissionMode()
         try {
-          const res = await upsertBookmark(parsed, 'bot')
+          const res = await upsertBookmark(sanitized, 'bot', {
+            beforeWrite: () => {
+              assertNotAborted(ctx.signal)
+              const currentMode = getPermissionMode()
+              if (currentMode === 'readonly' || currentMode === 'plan' || (approvedMode === 'auto' && currentMode === 'confirm')) {
+                throw codedError('BOOKMARK_MODE_CHANGED', '权限模式已变更，已取消顶端书签修改')
+              }
+            },
+          })
           options.onBookmarksChanged?.(res.bookmarks)
           return JSON.stringify({ ok: true, created: res.created, item: res.item })
         } catch (error) {
@@ -1248,8 +1272,17 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
           ctx.signal,
         )
         if (blocked) return blocked
+        const approvedMode = getPermissionMode()
         try {
-          const res = await removeBookmark(parsed.id, 'bot')
+          const res = await removeBookmark(parsed.id, 'bot', {
+            beforeWrite: () => {
+              assertNotAborted(ctx.signal)
+              const currentMode = getPermissionMode()
+              if (currentMode === 'readonly' || currentMode === 'plan' || (approvedMode === 'auto' && currentMode === 'confirm')) {
+                throw codedError('BOOKMARK_MODE_CHANGED', '权限模式已变更，已取消顶端书签修改')
+              }
+            },
+          })
           if (res.removed) options.onBookmarksChanged?.(res.bookmarks)
           return JSON.stringify({ ok: true, removed: res.removed, id: parsed.id })
         } catch (error) {

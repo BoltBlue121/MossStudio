@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import {
   DEFAULT_VISIBLE_BOOKMARK_BUILTINS,
   MAX_BOOKMARK_ITEMS,
@@ -95,6 +95,7 @@ function parseStoredItem(raw: unknown): MossBotBookmarkItem | null {
   const stickyId = typeof r.stickyId === 'string' && r.stickyId.trim() ? sanitizeBookmarkText(r.stickyId, MAX_REF_ID, false) : undefined
   const boardId = typeof r.boardId === 'string' && r.boardId.trim() ? sanitizeBookmarkText(r.boardId, MAX_REF_ID, false) : undefined
   if (kind === 'pinned-sticky' && (!stickyId || !boardId)) return null
+  if (r.dueHint !== undefined && typeof r.dueHint !== 'string') return null
   const dueHint = typeof r.dueHint === 'string' ? sanitizeBookmarkText(r.dueHint, MAX_DUE_HINT, false) : ''
   return {
     id: r.id,
@@ -118,7 +119,6 @@ function parseStoredItem(raw: unknown): MossBotBookmarkItem | null {
  */
 function readStrict(): MossBotBookmarksState {
   const file = paths.mossBotBookmarks()
-  if (!existsSync(file)) return defaultState()
   let raw: string
   try {
     raw = readFileSync(file, 'utf8')
@@ -208,9 +208,15 @@ export function setVisibleBookmarkBuiltins(visibleBuiltins: readonly MossBotBook
   })
 }
 
+export interface BookmarkMutationOptions {
+  /** Re-evaluated inside the serialized write lock immediately before persisting to disk. */
+  beforeWrite?: () => void
+}
+
 export function upsertBookmark(
   input: UpsertBookmarkInput,
   actor: 'user' | 'bot',
+  options?: BookmarkMutationOptions,
 ): Promise<{ item: MossBotBookmarkItem; bookmarks: MossBotBookmarksState; created: boolean }> {
   return withBookmarkLock(async () => {
     const current = readStrict()
@@ -262,6 +268,7 @@ export function upsertBookmark(
         delete updated.boardId
       }
       const items = current.items.map((it, i) => (i === existingIdx ? updated : it))
+      options?.beforeWrite?.()
       const bookmarks = await writeAndBroadcast({ ...current, items })
       return { item: updated, bookmarks, created: false }
     }
@@ -289,12 +296,17 @@ export function upsertBookmark(
       createdAt: now,
       updatedAt: now,
     }
+    options?.beforeWrite?.()
     const bookmarks = await writeAndBroadcast({ ...current, items: [...current.items, createdItem] })
     return { item: createdItem, bookmarks, created: true }
   })
 }
 
-export function removeBookmark(id: string, actor: 'user' | 'bot'): Promise<{ removed: boolean; bookmarks: MossBotBookmarksState }> {
+export function removeBookmark(
+  id: string,
+  actor: 'user' | 'bot',
+  options?: BookmarkMutationOptions,
+): Promise<{ removed: boolean; bookmarks: MossBotBookmarksState }> {
   return withBookmarkLock(async () => {
     const current = readStrict()
     const target = current.items.find((it) => it.id === id)
@@ -305,6 +317,7 @@ export function removeBookmark(id: string, actor: 'user' | 'bot'): Promise<{ rem
       throw codedError('BOOKMARK_FORBIDDEN', 'Bot 只能移除自己添加的顶端书签，不能删除用户书签。')
     }
     const items = current.items.filter((it) => it.id !== id)
+    options?.beforeWrite?.()
     const bookmarks = await writeAndBroadcast({ ...current, items })
     return { removed: true, bookmarks }
   })
