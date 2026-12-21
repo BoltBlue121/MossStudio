@@ -339,45 +339,87 @@ function migratedCustomId(originalId: string): string {
   return `tpl-custom-${digest}`
 }
 
+function parseStoredTemplates(parsed: unknown): {
+  templates: MossBotStickyTemplate[]
+  builtinOverrides: Record<string, BuiltinTemplateOverride>
+} | null {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+  const doc = parsed as Partial<StoredTemplates>
+  if (doc.schemaVersion !== 1) return null
+  const templates: MossBotStickyTemplate[] = []
+  const seenIds = new Set<string>()
+  const rawList = Array.isArray(doc.templates) ? doc.templates : []
+  // Reserve non-protected custom IDs first so migrating a colliding legacy ID can never drop a real custom template.
+  for (const raw of rawList) {
+    if (!raw || typeof raw !== 'object') continue
+    const t = raw as Partial<MossBotStickyTemplate>
+    if (typeof t.id === 'string' && !PROTECTED_IDS.has(t.id)) seenIds.add(t.id)
+  }
+  const emittedIds = new Set<string>()
+  for (const raw of rawList) {
+    if (!raw || typeof raw !== 'object') continue
+    const t = raw as Partial<MossBotStickyTemplate>
+    if (typeof t.id !== 'string' || typeof t.name !== 'string' || typeof t.badge !== 'string' || !Array.isArray(t.fields)) continue
+    let id = t.id
+    if (PROTECTED_IDS.has(t.id)) {
+      id = migratedCustomId(t.id)
+      let suffix = 1
+      while (seenIds.has(id) || emittedIds.has(id)) {
+        id = `${migratedCustomId(t.id)}-${suffix}`
+        suffix += 1
+      }
+    }
+    if (emittedIds.has(id)) continue
+    emittedIds.add(id)
+    templates.push({
+      ...t,
+      id,
+      name: t.name,
+      badge: t.badge,
+      tone: typeof t.tone === 'string' && VALID_TONES.has(t.tone as MossBotStickyTone) ? (t.tone as MossBotStickyTone) : 'surface',
+      fields: sanitizeFields(t.fields),
+      category: 'custom',
+      builtin: false,
+    })
+  }
+  const builtinOverrides: Record<string, BuiltinTemplateOverride> = {}
+  if (doc.builtinOverrides && typeof doc.builtinOverrides === 'object' && !Array.isArray(doc.builtinOverrides)) {
+    for (const [id, raw] of Object.entries(doc.builtinOverrides)) {
+      if (!BUILTIN_IDS.has(id)) continue
+      const safe = sanitizeOverride(raw)
+      if (safe) builtinOverrides[id] = safe
+    }
+  }
+  return { templates, builtinOverrides }
+}
+
+function readStoreStrict(): { templates: MossBotStickyTemplate[]; builtinOverrides: Record<string, BuiltinTemplateOverride> } {
+  const file = paths.mossBotTemplates()
+  let raw: string
+  try {
+    raw = readFileSync(file, 'utf8')
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code
+    if (code === 'ENOENT') return { templates: [], builtinOverrides: {} }
+    throw codedError('E_TEMPLATE_READ_FAILED', `无法读取便利贴种类配置（${code ?? 'IO'}），已保留原文件`)
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    throw codedError('E_TEMPLATE_CORRUPT', '便利贴种类文件已损坏，已保留原文件以免丢失数据')
+  }
+  const validated = parseStoredTemplates(parsed)
+  if (!validated) throw codedError('E_TEMPLATE_CORRUPT', '便利贴种类文件版本或结构无效，已保留原文件')
+  return validated
+}
+
 function readStore(): { templates: MossBotStickyTemplate[]; builtinOverrides: Record<string, BuiltinTemplateOverride> } {
   const file = paths.mossBotTemplates()
   if (!existsSync(file)) return { templates: [], builtinOverrides: {} }
   try {
-    const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<StoredTemplates>
-    if (parsed.schemaVersion === 1) {
-      const templates: MossBotStickyTemplate[] = []
-      const seenIds = new Set<string>()
-      if (Array.isArray(parsed.templates)) {
-        for (const raw of parsed.templates) {
-          if (!raw || typeof raw !== 'object') continue
-          const t = raw as Partial<MossBotStickyTemplate>
-          if (typeof t.id !== 'string' || typeof t.name !== 'string' || typeof t.badge !== 'string' || !Array.isArray(t.fields)) continue
-          // Deterministically migrate any pre-existing custom template whose ID now collides with a built-in/legacy alias.
-          const id = PROTECTED_IDS.has(t.id) ? migratedCustomId(t.id) : t.id
-          if (seenIds.has(id)) continue
-          seenIds.add(id)
-          templates.push({
-            ...t,
-            id,
-            name: t.name,
-            badge: t.badge,
-            tone: typeof t.tone === 'string' && VALID_TONES.has(t.tone as MossBotStickyTone) ? (t.tone as MossBotStickyTone) : 'surface',
-            fields: sanitizeFields(t.fields),
-            category: 'custom',
-            builtin: false,
-          })
-        }
-      }
-      const builtinOverrides: Record<string, BuiltinTemplateOverride> = {}
-      if (parsed.builtinOverrides && typeof parsed.builtinOverrides === 'object' && !Array.isArray(parsed.builtinOverrides)) {
-        for (const [id, raw] of Object.entries(parsed.builtinOverrides)) {
-          if (!BUILTIN_IDS.has(id)) continue
-          const safe = sanitizeOverride(raw)
-          if (safe) builtinOverrides[id] = safe
-        }
-      }
-      return { templates, builtinOverrides }
-    }
+    const validated = parseStoredTemplates(JSON.parse(readFileSync(file, 'utf8')) as unknown)
+    if (validated) return validated
   } catch {
     try {
       renameSync(file, `${file}.broken-${Date.now()}`)
@@ -430,12 +472,23 @@ export function saveStickyTemplate(input: {
   defaultBody?: string
 }): Promise<{ template: MossBotStickyTemplate; templates: MossBotStickyTemplate[] }> {
   return withTemplateLock(async () => {
-    const { templates: custom, builtinOverrides } = readStore()
+    const { templates: custom, builtinOverrides } = readStoreStrict()
     const requestedId = input.id?.trim()
     if (requestedId && PROTECTED_IDS.has(requestedId)) {
       throw codedError('E_TEMPLATE_BUILTIN', '内置便利贴种类不能直接覆盖，请另存为新种类或使用种类编辑功能')
     }
-    const id = requestedId && /^[a-zA-Z0-9_-]{1,80}$/.test(requestedId) ? requestedId : `tpl-${randomUUID().slice(0, 8)}`
+    const existingIds = new Set(custom.map((t) => t.id.toLowerCase()))
+    let id = requestedId && /^[a-zA-Z0-9_-]{1,80}$/.test(requestedId) ? requestedId : ''
+    if (!id) {
+      for (let i = 0; i < 8; i += 1) {
+        const candidate = `tpl-${randomUUID().slice(0, 8)}`
+        if (!existingIds.has(candidate.toLowerCase()) && !PROTECTED_IDS.has(candidate)) {
+          id = candidate
+          break
+        }
+      }
+      if (!id) id = `tpl-${randomUUID().replace(/-/g, '')}`
+    }
     const idx = custom.findIndex((t) => t.id === id)
     if (idx < 0 && custom.length >= MAX_CUSTOM_TEMPLATES) {
       throw codedError('E_TEMPLATE_LIMIT', `自定义模板最多保留 ${MAX_CUSTOM_TEMPLATES} 个`)
@@ -460,7 +513,7 @@ export function saveStickyTemplate(input: {
 export function deleteStickyTemplate(id: string): Promise<MossBotStickyTemplate[]> {
   return withTemplateLock(async () => {
     if (PROTECTED_IDS.has(id)) throw codedError('E_TEMPLATE_BUILTIN', '内置便利贴种类不能删除，可在种类管理中隐藏')
-    const { templates: custom, builtinOverrides } = readStore()
+    const { templates: custom, builtinOverrides } = readStoreStrict()
     const next = custom.filter((t) => t.id !== id)
     await writeStore(next, builtinOverrides)
     return listStickyTemplates()
@@ -474,7 +527,7 @@ export function saveBuiltinTemplateOverride(
 ): Promise<{ template: MossBotStickyTemplate; templates: MossBotStickyTemplate[] }> {
   return withTemplateLock(async () => {
     if (!BUILTIN_IDS.has(id)) throw codedError('E_TEMPLATE_NOT_FOUND', '找不到这个内置便利贴种类')
-    const { templates: custom, builtinOverrides } = readStore()
+    const { templates: custom, builtinOverrides } = readStoreStrict()
     const current = builtinOverrides[id] ?? {}
     const nextOverride: BuiltinTemplateOverride = {
       ...current,
@@ -498,7 +551,7 @@ export function saveBuiltinTemplateOverride(
 export function resetBuiltinTemplateOverride(id: string): Promise<MossBotStickyTemplate[]> {
   return withTemplateLock(async () => {
     if (!BUILTIN_IDS.has(id)) throw codedError('E_TEMPLATE_NOT_FOUND', '找不到这个内置便利贴种类')
-    const { templates: custom, builtinOverrides } = readStore()
+    const { templates: custom, builtinOverrides } = readStoreStrict()
     if (!(id in builtinOverrides)) return listStickyTemplates()
     const nextOverrides = { ...builtinOverrides }
     delete nextOverrides[id]

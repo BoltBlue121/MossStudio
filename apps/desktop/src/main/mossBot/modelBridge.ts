@@ -44,11 +44,15 @@ export interface DiscoveredOmp {
  * subprocess-originated error reaches persisted state, events, IPC or logs.
  */
 export function redactMossBotSecrets(raw: string, secret?: string): string {
-  let out = raw
+  let out = typeof raw === 'string' ? raw : String(raw)
   if (secret && secret.length >= 4) {
     out = out.split(secret).join('[REDACTED]')
-    const encoded = encodeURIComponent(secret)
-    if (encoded !== secret) out = out.split(encoded).join('[REDACTED]')
+    try {
+      const encoded = encodeURIComponent(secret)
+      if (encoded !== secret) out = out.split(encoded).join('[REDACTED]')
+    } catch {
+      // Ignore unpaired UTF-16 surrogates in arbitrary secret strings.
+    }
   }
   out = out
     .replace(/(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi, '$1 [REDACTED]')
@@ -184,7 +188,14 @@ export async function probeOmpBinary(overridePath?: string | null): Promise<Disc
     ...(launch.command === process.execPath ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
   }
   const version = await new Promise<string | null>((resolve) => {
-    execFile(
+    let settled = false
+    const finish = (value: string | null): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(hardTimer)
+      resolve(value)
+    }
+    const child = execFile(
       launch.command,
       [...launch.prefixArgs, '--version'],
       {
@@ -195,14 +206,23 @@ export async function probeOmpBinary(overridePath?: string | null): Promise<Disc
       },
       (error, stdout) => {
         if (error) {
-          resolve(null)
+          finish(null)
           return
         }
         const firstLine = stdout.trim().split(/\r?\n/)[0]?.trim() ?? ''
         // Require a recognizable omp version string before trusting the executable.
-        resolve(/\bomp\b|^\d+\.\d+\.\d+/i.test(firstLine) ? firstLine : null)
+        finish(/\bomp\b|^\d+\.\d+\.\d+/i.test(firstLine) ? firstLine : null)
       },
     )
+    const hardTimer = setTimeout(() => {
+      try {
+        child.kill()
+      } catch {
+        // ignore if already exited
+      }
+      finish(null)
+    }, PROBE_TIMEOUT_MS + 500)
+    hardTimer.unref?.()
   })
   if (!version) return { found: false, path: null, version: null, launch: null }
   return { found: true, path: launch.displayPath, version, launch }
@@ -211,32 +231,42 @@ export async function probeOmpBinary(overridePath?: string | null): Promise<Disc
 export interface MossBotModelResolution {
   resolved: ResolvedMossBotModel | null
   missingDedicatedId?: string
+  secretError?: string
 }
 
 /**
  * Resolve Moss Bot's provider. When a dedicated `mossBotProviderId` was explicitly
  * selected and later removed, fail closed instead of silently redirecting traffic
- * to a different provider.
+ * to a different provider. Credential-store read failures are surfaced via
+ * `secretError` so `getMossBotState()` never crashes the workspace.
  */
 export function resolveMossBotModelDetailed(settings: Pick<Settings, 'languageProviderId' | 'mossBotProviderId'>): MossBotModelResolution {
   const providers = listProviders()
+  const readSecret = (providerId: string): { apiKey: string } | { secretError: string } => {
+    try {
+      const secret = getProviderSecret(providerId)
+      return { apiKey: secret?.apiKey?.trim() ?? '' }
+    } catch (error) {
+      return { secretError: error instanceof Error ? error.message : String(error) }
+    }
+  }
   if (settings.mossBotProviderId) {
     const dedicated = providers.find((item) => item.id === settings.mossBotProviderId)
     if (!dedicated) return { resolved: null, missingDedicatedId: settings.mossBotProviderId }
-    const secret = getProviderSecret(dedicated.id)
-    const apiKey = secret?.apiKey?.trim() ?? ''
-    const keyHash = createHash('sha256').update(apiKey).digest('hex').slice(0, 12)
+    const cred = readSecret(dedicated.id)
+    if ('secretError' in cred) return { resolved: null, secretError: cred.secretError }
+    const keyHash = createHash('sha256').update(cred.apiKey).digest('hex').slice(0, 12)
     const signature = JSON.stringify([dedicated.id, dedicated.kind, dedicated.baseUrl, dedicated.model, dedicated.temperature, keyHash])
-    return { resolved: { provider: dedicated, apiKey, followsMainModel: false, signature } }
+    return { resolved: { provider: dedicated, apiKey: cred.apiKey, followsMainModel: false, signature } }
   }
   if (!providers.length) return { resolved: null }
   const provider = languageProvider(providers, settings.languageProviderId)
   if (!provider) return { resolved: null }
-  const secret = getProviderSecret(provider.id)
-  const apiKey = secret?.apiKey?.trim() ?? ''
-  const keyHash = createHash('sha256').update(apiKey).digest('hex').slice(0, 12)
+  const cred = readSecret(provider.id)
+  if ('secretError' in cred) return { resolved: null, secretError: cred.secretError }
+  const keyHash = createHash('sha256').update(cred.apiKey).digest('hex').slice(0, 12)
   const signature = JSON.stringify([provider.id, provider.kind, provider.baseUrl, provider.model, provider.temperature, keyHash])
-  return { resolved: { provider, apiKey, followsMainModel: true, signature } }
+  return { resolved: { provider, apiKey: cred.apiKey, followsMainModel: true, signature } }
 }
 
 export function resolveMossBotModel(settings: Pick<Settings, 'languageProviderId' | 'mossBotProviderId'>): ResolvedMossBotModel | null {
@@ -330,13 +360,14 @@ export async function syncIsolatedOmpConfig(resolved: ResolvedMossBotModel): Pro
     throw codedError('E_MOSS_BOT_NO_KEY', `模型「${resolved.provider.name}」缺少 API Key，请在 设置 › 语言模型 中补充后再试`)
   }
   const rendered = renderOmpModelsYml(resolved.provider)
-  const agentDir = paths.mossBotOmpHome()
+  const cfgHash = createHash('sha256').update(rendered).digest('hex').slice(0, 12)
+  const agentDir = join(paths.mossBotOmpHome(), `cfg-${cfgHash}`)
   const homeDir = paths.mossBotHome()
   const tempDir = paths.mossBotTemp()
   const workspaceDir = paths.mossBotWorkspace()
   const sessionsDir = paths.mossBotSessions()
 
-  // Serialize atomic writes to models.yml across concurrent Concierge/Worker starts.
+  // Write immutable per-config-hash models.yml so concurrent sessions with different providers never clash.
   const write = configWriteChain.then(async () => {
     for (const dir of [agentDir, homeDir, tempDir, workspaceDir, sessionsDir]) {
       mkdirSync(dir, { recursive: true })

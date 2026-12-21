@@ -73,7 +73,14 @@ import {
 import { createTextDeltaFilter, createTurnTimeoutController, formatTurnTimeoutMessage } from '@main/mossBot/service'
 import { isSafeRelativeRemotePath, planRemoteBundleSource, resolveRemoteBundleTier } from '@main/services/remoteModels'
 import { describeRemoteBundleError } from '@main/services/supervisor'
-import { conciergePrompt, getMossBotSelfEditEnabled, getMossBotSelfEditGeneration, setMossBotSelfEditState } from '@main/mossBot/stateStore'
+import {
+  conciergePrompt,
+  getMossBotSelfEditEnabled,
+  getMossBotSelfEditGeneration,
+  listMossBotEventsSince,
+  loadMossBotState,
+  setMossBotSelfEditState,
+} from '@main/mossBot/stateStore'
 import {
   buildIsolatedOmpEnv,
   buildOmpRpcArgs,
@@ -1786,5 +1793,54 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     const badSecond = (await failingRead.execute({ slug: 'missing-skill-xyz' }, ctx())) as { content: string; isError?: boolean }
     expect(badSecond.isError).toBe(true)
     expect(badSecond.content).not.toContain('deduplicated')
+  })
+
+  it('hardens main-process state, secret redaction, approval deadlines, and strict store mutations', async () => {
+    // Unpaired UTF-16 surrogates never crash redactMossBotSecrets.
+    expect(() => redactMossBotSecrets('err msg', 'bad\uD800key')).not.toThrow()
+
+    // Reserved board id `index` rejected case-insensitively.
+    await expect(selectBoard('INDEX', 'Invalid')).rejects.toThrow(/画板编号无效/)
+    await expect(selectBoard('index', 'Invalid')).rejects.toThrow(/画板编号无效/)
+
+    // Maintenance exit resets persisted activeThreadId from th_maintenance back to th_main.
+    expect(setMossBotSelfEditState(true)).toBe(true)
+    loadMossBotState().activeThreadId = 'th_maintenance'
+    expect(setMossBotSelfEditState(false)).toBe(false)
+    expect(loadMossBotState().activeThreadId).toBe('th_main')
+
+    // listMossBotEventsSince requires resync on future seq or mismatched streamId.
+    expect(listMossBotEventsSince(999_999).resyncRequired).toBe(true)
+    expect(listMossBotEventsSince(0, 'mb_wrong_stream').resyncRequired).toBe(true)
+
+    // Approval queue isolates throwing emitter on initial broadcast and enforces monotonic expiry.
+    const throwingQueue = createCapabilityApprovalQueue({
+      emit: () => {
+        throw new Error('emitter boom')
+      },
+    })
+    const failedPub = await throwingQueue.requestApproval({
+      actionId: 'studio.projects.delete',
+      packId: 'studio.projects',
+      title: '测试',
+      summary: 'emit fail',
+      argsPreview: '{}',
+      source: 'moss-bot',
+    })
+    expect(failedPub).toBe(false)
+    expect(throwingQueue.listPending('moss-bot')).toHaveLength(0)
+
+    // Strict template mutation refuses to overwrite corrupt JSON on disk.
+    const corruptTpl = '{not-valid-json'
+    writeFileSync(paths.mossBotTemplates(), corruptTpl, 'utf8')
+    await expect(saveStickyTemplate({ name: '新模板', badge: '测试', fields: [{ label: '字段' }] })).rejects.toThrow(/已损坏/)
+    expect(readFileSync(paths.mossBotTemplates(), 'utf8')).toBe(corruptTpl)
+
+    // SSH transport classification ignores generic filesystem permission denied and catches SSH auth/routing errors.
+    const { isSshTransportError } = await import('@main/services/supervisor')
+    expect(isSshTransportError(new Error('Permission denied writing /tmp/file'))).toBe(false)
+    expect(isSshTransportError(new Error('Permission denied (publickey).'))).toBe(true)
+    expect(isSshTransportError(new Error('No route to host'))).toBe(true)
+    expect(isSshTransportError(new Error('kex_exchange_identification: Connection closed'))).toBe(true)
   })
 })

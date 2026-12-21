@@ -23,7 +23,7 @@ const ID_PATTERN = /^bmk-[a-z0-9-]{1,32}$/
 const MAX_TITLE = 24
 const MAX_DETAIL = 1000
 const MAX_DUE_HINT = 16
-const MAX_REF_ID = 80
+const MAX_REF_ID = 160
 
 let bookmarkWriteChain: Promise<void> = Promise.resolve()
 
@@ -173,8 +173,12 @@ async function writeAndBroadcast(state: MossBotBookmarksState): Promise<MossBotB
   return state
 }
 
-function makeBookmarkId(): string {
-  return `bmk-${randomUUID().replace(/-/g, '').slice(0, 8)}`
+function makeBookmarkId(existing: ReadonlySet<string>): string {
+  for (let i = 0; i < 8; i += 1) {
+    const id = `bmk-${randomUUID().replace(/-/g, '').slice(0, 8)}`
+    if (!existing.has(id)) return id
+  }
+  return `bmk-${randomUUID().replace(/-/g, '')}`
 }
 
 export interface UpsertBookmarkInput {
@@ -252,6 +256,14 @@ export function upsertBookmark(
       if (actor === 'bot' && (existing.source !== 'bot' || existing.kind === 'pinned-sticky')) {
         throw codedError('BOOKMARK_FORBIDDEN', 'Bot 只能更新自己添加的顶端书签。')
       }
+      if (input.kind === 'pinned-sticky' && stickyId && boardId) {
+        const duplicate = current.items.some(
+          (it, idx) => idx !== existingIdx && it.kind === 'pinned-sticky' && it.boardId === boardId && it.stickyId === stickyId,
+        )
+        if (duplicate) {
+          throw codedError('BOOKMARK_DUPLICATE', '该便利贴已钉选在顶端书签栏。')
+        }
+      }
       const updated: MossBotBookmarkItem = {
         ...existing,
         kind: actor === 'bot' ? (input.kind as 'reminder' | 'status' | 'note') : input.kind,
@@ -284,8 +296,9 @@ export function upsertBookmark(
       }
     }
 
+    const existingIds = new Set(current.items.map((it) => it.id))
     const createdItem: MossBotBookmarkItem = {
-      id: makeBookmarkId(),
+      id: makeBookmarkId(existingIds),
       kind: input.kind,
       title,
       detail,

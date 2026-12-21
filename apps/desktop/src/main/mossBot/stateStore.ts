@@ -64,6 +64,7 @@ let selfEditEnabled = false
 let selfEditGeneration = 0
 let maintenanceStatus: 'off' | 'starting' | 'active' | 'stopping' = 'off'
 let persistChain: Promise<void> = Promise.resolve()
+let lastPersistError: unknown = null
 const eventLog: MossBotEventEnvelope[] = []
 let stateCache: PersistedMossBotState | null = null
 
@@ -151,35 +152,82 @@ export function makeInitialState(permissionMode: MossBotPermissionMode = 'auto')
   }
 }
 
+function isValidStoredMessage(raw: unknown): raw is MossBotMessage {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+  const m = raw as Record<string, unknown>
+  return (
+    typeof m.id === 'string' &&
+    typeof m.threadId === 'string' &&
+    (m.role === 'user' || m.role === 'assistant') &&
+    typeof m.text === 'string' &&
+    typeof m.createdAt === 'string'
+  )
+}
+
 export function loadMossBotState(): PersistedMossBotState {
   if (stateCache) return stateCache
   const file = paths.mossBotState()
   if (existsSync(file)) {
+    let raw: string | null = null
     try {
-      const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<PersistedMossBotState>
-      if (parsed.schemaVersion === 1 && Array.isArray(parsed.threads) && parsed.threads.some((t) => t.id === MAIN_THREAD_ID)) {
+      raw = readFileSync(file, 'utf8')
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code
+      if (code !== 'ENOENT') {
+        console.warn('[moss-bot] failed to read state file, keeping original bytes', error)
+        stateCache = makeInitialState()
+        return stateCache
+      }
+    }
+    if (raw !== null) {
+      let parsed: Partial<PersistedMossBotState> | null = null
+      try {
+        const value = JSON.parse(raw) as unknown
+        if (value && typeof value === 'object' && !Array.isArray(value)) {
+          parsed = value as Partial<PersistedMossBotState>
+        }
+      } catch {
+        try {
+          renameSync(file, `${file}.broken-${Date.now()}`)
+        } catch {
+          // ignore if locked
+        }
+      }
+      if (parsed && parsed.schemaVersion === 1 && Array.isArray(parsed.threads) && parsed.threads.some((t) => t.id === MAIN_THREAD_ID)) {
         const mode =
           typeof parsed.permissionMode === 'string' && VALID_PERMISSION_MODES.has(parsed.permissionMode as MossBotPermissionMode)
             ? (parsed.permissionMode as MossBotPermissionMode)
             : 'auto'
+        const rawMessages =
+          parsed.messages && typeof parsed.messages === 'object' && !Array.isArray(parsed.messages)
+            ? (parsed.messages as Record<string, unknown>)
+            : {}
+        const messages: Record<string, MossBotMessage[]> = {}
+        for (const [tid, list] of Object.entries(rawMessages)) {
+          if (Array.isArray(list)) {
+            messages[tid] = list.filter(isValidStoredMessage).slice(-MAX_MESSAGES_PER_THREAD)
+          }
+        }
+        if (!messages[MAIN_THREAD_ID]) messages[MAIN_THREAD_ID] = []
         stateCache = {
           schemaVersion: 1,
           permissionMode: mode,
-          activeThreadId: typeof parsed.activeThreadId === 'string' ? parsed.activeThreadId : MAIN_THREAD_ID,
+          activeThreadId:
+            typeof parsed.activeThreadId === 'string' && parsed.threads.some((t) => t.id === parsed.activeThreadId)
+              ? parsed.activeThreadId
+              : MAIN_THREAD_ID,
           threads: parsed.threads.map((t) => ({
             ...t,
             status: t.status === 'running' ? 'idle' : t.status,
             sessionId: typeof t.sessionId === 'string' && UUID_RE.test(t.sessionId) ? t.sessionId : randomUUID(),
           })),
-          messages: parsed.messages && typeof parsed.messages === 'object' ? parsed.messages : { [MAIN_THREAD_ID]: [] },
+          messages,
         }
         return stateCache
       }
-    } catch {
-      try {
-        renameSync(file, `${file}.broken-${Date.now()}`)
-      } catch {
-        // ignore if locked
+      // Do not overwrite unsupported future schema versions.
+      if (parsed && typeof parsed.schemaVersion === 'number' && parsed.schemaVersion !== 1) {
+        console.warn(`[moss-bot] unsupported state schemaVersion ${parsed.schemaVersion}; keeping original file`)
       }
     }
   }
@@ -230,16 +278,32 @@ export function setMossBotMaintenanceStatus(next: 'off' | 'starting' | 'active' 
 }
 
 export function setMossBotSelfEditState(enabled: boolean): boolean {
-  if (selfEditEnabled === enabled) return enabled
-  selfEditEnabled = enabled
-  selfEditGeneration += 1
-  maintenanceStatus = enabled ? 'active' : 'off'
-  if (enabled) ensureMaintenanceThread()
-  if (!enabled) {
-    capabilityApprovalQueue.clearMatching((info) => info.source === 'moss-bot' && info.actionId.startsWith('moss_bot.self_edit.'))
+  if (enabled) {
+    const mode = getMossBotPermissionMode()
+    if (mode === 'readonly' || mode === 'plan') return false
   }
-  pushMossBotEvent({ kind: 'self-edit-updated', selfEditEnabled: enabled, maintenanceStatus })
-  return enabled
+  if (!enabled) {
+    const wasActiveOrStarting = selfEditEnabled || maintenanceStatus !== 'off'
+    if (!wasActiveOrStarting) return false
+    selfEditEnabled = false
+    selfEditGeneration += 1
+    maintenanceStatus = 'off'
+    const state = loadMossBotState()
+    if (state.activeThreadId === MAINTENANCE_THREAD_ID) {
+      state.activeThreadId = MAIN_THREAD_ID
+      persistMossBotState()
+    }
+    capabilityApprovalQueue.clearMatching((info) => info.source === 'moss-bot' && info.actionId.startsWith('moss_bot.self_edit.'))
+    pushMossBotEvent({ kind: 'self-edit-updated', selfEditEnabled: false, maintenanceStatus })
+    return false
+  }
+  if (selfEditEnabled) return true
+  selfEditEnabled = true
+  selfEditGeneration += 1
+  maintenanceStatus = 'active'
+  ensureMaintenanceThread()
+  pushMossBotEvent({ kind: 'self-edit-updated', selfEditEnabled: true, maintenanceStatus })
+  return true
 }
 
 export function setMossBotPermissionModeState(mode: MossBotPermissionMode): MossBotPermissionMode {
@@ -261,12 +325,21 @@ export function persistMossBotState(): void {
     .then(async () => {
       mkdirSync(paths.mossBot(), { recursive: true })
       await writeFileAtomic(paths.mossBotState(), snapshot)
+      lastPersistError = null
     })
-    .catch((error: unknown) => console.warn('[moss-bot] failed to persist state', error))
+    .catch((error: unknown) => {
+      lastPersistError = error
+      console.warn('[moss-bot] failed to persist state', error)
+    })
 }
 
 export async function flushMossBotPersistence(): Promise<void> {
   await persistChain
+  if (lastPersistError !== null) {
+    const err = lastPersistError
+    lastPersistError = null
+    throw err
+  }
 }
 
 export function getMossBotStreamCursor(): { streamId: string; seq: number } {
@@ -282,14 +355,17 @@ export function pushMossBotEvent(payload: MossBotEventPayload): MossBotEventEnve
   return envelope
 }
 
-export function listMossBotEventsSince(sinceSeq: number): {
+export function listMossBotEventsSince(
+  sinceSeq: number,
+  expectedStreamId?: string,
+): {
   streamId: string
   seq: number
   events: MossBotEventEnvelope[]
   resyncRequired: boolean
 } {
   const oldest = eventLog[0]?.seq ?? seq + 1
-  const resyncRequired = sinceSeq < oldest - 1 && seq > 0
+  const resyncRequired = Boolean(expectedStreamId && expectedStreamId !== streamId) || sinceSeq > seq || (sinceSeq < oldest - 1 && seq > 0)
   return {
     streamId,
     seq,
@@ -320,12 +396,13 @@ export function replaceMossBotMessage(threadId: string, message: MossBotMessage)
   const state = loadMossBotState()
   const list = state.messages[threadId] ?? []
   const idx = list.findIndex((m) => m.id === message.id)
-  state.messages[threadId] = idx >= 0 ? list.map((m, i) => (i === idx ? message : m)) : [...list, message]
+  const next = idx >= 0 ? list.map((m, i) => (i === idx ? message : m)) : [...list, message]
+  state.messages[threadId] = next.length > MAX_MESSAGES_PER_THREAD ? next.slice(-MAX_MESSAGES_PER_THREAD) : next
   persistMossBotState()
 }
 
 export async function resetMossBotStateStore(): Promise<void> {
-  const preservedMode = stateCache?.permissionMode ?? 'auto'
+  const preservedMode = loadMossBotState().permissionMode
   setMossBotSelfEditState(false)
   stateCache = makeInitialState(preservedMode)
   streamId = `mb_${randomUUID().slice(0, 8)}`

@@ -336,6 +336,7 @@ export function createOmpRpcClient(options: OmpRpcClientOptions): OmpRpcClient {
   }
 
   function handleHostToolCall(frame: Record<string, unknown>): void {
+    if (closed) return
     const id = typeof frame.id === 'string' ? frame.id : ''
     const toolCallId = typeof frame.toolCallId === 'string' ? frame.toolCallId : id
     const toolName = typeof frame.toolName === 'string' ? frame.toolName : ''
@@ -389,7 +390,10 @@ export function createOmpRpcClient(options: OmpRpcClientOptions): OmpRpcClient {
 
     const argsObj = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? (rawArgs as Record<string, unknown>) : {}
     void Promise.resolve()
-      .then(() => tool.execute(argsObj, { toolCallId, signal: controller.signal, sendUpdate }))
+      .then(() => {
+        if (closed || controller.signal.aborted) throw codedError('E_ABORTED', '操作已取消')
+        return tool.execute(argsObj, { toolCallId, signal: controller.signal, sendUpdate })
+      })
       .then((outcome) => {
         const isObj = typeof outcome === 'object' && outcome !== null
         const content = isObj ? outcome.content : outcome
@@ -523,6 +527,7 @@ export function createOmpRpcClient(options: OmpRpcClientOptions): OmpRpcClient {
       let lineChunks: Buffer[] = []
       let lineBytes = 0
       const processLine = (lineBuf: Buffer): void => {
+        if (closed) return
         const trimmed = lineBuf.toString('utf8').trim()
         if (!trimmed) return
         let raw: unknown
@@ -621,6 +626,9 @@ export function createOmpRpcClient(options: OmpRpcClientOptions): OmpRpcClient {
       spawned.stdout.on('error', (error) => {
         handleFatalTransport(`引擎输出管道中断：${error.message}`)
       })
+      spawned.stdout.once('end', () => {
+        if (!stopping && !closed) handleFatalTransport('引擎输出流意外结束，已断开连接')
+      })
       spawned.stdout.on('data', (chunk: Buffer) => {
         let offset = 0
         while (offset < chunk.length) {
@@ -710,7 +718,9 @@ export function createOmpRpcClient(options: OmpRpcClientOptions): OmpRpcClient {
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => {
           pendingReqs.delete(id)
-          reject(codedError('E_OMP_TIMEOUT', '发送消息超时'))
+          const err = codedError('E_OMP_TIMEOUT', '发送消息超时，已重置引擎连接')
+          reject(err)
+          handleFatalTransport(err.message)
         }, COMMAND_TIMEOUT_MS)
         timer.unref?.()
         pendingReqs.set(id, { expectedCommand: 'prompt', resolve: () => resolve(), reject, timer })
