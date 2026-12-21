@@ -864,7 +864,7 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     // Free one Bot slot to test native tool permission matrix.
     await removeBookmark(firstBot.id, 'bot')
 
-    const dispatcher = createBuiltinMainDispatcher({ settings: { externalAgentsEnabled: false } })
+    const dispatcher = createBuiltinMainDispatcher()
     let mode: MossBotPermissionMode = 'readonly'
     let approvals = 0
     const bundle = buildMossBotTools({
@@ -883,7 +883,7 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     const listTool = bundle.tools.find((t) => t.name === 'moss_bot_bookmark_list')!
     const pinTool = bundle.tools.find((t) => t.name === 'moss_bot_bookmark_pin')!
     const unpinTool = bundle.tools.find((t) => t.name === 'moss_bot_bookmark_unpin')!
-    const ctx = () => ({ signal: new AbortController().signal, callId: 't1' })
+    const ctx = () => ({ toolCallId: 't1', signal: new AbortController().signal, sendUpdate: () => undefined })
 
     // `list` always works and wraps untrusted text neutrally.
     const listed = JSON.parse(String(await listTool.execute({}, ctx()))) as {
