@@ -1004,7 +1004,7 @@ async function scheduleEngineJob(input: StartEngineJobInput): Promise<JobRecord>
 }
 
 const SSH_TRANSPORT_ERROR_RE =
-  /connection (?:closed|refused|reset)|timed out|\b(?:econn\w*|etimedout|enotfound|ehostunreach|enetunreach)\b|no route to host|could not resolve hostname|kex_exchange_identification|unreachable|banner exchange|broken pipe|permission denied\s*\(publickey|permission denied,\s*please try again|authentication failed/i
+  /connection (?:closed|refused|reset)|timed out|\b(?:econn\w*|etimedout|enotfound|ehostunreach|enetunreach)\b|no route to host|could not resolve hostname|kex_exchange_identification|unreachable|banner exchange|broken pipe|permission denied\s*\(|permission denied,\s*please try again|authentication failed/i
 
 export function isSshTransportError(error: unknown): boolean {
   const detail = error instanceof Error ? error.message : String(error)

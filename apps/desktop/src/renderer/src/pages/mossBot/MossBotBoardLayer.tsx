@@ -55,8 +55,8 @@ export function BotBoardToolbar({
       inert={!open}
       className={
         open
-          ? 'studio-bot-dock pointer-events-none absolute inset-x-0 bottom-4 z-20 flex translate-y-0 scale-100 flex-col items-center gap-2 px-4 opacity-100'
-          : 'studio-bot-dock pointer-events-none absolute inset-x-0 bottom-4 z-20 flex translate-y-7 scale-[0.94] flex-col items-center gap-2 px-4 opacity-0'
+          ? 'studio-bot-dock pointer-events-none absolute bottom-4 left-4 right-[236px] z-20 flex translate-y-0 scale-100 flex-col items-center gap-2 opacity-100'
+          : 'studio-bot-dock pointer-events-none absolute bottom-4 left-4 right-[236px] z-20 flex translate-y-7 scale-[0.94] flex-col items-center gap-2 opacity-0'
       }
     >
       {linkingFromId ? (
@@ -77,7 +77,7 @@ export function BotBoardToolbar({
         aria-label="便利贴工具"
         data-board-ui
         data-bot-board-toolbar
-        className="pointer-events-auto flex items-center gap-1 rounded-2xl bg-surface px-2.5 py-1.5 shadow-float"
+        className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-0.5 rounded-2xl bg-surface px-2 py-1.5 shadow-float"
       >
         <Button size="xs" tone="ghost" onClick={() => onAddQuickCard('note')} data-add-sticky="note">
           <StickyNote className="size-3.5" strokeWidth={1.6} />

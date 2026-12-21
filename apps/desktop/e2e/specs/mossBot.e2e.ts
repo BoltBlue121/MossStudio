@@ -500,6 +500,12 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     await page.locator('[data-moss-bot-self-edit-exit]').click()
     await expect.poll(() => page.locator('[data-moss-bot-self-edit-banner]').count()).toBe(0)
     await expect.poll(() => page.locator('[data-moss-bot-header]').textContent()).toContain('自由共创伙伴')
+    // Verify a post-exit send targets th_main (never stuck on th_maintenance).
+    await page.getByLabel('发给 Moss Bot 的消息').fill('退出后确认回到主对话')
+    await page.locator('[data-moss-bot-send]').click()
+    await expect
+      .poll(() => app.calls('moss-bot:send').then((c) => (c.at(-1) as { threadId?: string } | undefined)?.threadId))
+      .toBe('th_main')
 
     // Switch operation permission mode via composer picker.
     await page.locator('[data-moss-bot-permission-picker]').click()
@@ -674,6 +680,13 @@ describe('Moss Bot visual rules', () => {
         await page.locator('article[data-sticky-card="sticky-idea"]').click()
         await settle(page, 140)
         await expectVisualRules(page, `moss-bot sticky inspector · ${theme} · ${size.width}x${size.height}`)
+        // Confirm bottom BotBoardToolbar never collides with bottom-right Minimap even with both sidebars open.
+        const dockBox = await page.locator('[data-bot-board-toolbar]').boundingBox()
+        const minimapEl = page.locator('[data-minimap]')
+        if (dockBox && (await minimapEl.count())) {
+          const mapBox = await minimapEl.boundingBox()
+          if (mapBox) expect(dockBox.x + dockBox.width).toBeLessThanOrEqual(mapBox.x + 1)
+        }
 
         await page.locator('[data-moss-bot-permission-picker]').click()
         await settle(page, 80)

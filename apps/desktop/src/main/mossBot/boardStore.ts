@@ -137,13 +137,14 @@ function makeEmptyBoard(id: string, title: string): MossBotBoard {
 
 function parseIndexDoc(parsed: Partial<BoardIndex> | null): BoardIndex | null {
   if (!parsed || parsed.schemaVersion !== 1 || !Array.isArray(parsed.boardIds) || parsed.boardIds.length === 0) return null
+  const foldCase = process.platform === 'win32' || process.platform === 'darwin'
   const seen = new Set<string>()
   const ids: string[] = []
   for (const rawId of parsed.boardIds) {
     if (typeof rawId !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(rawId) || rawId.toLowerCase() === 'index') continue
-    const lower = rawId.toLowerCase()
-    if (seen.has(lower)) continue
-    seen.add(lower)
+    const key = foldCase ? rawId.toLowerCase() : rawId
+    if (seen.has(key)) continue
+    seen.add(key)
     ids.push(rawId)
   }
   if (!ids.length) return null
@@ -384,7 +385,11 @@ export function deleteBoard(boardId: string): Promise<{ activeBoardId: string; b
     if (index.activeBoardId === boardId) index.activeBoardId = index.boardIds[0]!
     // Commit the updated index BEFORE removing the board file so a failed index write never loses data.
     await saveIndex(index)
-    rmSync(boardFile(boardId), { force: true })
+    try {
+      rmSync(boardFile(boardId), { force: true })
+    } catch (error) {
+      console.warn(`[moss-bot-board] failed to remove unindexed board file ${boardId}`, error)
+    }
     return listBoards()
   })
 }

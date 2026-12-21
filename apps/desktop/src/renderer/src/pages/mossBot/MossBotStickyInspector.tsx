@@ -229,7 +229,7 @@ export function MossBotStickyInspector({
   }
 
   return (
-    <div className="flex min-w-0 flex-col gap-3 p-3" data-left-panel="sticky" data-sticky-inspector={card.id}>
+    <div className="flex min-w-0 flex-col gap-3 p-3 pb-8" data-left-panel="sticky" data-sticky-inspector={card.id}>
       {/* Header identity */}
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 flex-col gap-1">

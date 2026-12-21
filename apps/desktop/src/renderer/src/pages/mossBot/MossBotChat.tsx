@@ -58,7 +58,7 @@ const CLARIFY_REPLY_RE = /[？?]|哪一种|确认/
 
 /** Deterministic contextual next-step chips for the latest completed `th_main` assistant turn. */
 export function deriveFollowUpChips(message: MossBotMessage): string[] {
-  if (message.tools?.some((step) => step.name === 'studio__runs__generate')) {
+  if (message.tools?.some((step) => step.name === 'studio__runs__generate' && step.status === 'ok')) {
     return ['看图审片并给改进建议', '改成 2MP 横图（1728×1152）重抽一版', '把满意的成品做 1.5× 高清放大']
   }
   if (message.tools?.some((step) => step.status === 'error') || CLARIFY_REPLY_RE.test(message.text)) {
@@ -149,10 +149,12 @@ export interface MossBotChatProps {
   mossBotProviderId: string | null
   draft: string
   attachments: MossBotAttachment[]
+  pendingImports?: boolean
   pendingApprovals: readonly PendingApproval[]
   resolvingApprovals: ReadonlySet<string>
   onDraftChange: (value: string) => void
   onSelectThread: (threadId: string) => void
+  onBackFromWorker?: () => void
   onSend: (options: { message: string; steer: boolean; keepComposer?: boolean }) => Promise<void>
   onStop: () => Promise<void>
   onReset: () => Promise<void>
@@ -181,10 +183,12 @@ export function MossBotChat({
   mossBotProviderId,
   draft,
   attachments,
+  pendingImports = false,
   pendingApprovals,
   resolvingApprovals,
   onDraftChange,
   onSelectThread,
+  onBackFromWorker,
   onSend,
   onStop,
   onReset,
@@ -241,7 +245,7 @@ export function MossBotChat({
   }
 
   const fillComposer = (text: string): void => {
-    onDraftChange(text)
+    onDraftChange(draft.trim() ? `${draft.trim()}\n${text}` : text)
     requestAnimationFrame(() => composerRef.current?.focus())
   }
 
@@ -267,7 +271,11 @@ export function MossBotChat({
       <header data-moss-bot-header className="flex shrink-0 items-center gap-2 bg-accent-soft px-3 py-3 text-ink">
         {isWorker ? (
           <>
-            <IconButton label="返回 Moss Bot" className="size-7 text-ink" onClick={() => onSelectThread('th_main')}>
+            <IconButton
+              label="返回 Moss Bot"
+              className="size-7 text-ink"
+              onClick={() => (onBackFromWorker ?? (() => onSelectThread('th_main')))()}
+            >
               <ArrowLeft className="size-4" strokeWidth={1.6} />
             </IconButton>
             <span className="min-w-0 flex-1 truncate text-control font-medium text-ink">{activeThread.title}</span>
@@ -480,7 +488,7 @@ export function MossBotChat({
             const isLatestAssistant = !isUser && isLatest
             const runningStep =
               isLatestAssistant && running ? [...(message.tools ?? [])].reverse().find((s) => s.status === 'running') : null
-            const waitingApproval = isLatestAssistant && running && pendingApprovals.length > 0 ? pendingApprovals[0]! : null
+            const waitingApproval = isLatestAssistant && running && !isWorker && pendingApprovals.length > 0 ? pendingApprovals[0]! : null
             const prevUserText =
               isLatestAssistant && message.error ? ([...messages.slice(0, index)].reverse().find((m) => m.role === 'user')?.text ?? '') : ''
             const followUpChips =
@@ -644,7 +652,7 @@ export function MossBotChat({
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault()
-                if (ready) void submit()
+                if (ready && !pendingImports) void submit()
               }
             }}
             placeholder={
@@ -740,7 +748,7 @@ export function MossBotChat({
               <Button
                 size="sm"
                 tone="primary"
-                disabled={!draft.trim() || submitting || Boolean(runtime.error)}
+                disabled={!draft.trim() || submitting || pendingImports || Boolean(runtime.error)}
                 onClick={() => void submit()}
                 data-moss-bot-send
               >

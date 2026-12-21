@@ -158,8 +158,9 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
   const [activeThreadId, setActiveThreadId] = useState('th_main')
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null)
   const [linkingFromId, setLinkingFromId] = useState<string | null>(null)
-  const [draft, setDraft] = useState('')
-  const [attachments, setAttachments] = useState<MossBotAttachment[]>([])
+  const [draftsByThread, setDraftsByThread] = useState<Record<string, string>>({})
+  const [attachmentsByThread, setAttachmentsByThread] = useState<Record<string, MossBotAttachment[]>>({})
+  const [pendingImportsByThread, setPendingImportsByThread] = useState<Record<string, number>>({})
   const [providerDialogOpen, setProviderDialogOpen] = useState(false)
   const [approvals, setApprovals] = useState<PendingApproval[]>([])
   const [resolvingApprovals, setResolvingApprovals] = useState<ReadonlySet<string>>(new Set())
@@ -202,14 +203,40 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
 
   const streamMetaRef = useRef<{ streamId: string; seq: number }>({ streamId: '', seq: 0 })
   const reloadTokenRef = useRef(0)
-  const replayInFlightRef = useRef(false)
-  const needsReplayRef = useRef(false)
+  const resetGenRef = useRef(0)
+  const workerOriginThreadRef = useRef<string>('th_main')
   const approvalEventVerRef = useRef(0)
   const boardSyncTokenRef = useRef(0)
   const boardSelectInFlightRef = useRef(false)
   const expectedBoardIdRef = useRef<string | null>(null)
   const activeBoardIdRef = useRef<string | undefined>(undefined)
   activeBoardIdRef.current = state?.activeBoardId
+  const draft = draftsByThread[activeThreadId] ?? ''
+  const attachments = useMemo(() => attachmentsByThread[activeThreadId] ?? [], [attachmentsByThread, activeThreadId])
+  const pendingImports = (pendingImportsByThread[activeThreadId] ?? 0) > 0
+  const setDraft = useCallback(
+    (next: string | ((prev: string) => string), targetThreadId?: string) => {
+      const tid = targetThreadId ?? activeThreadId
+      setDraftsByThread((prev) => {
+        const current = prev[tid] ?? ''
+        const value = typeof next === 'function' ? next(current) : next
+        if (value === current) return prev
+        return { ...prev, [tid]: value }
+      })
+    },
+    [activeThreadId],
+  )
+  const setAttachments = useCallback(
+    (next: MossBotAttachment[] | ((prev: MossBotAttachment[]) => MossBotAttachment[]), targetThreadId?: string) => {
+      const tid = targetThreadId ?? activeThreadId
+      setAttachmentsByThread((prev) => {
+        const current = prev[tid] ?? []
+        const value = typeof next === 'function' ? next(current) : next
+        return { ...prev, [tid]: value }
+      })
+    },
+    [activeThreadId],
+  )
 
   // Claim `'moss-bot'` inline approval scope ONLY when the chat dock is actually visible and ready.
   useInlineApprovalDock(enabled && shown && chatVisible && state !== null && !loadError && approvals.length > 0, 'moss-bot')
@@ -219,10 +246,16 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
     try {
       const fresh = await call<MossBotState>(Ipc.mossBotState)
       if (token !== reloadTokenRef.current) return
+      const currentMeta = streamMetaRef.current
+      if (currentMeta.streamId && fresh.streamId === currentMeta.streamId && fresh.seq < currentMeta.seq) return
       streamMetaRef.current = { streamId: fresh.streamId, seq: fresh.seq }
       setLoadError(null)
       setState(fresh)
-      setActiveThreadId((current) => (fresh.threads.some((t) => t.id === current) ? current : fresh.activeThreadId))
+      setActiveThreadId((current) => {
+        if (current === 'th_maintenance' && !fresh.selfEditEnabled) return 'th_main'
+        if (fresh.threads.some((t) => t.id === current)) return current
+        return !fresh.selfEditEnabled && fresh.activeThreadId === 'th_maintenance' ? 'th_main' : fresh.activeThreadId
+      })
     } catch (error) {
       if (token !== reloadTokenRef.current) return
       const message = error instanceof Error ? error.message : String(error)
@@ -230,6 +263,14 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
       toast.push(message, 'error')
     }
   }, [toast])
+
+  // Immediately leave maintenance thread whenever `selfEditEnabled` turns false from any event or snapshot.
+  const selfEditActive = state?.selfEditEnabled ?? false
+  useEffect(() => {
+    if (state && !selfEditActive && activeThreadId === 'th_maintenance') {
+      setActiveThreadId('th_main')
+    }
+  }, [activeThreadId, selfEditActive, state])
 
   useEffect(() => {
     if (!enabled) {
@@ -276,7 +317,13 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
         boardSelectInFlightRef.current = false
         setSelectedCardId(null)
         setLinkingFromId(null)
-        setState((prev) => (prev ? { ...prev, activeBoardId: res.activeBoardId, boards: res.boards, board: res.board } : prev))
+        setState((prev) => {
+          if (!prev) return prev
+          if (prev.activeBoardId === res.board.id && prev.board.revision > res.board.revision) {
+            return { ...prev, boards: res.boards }
+          }
+          return { ...prev, activeBoardId: res.activeBoardId, boards: res.boards, board: res.board }
+        })
       })
       .catch((error: unknown) => {
         if (syncToken !== boardSyncTokenRef.current) return
@@ -285,29 +332,44 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
       })
   }, [enabled, botMode, project.loaded, project.projectId, project.projectName, currentActiveBoardId, hasState, toast])
 
-  // Subscribe to monotonic Moss Bot event stream with single-flight gap recovery.
+  // Subscribe to monotonic Moss Bot event stream with subscription-scoped single-flight gap recovery.
   useEffect(() => {
     if (!enabled) return
     let alive = true
+    let replayInFlight = false
+    let needsReplay = false
+    const toastedErrorKeys = new Set<string>()
+    const toastEnvelopeError = (ev: MossBotEventEnvelope): void => {
+      if (ev.payload.kind !== 'error') return
+      const key = `${ev.streamId}:${ev.seq}`
+      if (toastedErrorKeys.has(key)) return
+      toastedErrorKeys.add(key)
+      if (toastedErrorKeys.size > 200) {
+        const first = toastedErrorKeys.values().next().value
+        if (first) toastedErrorKeys.delete(first)
+      }
+      toast.push(ev.payload.message, 'error')
+    }
     const runReplay = (): void => {
-      if (!alive || replayInFlightRef.current) return
+      if (!alive || replayInFlight) return
       const fromSeq = streamMetaRef.current.seq
       const expectedStream = streamMetaRef.current.streamId
       if (!expectedStream) {
         void reloadState()
         return
       }
-      replayInFlightRef.current = true
+      replayInFlight = true
       void call<{ streamId: string; seq: number; events: MossBotEventEnvelope[]; resyncRequired: boolean }>(Ipc.mossBotEventsSince, {
         seq: fromSeq,
       })
         .then((res) => {
           if (!alive) return
           if (res.resyncRequired || res.streamId !== expectedStream) {
-            needsReplayRef.current = false
+            needsReplay = false
             void reloadState()
             return
           }
+          const freshErrors = res.events.filter((ev) => ev.seq > streamMetaRef.current.seq && ev.payload.kind === 'error')
           setState((prev) => {
             if (!prev || prev.streamId !== res.streamId) return prev
             let next = prev
@@ -317,15 +379,16 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
             streamMetaRef.current = { streamId: next.streamId, seq: next.seq }
             return next
           })
+          for (const ev of freshErrors) toastEnvelopeError(ev)
         })
         .catch(() => {
-          needsReplayRef.current = false
-          void reloadState()
+          needsReplay = false
+          if (alive) void reloadState()
         })
         .finally(() => {
-          replayInFlightRef.current = false
-          if (alive && needsReplayRef.current) {
-            needsReplayRef.current = false
+          replayInFlight = false
+          if (alive && needsReplay) {
+            needsReplay = false
             runReplay()
           }
         })
@@ -338,13 +401,13 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
         return
       }
       if (envelope.seq <= meta.seq) return
-      if (envelope.seq > meta.seq + 1 || replayInFlightRef.current) {
-        needsReplayRef.current = true
+      if (envelope.seq > meta.seq + 1 || replayInFlight) {
+        needsReplay = true
         runReplay()
         return
       }
       streamMetaRef.current = { streamId: envelope.streamId, seq: envelope.seq }
-      if (envelope.payload.kind === 'error') toast.push(envelope.payload.message, 'error')
+      toastEnvelopeError(envelope)
       const eventBoard = envelope.payload.kind === 'board-updated' ? envelope.payload.board : null
       setState((prev) => {
         if (!prev) return prev
@@ -357,7 +420,7 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
     })
     return () => {
       alive = false
-      needsReplayRef.current = false
+      needsReplay = false
       off()
     }
   }, [enabled, pulseCards, reloadState, toast])
@@ -386,29 +449,30 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
 
   const sendMessage = useCallback(
     async ({ message, steer, keepComposer }: { message: string; steer: boolean; keepComposer?: boolean }): Promise<void> => {
-      const prevDraft = draft
-      const prevAttachments = attachments
+      const tid = activeThreadId
+      const prevDraft = draftsByThread[tid] ?? ''
+      const prevAttachments = attachmentsByThread[tid] ?? []
       const attachmentPaths = keepComposer ? [] : prevAttachments.map((item) => item.path)
       if (!keepComposer) {
-        setDraft('')
-        setAttachments([])
+        setDraft('', tid)
+        setAttachments([], tid)
       }
       try {
         await call(Ipc.mossBotSend, {
-          threadId: activeThreadId,
+          threadId: tid,
           message,
           ...(attachmentPaths.length ? { attachments: attachmentPaths } : {}),
           ...(steer ? { steer: true } : {}),
         })
       } catch (error) {
         if (!keepComposer) {
-          setDraft((current) => (current.trim() ? current : prevDraft))
-          setAttachments((current) => (current.length ? current : prevAttachments))
+          setDraft((current) => (current.trim() ? current : prevDraft), tid)
+          setAttachments((current) => (current.length ? current : prevAttachments), tid)
         }
         toast.push(error instanceof Error ? error.message : String(error), 'error')
       }
     },
-    [activeThreadId, attachments, draft, toast],
+    [activeThreadId, attachmentsByThread, draftsByThread, setAttachments, setDraft, toast],
   )
 
   const handleStop = useCallback(async () => {
@@ -421,11 +485,15 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
 
   const handleReset = useCallback(async () => {
     try {
+      resetGenRef.current += 1
       const fresh = await call<MossBotState>(Ipc.mossBotReset)
       reloadTokenRef.current += 1
       streamMetaRef.current = { streamId: fresh.streamId, seq: fresh.seq }
       setState(fresh)
       setActiveThreadId(fresh.activeThreadId)
+      setDraftsByThread({})
+      setAttachmentsByThread({})
+      setPendingImportsByThread({})
       toast.push('已清空 Moss Bot 对话', 'success')
     } catch (error) {
       toast.push(error instanceof Error ? error.message : String(error), 'error')
@@ -433,16 +501,29 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
   }, [toast])
 
   const handlePickChatImage = useCallback(async () => {
+    const tid = activeThreadId
+    const startGen = resetGenRef.current
     const paths = await call<string[]>(Ipc.pickImages, { title: '选择参考图' }).catch(() => [])
-    for (const filePath of paths.slice(0, 4)) {
-      try {
-        const imported = await call<{ path: string; name: string }>(Ipc.mossBotImportImage, { path: filePath })
-        setAttachments((prev) => (prev.some((a) => a.path === imported.path) ? prev : [...prev, imported]))
-      } catch (error) {
-        toast.push(error instanceof Error ? error.message : String(error), 'error')
+    if (!paths.length || resetGenRef.current !== startGen) return
+    setPendingImportsByThread((prev) => ({ ...prev, [tid]: (prev[tid] ?? 0) + 1 }))
+    try {
+      for (const filePath of paths.slice(0, 4)) {
+        if (resetGenRef.current !== startGen) return
+        try {
+          const imported = await call<{ path: string; name: string }>(Ipc.mossBotImportImage, { path: filePath })
+          if (resetGenRef.current !== startGen) return
+          setAttachments((prev) => (prev.some((a) => a.path === imported.path) ? prev : [...prev, imported]), tid)
+        } catch (error) {
+          toast.push(error instanceof Error ? error.message : String(error), 'error')
+        }
       }
+    } finally {
+      setPendingImportsByThread((prev) => {
+        const next = Math.max(0, (prev[tid] ?? 1) - 1)
+        return { ...prev, [tid]: next }
+      })
     }
-  }, [toast])
+  }, [activeThreadId, setAttachments, toast])
 
   const resolveMutationBoardId = useCallback((): string | null => {
     const expected = expectedBoardIdRef.current
@@ -509,8 +590,8 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
       const deletedLinks = state?.board.links.filter((link) => link.fromId === cardId || link.toId === cardId) ?? []
       void call(Ipc.mossBotCardDelete, { cardId, ...(originBoardId ? { boardId: originBoardId } : {}) })
         .then(() => {
-          if (selectedCardId === cardId) setSelectedCardId(null)
-          if (linkingFromId === cardId) setLinkingFromId(null)
+          setSelectedCardId((current) => (current === cardId ? null : current))
+          setLinkingFromId((current) => (current === cardId ? null : current))
           if (!deleted) return
           toast.push(
             `已删除便利贴「${deleted.title}」`,
@@ -543,7 +624,7 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
         })
         .catch((error: unknown) => toast.push(error instanceof Error ? error.message : String(error), 'error'))
     },
-    [linkingFromId, resolveMutationBoardId, selectedCardId, state?.board.cards, state?.board.links, toast],
+    [resolveMutationBoardId, state?.board.cards, state?.board.links, toast],
   )
 
   const handleToggleLink = useCallback(
@@ -822,10 +903,13 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
     [handleUpsertCard, nextQuickSpot],
   )
 
-  const appendDraft = useCallback((snippet: string) => {
-    setActiveThreadId('th_main')
-    setDraft((prev) => (prev.trim() ? `${prev.trim()}\n\n${snippet}` : snippet))
-  }, [])
+  const appendDraft = useCallback(
+    (snippet: string) => {
+      setActiveThreadId('th_main')
+      setDraft((prev) => (prev.trim() ? `${prev.trim()}\n\n${snippet}` : snippet), 'th_main')
+    },
+    [setDraft],
+  )
 
   const handleSendCardToBot = useCallback(
     (card: MossBotStickyCard, instruction?: string) =>
@@ -860,13 +944,14 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
           boardRef.current?.focusRect({ x: card.x, y: card.y, w: dim.w, h: dim.h })
         }
       } else if (ref.kind === 'worker') {
+        if (activeThreadId !== ref.id) workerOriginThreadRef.current = activeThreadId
         setActiveThreadId(ref.id)
       } else {
         project.select(ref.id)
         boardRef.current?.reveal(ref.id)
       }
     },
-    [boardRef, handleSelectStickyCard, project, state?.board.cards],
+    [activeThreadId, boardRef, handleSelectStickyCard, project, state?.board.cards],
   )
 
   const handleResolveApproval = useCallback(
@@ -1021,10 +1106,15 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
       mossBotProviderId={settings?.mossBotProviderId ?? null}
       draft={draft}
       attachments={attachments}
+      pendingImports={pendingImports}
       pendingApprovals={approvals}
       resolvingApprovals={resolvingApprovals}
       onDraftChange={setDraft}
       onSelectThread={setActiveThreadId}
+      onBackFromWorker={() => {
+        const target = workerOriginThreadRef.current
+        setActiveThreadId(target === 'th_maintenance' && !state.selfEditEnabled ? 'th_main' : target)
+      }}
       onSend={sendMessage}
       onStop={handleStop}
       onReset={handleReset}

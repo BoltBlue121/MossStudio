@@ -65,6 +65,7 @@ let selfEditGeneration = 0
 let maintenanceStatus: 'off' | 'starting' | 'active' | 'stopping' = 'off'
 let persistChain: Promise<void> = Promise.resolve()
 let lastPersistError: unknown = null
+let stateReadOnly = false
 const eventLog: MossBotEventEnvelope[] = []
 let stateCache: PersistedMossBotState | null = null
 
@@ -152,6 +153,12 @@ export function makeInitialState(permissionMode: MossBotPermissionMode = 'auto')
   }
 }
 
+function isValidStoredThread(raw: unknown): raw is MossBotThread {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+  const t = raw as Record<string, unknown>
+  return typeof t.id === 'string' && t.id.length > 0 && typeof t.role === 'string'
+}
+
 function isValidStoredMessage(raw: unknown): raw is MossBotMessage {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
   const m = raw as Record<string, unknown>
@@ -174,7 +181,8 @@ export function loadMossBotState(): PersistedMossBotState {
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code
       if (code !== 'ENOENT') {
-        console.warn('[moss-bot] failed to read state file, keeping original bytes', error)
+        stateReadOnly = true
+        console.warn('[moss-bot] failed to read state file, entering read-only mode to keep original bytes', error)
         stateCache = makeInitialState()
         return stateCache
       }
@@ -193,7 +201,8 @@ export function loadMossBotState(): PersistedMossBotState {
           // ignore if locked
         }
       }
-      if (parsed && parsed.schemaVersion === 1 && Array.isArray(parsed.threads) && parsed.threads.some((t) => t.id === MAIN_THREAD_ID)) {
+      const validThreads = Array.isArray(parsed?.threads) ? parsed.threads.filter(isValidStoredThread) : []
+      if (parsed && parsed.schemaVersion === 1 && validThreads.some((t) => t.id === MAIN_THREAD_ID)) {
         const mode =
           typeof parsed.permissionMode === 'string' && VALID_PERMISSION_MODES.has(parsed.permissionMode as MossBotPermissionMode)
             ? (parsed.permissionMode as MossBotPermissionMode)
@@ -213,10 +222,10 @@ export function loadMossBotState(): PersistedMossBotState {
           schemaVersion: 1,
           permissionMode: mode,
           activeThreadId:
-            typeof parsed.activeThreadId === 'string' && parsed.threads.some((t) => t.id === parsed.activeThreadId)
+            typeof parsed.activeThreadId === 'string' && validThreads.some((t) => t.id === parsed.activeThreadId)
               ? parsed.activeThreadId
               : MAIN_THREAD_ID,
-          threads: parsed.threads.map((t) => ({
+          threads: validThreads.map((t) => ({
             ...t,
             status: t.status === 'running' ? 'idle' : t.status,
             sessionId: typeof t.sessionId === 'string' && UUID_RE.test(t.sessionId) ? t.sessionId : randomUUID(),
@@ -320,6 +329,7 @@ export function setMossBotPermissionModeState(mode: MossBotPermissionMode): Moss
 
 /** Serialized atomic write chain for `state.json` so concurrent updates never race on `.tmp`. */
 export function persistMossBotState(): void {
+  if (stateReadOnly) return
   const snapshot = JSON.stringify(loadMossBotState(), null, 2)
   persistChain = persistChain
     .then(async () => {
@@ -404,6 +414,7 @@ export function replaceMossBotMessage(threadId: string, message: MossBotMessage)
 export async function resetMossBotStateStore(): Promise<void> {
   const preservedMode = loadMossBotState().permissionMode
   setMossBotSelfEditState(false)
+  stateReadOnly = false
   stateCache = makeInitialState(preservedMode)
   streamId = `mb_${randomUUID().slice(0, 8)}`
   seq = 0
