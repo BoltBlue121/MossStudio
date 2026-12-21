@@ -24,6 +24,7 @@ The visual system is fixed: flat and quiet, areas told apart by lighter and dark
 | A read-only folder, file or URL | `PathValue` (`copy` when people need to paste it; `copyLabel` when several sit together) | `components/common/PathValue.tsx` |
 | A field or block label with an optional value on the right | `FieldLabel` (`as="h3"`/`"h2"` when it heads a block) | `components/ui.tsx` |
 | A slider with its label and value (strength, opacity, CFG) | `SliderField` | `pages/studio/InputControls.tsx` |
+| The denoise steps of a 画面 | `StepsSlider` in `pages/studio/ParamsPanel.tsx`: a range over 1–100 with magnetic detents at 8, 20 and 50 (`magnetSteps`); the 快速 / 标准 / 精细 buttons below stay shortcuts | `pages/studio/defaults.ts` |
 | Progress | `ProgressBar`; `value={null}` when the amount is unknown; `size="md"` for a download row, the default thin bar elsewhere | `components/ui.tsx` |
 | Download progress (state, percentage, bar, amount, speed, time left) | `DownloadProgress` | `pages/models/DownloadProgress.tsx` |
 | A word that tells a model from its family (INT8, 8 步) or a kind (单文件, 深度) | `Tag` | `components/ui.tsx` |
@@ -35,6 +36,7 @@ The visual system is fixed: flat and quiet, areas told apart by lighter and dark
 | A few mutually exclusive choices | `Segmented`: up to five in one row; more wrap into a grid through `className`, as 尺寸's eight do | `components/ui.tsx` |
 | Tabs across a page | `Tabs` | `components/ui.tsx` |
 | A dialog or a side sheet | `Modal` / `Sheet`; they animate in and out (`useMotionPresence`), so keep them mounted and drive `open` | `components/ui.tsx`, `components/motion.tsx` |
+| A tool window beside the page (模型, 设置, 算力设备) | `SidePanel`: a half-width floating card over the page behind, with its own header/close; the rail button again or Escape closes it | `components/shell/SidePanel.tsx` |
 | Confirming a destructive action | `ConfirmDialog` | `components/ui.tsx` |
 | A picture that opens larger | `PreviewButton`, or `openImagePreview` with a `gallery`; one `ImageLightbox` in `App.tsx` shows it with zoom and copy | `components/common/ImageLightbox.tsx` |
 | Joining classes | `cn` (tailwind-merge: a later class wins) | `components/cn.ts` |

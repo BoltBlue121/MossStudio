@@ -459,6 +459,7 @@ export async function studioPicturePath(file: string): Promise<string | null> {
   } catch {
     return null
   }
+  if (mossBotEnabled && isNetworkPath(real)) return null
   if (!STUDIO_PICTURE_EXT.has(extname(real).toLowerCase())) return null
   const previews = await realpath(previewsDir()).catch(() => null)
   if (previews && isInside(previews, real) && real !== previews) return real
@@ -467,7 +468,6 @@ export async function studioPicturePath(file: string): Promise<string | null> {
   if (training && isInside(training, real) && real !== training) return real
   // Pictures explicitly imported into Moss Bot's isolated asset folder (only while Moss Bot is enabled).
   if (mossBotEnabled) {
-    if (isNetworkPath(real)) return null
     const mossBotAssets = await realpath(paths.mossBotAssets()).catch(() => null)
     if (mossBotAssets && isInside(mossBotAssets, real) && real !== mossBotAssets) return real
   }
@@ -484,6 +484,7 @@ export function registerGalleryProtocol(): void {
       if (url.hostname !== 'local') return new Response('Not found', { status: 404 })
       const file = url.searchParams.get('path')
       if (!file) return new Response('Missing path', { status: 400 })
+      if (isNetworkPath(file) || (await pathLinksToNetwork(file))) return new Response('Forbidden', { status: 403 })
       const settings = getSettings()
       const roots = await galleryRoots(settings)
       const listed = roots.some((root) => isInside(root, file)) || file === settings.homeBackground

@@ -54,7 +54,7 @@ export function InputAdder({
     <div
       data-board-ui
       data-input-adder={canvasId}
-      className="absolute left-0 top-0 z-[6] origin-top-left"
+      className="absolute left-0 top-0 z-[13] origin-top-left"
       style={at(point, zoom)}
       onPointerEnter={() => onHoverChange(true)}
       onPointerLeave={() => onHoverChange(false)}
@@ -219,7 +219,7 @@ export function SelectionBar({
       data-selection-bar
       role="toolbar"
       aria-label={`已选 ${count} 张`}
-      className="absolute left-0 top-0 z-[7] flex w-max origin-top-left items-center gap-0.5 rounded-[10px] bg-raised p-1 text-ui shadow-float"
+      className="absolute left-0 top-0 z-[18] flex w-max origin-top-left items-center gap-0.5 rounded-[10px] bg-raised p-1 text-ui shadow-float"
       style={at(point, zoom, 'translate(-50%, calc(-100% - 10px))')}
     >
       <span className="tabular px-2.5 text-ink-2">已选 {count} 张</span>

@@ -1,5 +1,8 @@
+import { createHash } from 'node:crypto'
+import { tierForWeights, type EngineTier } from '@shared/gpuProfile'
+import { isSingleFile } from '@shared/modelCombos'
 import type { RemoteWorkerModelItem, RemoteWorkerProfile } from '@shared/remoteWorker'
-import type { AdapterEntry, Catalog, DownloadTask, ModelEntry, TrainingHost } from '@shared/types'
+import type { AdapterEntry, Catalog, DownloadTask, ModelBundle, ModelEntry, TrainingHost } from '@shared/types'
 import { posixQuote, remoteAbsolute, sshExec } from './ssh'
 import { startRemoteDownload } from './remoteDownloads'
 import { assertSafeSteps, planRemoteDelete, type RemoteEntryFiles } from './remoteModelDelete'
@@ -177,6 +180,158 @@ export async function scanRemoteModels(host: TrainingHost, catalog: Catalog, mod
   if (profile) return scanWorkerDaemonModels(profile, catalog)
   const { root, files } = await listRemoteModelFiles(host, modelsRoot)
   return { root, files: files.length, ...inventoryFrom(catalog, files) }
+}
+
+export interface RemoteBundleSource {
+  model: string
+  ditFile?: string
+  textEncoderFile?: string
+  vaeFile?: string
+}
+
+/** Resolve the engine tier required by a remote catalog bundle from its metadata and component precisions. */
+export function resolveRemoteBundleTier(
+  requested: EngineTier,
+  bundle: Pick<ModelBundle, 'tier' | 'components'> | null | undefined,
+  catalogModels: readonly ModelEntry[],
+): EngineTier {
+  if (bundle?.tier) return bundle.tier
+  if (!bundle) return requested
+  const ditPrecision = catalogModels.find((m) => m.id === bundle.components.dit)?.precision
+  const tePrecision = catalogModels.find((m) => m.id === bundle.components.textEncoder)?.precision
+  const dit =
+    ditPrecision === 'int4' || ditPrecision === 'nvfp4'
+      ? 'w4a4'
+      : ditPrecision === 'int8'
+        ? 'int8'
+        : ditPrecision === 'bf16'
+          ? 'bf16'
+          : null
+  const textEncoder = tePrecision === 'int8' ? 'int8' : tePrecision === 'bf16' ? 'bf16' : null
+  return tierForWeights(requested, { dit, textEncoder }, { computeCapability: undefined }).tier
+}
+
+/**
+ * Pure helper mapping a catalog bundle's installed remote HF snapshots to
+ * `moss-server` `load` parameters (`model` folder + optional single-file paths).
+ * Returns `null` when any required component snapshot is missing remotely.
+ */
+export function planRemoteBundleSource(
+  bundle: ModelBundle,
+  catalogModels: readonly ModelEntry[],
+  inventory: Pick<RemoteModelInventory, 'root' | 'models'>,
+): {
+  modelDir: string
+  folders: Array<{ entry: ModelEntry; snapshot: string }>
+  singleFiles: Array<{ slot: 'ditFile' | 'textEncoderFile' | 'vaeFile'; entry: ModelEntry; snapshot: string }>
+} | null {
+  const supportEntry = catalogModels.find((m) => m.id === bundle.support)
+  const supportSnap = inventory.models.find((m) => m.id === bundle.support && m.installed && m.path)?.path
+  if (!supportEntry || !supportSnap) return null
+  const slots: Array<{ slot: 'ditFile' | 'textEncoderFile' | 'vaeFile'; id: string }> = [
+    { slot: 'ditFile', id: bundle.components.dit },
+    { slot: 'textEncoderFile', id: bundle.components.textEncoder },
+    { slot: 'vaeFile', id: bundle.components.vae },
+  ]
+  const resolved: Array<{ slot: 'ditFile' | 'textEncoderFile' | 'vaeFile'; entry: ModelEntry; snapshot: string }> = []
+  for (const { slot, id } of slots) {
+    const entry = catalogModels.find((m) => m.id === id)
+    const snapshot = inventory.models.find((m) => m.id === id && m.installed && m.path)?.path
+    if (!entry || !snapshot) return null
+    resolved.push({ slot, entry, snapshot })
+  }
+  const key = createHash('sha256')
+    .update(JSON.stringify([bundle.id, supportSnap, ...resolved.map((r) => [r.slot, r.entry.id, r.snapshot])]))
+    .digest('hex')
+    .slice(0, 24)
+  const modelDir = `${inventory.root.replace(/\/$/, '')}/bundles/${key}`
+  const folders = [
+    ...resolved.filter((r) => !isSingleFile(r.entry)).map((r) => ({ entry: r.entry, snapshot: r.snapshot })),
+    { entry: supportEntry, snapshot: supportSnap },
+  ]
+  const singleFiles = resolved.filter((r) => isSingleFile(r.entry))
+  return { modelDir, folders, singleFiles }
+}
+
+/** Reject empty, absolute, backslash, NUL, or dot-traversal relative remote paths. */
+export function isSafeRelativeRemotePath(rel: string): boolean {
+  if (!rel || rel.startsWith('/') || rel.includes('\\') || rel.includes('\0')) return false
+  return rel.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..')
+}
+
+/**
+ * Materialize lightweight symlinks on a remote SSH host so `moss-server` can
+ * load an installed catalog bundle directly without any local copy or manual `host.modelPath`.
+ */
+export async function resolveRemoteBundleSource(
+  host: TrainingHost,
+  bundle: ModelBundle,
+  catalogModels: readonly ModelEntry[],
+  inventory: Pick<RemoteModelInventory, 'root' | 'models'>,
+): Promise<RemoteBundleSource | null> {
+  const plan = planRemoteBundleSource(bundle, catalogModels, inventory)
+  if (!plan) return null
+
+  const source: RemoteBundleSource = { model: plan.modelDir }
+  for (const { slot, entry, snapshot } of plan.singleFiles) {
+    const concrete = entry.files?.filter((file) => !file.includes('*') && file.endsWith('.safetensors')) ?? []
+    let remoteFile: string | undefined
+    if (concrete.length === 1) {
+      if (!isSafeRelativeRemotePath(concrete[0]!)) {
+        throw new Error(`远端模型组件路径非法：${entry.id}`)
+      }
+      remoteFile = `${snapshot.replace(/\/$/, '')}/${concrete[0]}`
+    } else {
+      // Hugging Face Hub snapshot entries are symlinks into `../../blobs/<sha256>`.
+      const found = await sshExec(
+        host,
+        `find ${posixQuote(snapshot)} -maxdepth 3 \\( -type f -o -type l \\) -name '*.safetensors' | head -n 2`,
+        20_000,
+      )
+      const lines = found.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+      if (lines.length !== 1) return null
+      remoteFile = lines[0]
+    }
+    source[slot] = remoteFile
+  }
+
+  const bundlesRoot = `${inventory.root.replace(/\/$/, '')}/bundles`
+  const cmds: string[] = [
+    'set -e',
+    `test ! -L ${posixQuote(bundlesRoot)}`,
+    `test ! -L ${posixQuote(plan.modelDir)}`,
+    `mkdir -p ${posixQuote(bundlesRoot)} ${posixQuote(plan.modelDir)}`,
+  ]
+  for (const { entry, snapshot } of plan.folders) {
+    const snap = snapshot.replace(/\/$/, '')
+    if (entry.role === 'support') {
+      cmds.push(
+        `for p in ${posixQuote(snap)}/*; do [ -e "$p" ] || continue; ln -sfn "$p" ${posixQuote(plan.modelDir)}/"$(basename "$p")"; done`,
+      )
+    } else {
+      if (entry.subfolder && !isSafeRelativeRemotePath(entry.subfolder)) {
+        throw new Error(`远端模型子目录非法：${entry.id}`)
+      }
+      const targetSub = entry.role === 'dit' ? 'transformer' : entry.role === 'vae' ? 'vae' : 'text_encoder'
+      const targetDir = `${plan.modelDir}/${targetSub}`
+      const srcSub = entry.subfolder ? `${snap}/${entry.subfolder}` : snap
+      cmds.push(`test ! -L ${posixQuote(targetDir)}`)
+      cmds.push(`mkdir -p ${posixQuote(targetDir)}`)
+      cmds.push(
+        `for p in ${posixQuote(srcSub)}/*; do [ -e "$p" ] || continue; base="$(basename "$p")"; [ "$base" = "tokenizer" ] && continue; ln -sfn "$p" ${posixQuote(targetDir)}/"$base"; done`,
+      )
+      if (entry.role === 'text_encoder') {
+        cmds.push(
+          `if [ -d ${posixQuote(`${snap}/tokenizer`)} ]; then ln -sfn ${posixQuote(`${snap}/tokenizer`)} ${posixQuote(`${plan.modelDir}/tokenizer`)}; fi`,
+        )
+      }
+    }
+  }
+  await sshExec(host, cmds.join('; '), 30_000)
+  return source
 }
 
 /**

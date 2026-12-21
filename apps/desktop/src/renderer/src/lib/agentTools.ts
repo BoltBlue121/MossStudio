@@ -90,7 +90,7 @@ export async function runExternalToolCall(
           { mode: request.mode, conversationId: request.conversationId },
         )
   const follow = getStudioApi()?.followExternal
-  return follow ? follow(request.callId, run) : run()
+  return follow ? follow(request.callId, run, { silent: request.silentMount === true }) : run()
 }
 
 /** Subscribe once; resolves every tool call the 助手 asks for. An external Agent's calls go to `installExternalToolBridge`. */
@@ -110,32 +110,53 @@ export function installStudioToolBridge(): () => void {
 /** How long an external Agent's call waits for the Studio to open before it is told why it could not run. */
 export const STUDIO_OPEN_WAIT_MS = 8_000
 
-/** Resolves once the Studio has registered its tools, or false after `waitMs`. */
+/** Resolves once the Studio has registered its tools and finished loading its project, or false after `waitMs`. */
 async function studioReady(waitMs: number): Promise<boolean> {
   const deadline = Date.now() + waitMs
-  while (!getStudioApi()) {
+  while (true) {
+    const api = getStudioApi()
+    if (api && (api.isLoaded ? api.isLoaded() : true)) return true
     if (Date.now() >= deadline) return false
     await new Promise((resolve) => setTimeout(resolve, 100))
   }
-  return true
 }
 
 /**
- * Subscribe once, from the app shell, while 外部 Agent is on: an external
- * Agent's board call opens the Studio when the person is on another page, and
- * says so plainly when it still cannot run.
+ * Subscribe once, from the app shell, while 外部 Agent or Moss Bot is on: a
+ * board call opens (or silently background-mounts for Moss Bot) the Studio when
+ * the person is on another page, waits for project load, and runs serially.
  */
-export function installExternalToolBridge(options: { openStudio: () => void; waitMs?: number }): () => void {
+export function installExternalToolBridge(options: { openStudio: () => void; mountStudio?: () => void; waitMs?: number }): () => void {
   // One call at a time: each call's board changes, also those after an await, must land in its own undo step.
   let queue: Promise<void> = Promise.resolve()
   return onEvent<AiToolCallRequest>(Events.aiToolCall, (request) => {
     if (!request.external) return
-    queue = queue.then(async () => {
-      if (!getStudioApi()) options.openStudio()
-      const result = (await studioReady(options.waitMs ?? STUDIO_OPEN_WAIT_MS))
-        ? await runExternalToolCall(request)
-        : { ok: false, content: JSON.stringify({ error: 'MossStudio 的创作页还没有打开，请让用户先打开创作页再试' }) }
-      await call(Ipc.aiToolResult, { callId: request.callId, result }).catch(() => undefined)
-    })
+    queue = queue
+      .then(async () => {
+        const api = getStudioApi()
+        if (!api) {
+          if (request.silentMount && options.mountStudio) options.mountStudio()
+          else options.openStudio()
+        }
+        let result: AiToolResult
+        try {
+          result = (await studioReady(options.waitMs ?? STUDIO_OPEN_WAIT_MS))
+            ? await runExternalToolCall(request)
+            : {
+                ok: false,
+                content: JSON.stringify({
+                  error: getStudioApi()
+                    ? 'MossStudio 的创作页还没有加载完成，请稍后再试'
+                    : 'MossStudio 的创作页还没有打开，请让用户先打开创作页再试',
+                }),
+              }
+        } catch (error) {
+          result = { ok: false, content: JSON.stringify({ error: error instanceof Error ? error.message : String(error) }) }
+        }
+        await call(Ipc.aiToolResult, { callId: request.callId, result }).catch(() => undefined)
+      })
+      .catch(() => {
+        // Never allow a rejected task to poison subsequent serialized calls.
+      })
   })
 }

@@ -101,6 +101,29 @@ export const QUALITY_PRESETS: readonly QualityPreset[] = [
 
 export const DEFAULT_QUALITY: QualityId = 'standard'
 
+/** The draggable denoise range and how far a preset reaches out and grabs the knob. */
+export const STEPS_MIN = 1
+export const STEPS_MAX = 100
+export const STEPS_MAGNET_PULL = 2
+
+/**
+ * Magnetic detent for a slider: within `pull` of a preset, settle exactly on it;
+ * anywhere else keep the rounded value so people can still pick their own steps.
+ */
+export function magnetSteps(raw: number, pull: number = STEPS_MAGNET_PULL): number {
+  const clamped = Math.min(STEPS_MAX, Math.max(STEPS_MIN, Math.round(raw)))
+  let closest: QualityPreset | null = null
+  let distance = Infinity
+  for (const preset of QUALITY_PRESETS) {
+    const gap = Math.abs(clamped - preset.steps)
+    if (gap <= pull && gap < distance) {
+      closest = preset
+      distance = gap
+    }
+  }
+  return closest?.steps ?? clamped
+}
+
 export function qualityPreset(id: QualityId): QualityPreset {
   return QUALITY_PRESETS.find((preset) => preset.id === id) ?? QUALITY_PRESETS[1]
 }

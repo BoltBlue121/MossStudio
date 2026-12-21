@@ -189,7 +189,15 @@ const cases = {
       'lowest LAN port': { lanWebPort: 1024 },
       'null LAN port': { lanWebPort: null },
       'concurrency 1': { modelDownloadConcurrency: 1 },
-      'feature toggles': { remoteHostsEnabled: true, trainingEnabled: false, engineAutoUpdate: true, toolHubEnabled: true },
+      'feature toggles': {
+        remoteHostsEnabled: true,
+        trainingEnabled: false,
+        engineAutoUpdate: true,
+        toolHubEnabled: true,
+        mossBotEnabled: true,
+        mossBotProviderId: 'p1',
+        mossBotOmpPath: null,
+      },
       'per-GPU engines': {
         engineDeviceOverrides: { 'GPU-1': 'cu13-sm75-system-cuda', 'vk-1002-744c-0': 'hip', 'vk-8086-56a0-0': 'vulkan' },
       },
@@ -203,6 +211,7 @@ const cases = {
     },
     rejects: {
       'non-boolean tool hub switch': { toolHubEnabled: 'true' },
+      'non-boolean moss bot switch': { mossBotEnabled: 'true' },
       'unknown theme': { theme: 'blue' },
       'null theme': { theme: null },
       'concurrency 0': { modelDownloadConcurrency: 0 },
@@ -1197,6 +1206,377 @@ const cases = {
       'uppercase scheme': { url: 'HTTPS://example.com' },
     },
   },
+
+  mossBotSend: {
+    valid: { message: '画一张雨夜街景' },
+    accepts: {
+      'with thread and steer': { threadId: 'th_main', message: '改成暖色', steer: true, attachments: ['/tmp/a.png'] },
+      'with context refs and empty message': {
+        message: '',
+        contextRefs: [
+          {
+            id: 'ctx-1',
+            kind: 'canvas',
+            targetId: 'canvas-1',
+            title: '海报主画面',
+            subtitle: '1728×1152',
+            preview: 'quiet harbor',
+            payload: '画布卡片「海报主画面」\nquiet harbor',
+          },
+        ],
+      },
+    },
+    rejects: {
+      empty: { message: '' },
+      extra: { message: 'hi', role: 'admin' },
+      'invalid context ref': {
+        message: 'hi',
+        contextRefs: [{ id: 'c', kind: 'unknown', targetId: 't', title: 't', preview: '', payload: '' }],
+      },
+    },
+  },
+
+  mossBotStop: {
+    valid: {},
+    accepts: { 'for a thread': { threadId: 'th_main' } },
+    rejects: { 'empty thread': { threadId: '' }, extra: { force: true } },
+  },
+
+  mossBotBoardCreate: {
+    valid: { title: '海报构思板' },
+    rejects: { blank: { title: '   ' }, extra: { title: 'a', id: 'x' } },
+  },
+
+  mossBotBoardId: {
+    valid: { boardId: 'board-main' },
+    accepts: { 'auto-create project board': { boardId: 'proj-p1_alpha', title: '海边海报' } },
+    rejects: {
+      empty: { boardId: '' },
+      traversal: { boardId: '../evil' },
+      overlong: { boardId: long(81) },
+      extra: { boardId: 'a', force: true },
+    },
+  },
+
+  mossBotCardUpsert: {
+    valid: { card: { kind: 'note', title: '角色设定', body: '银发金瞳' } },
+    accepts: {
+      'expanded checklist': {
+        boardId: 'b1',
+        card: { id: 'c1', expanded: true, tone: 'accent', checklist: [{ id: 'i1', text: '构图', done: true }] },
+      },
+      'custom structured sticky card': {
+        card: {
+          kind: 'custom',
+          badge: '角色卡',
+          title: '海港少女',
+          templateId: 'tpl-character',
+          fields: [{ id: 'f1', label: '发色', value: '银白长发', multiline: false }],
+        },
+      },
+    },
+    rejects: {
+      'bad tone': { card: { tone: 'yellow' } },
+      'bad width': { card: { w: 40 } },
+      'extra field key': { card: { fields: [{ id: 'f1', label: 'a', value: 'b', secret: true }] } },
+      extra: { card: {}, nope: 1 },
+    },
+  },
+
+  mossBotCardDelete: {
+    valid: { cardId: 'c1' },
+    rejects: { empty: { cardId: '' }, extra: { cardId: 'c1', hard: true } },
+  },
+
+  mossBotLinkToggle: {
+    valid: { fromId: 'c1', toId: 'c2' },
+    accepts: { labelled: { boardId: 'b1', fromId: 'c1', toId: 'c2', label: '参考' } },
+    rejects: { 'missing to': { fromId: 'c1' }, extra: { fromId: 'c1', toId: 'c2', weight: 1 } },
+  },
+
+  mossBotImportImage: {
+    valid: { path: '/tmp/ref.png' },
+    rejects: { blank: { path: ' ' }, extra: { path: '/tmp/a.png', copy: false } },
+  },
+
+  mossBotTemplateSave: {
+    valid: { name: '角色卡模板', badge: '角色卡', fields: [{ label: '外貌特征' }] },
+    accepts: {
+      'full custom template': {
+        id: 'tpl-custom-1',
+        name: '分镜卡片',
+        badge: '分镜',
+        tone: 'warn',
+        fields: [{ label: '景别', placeholder: '特写 / 远景', multiline: true }],
+        defaultBody: '默认说明',
+      },
+    },
+    rejects: {
+      'blank name': { name: ' ', badge: '角色卡', fields: [] },
+      'blank badge': { name: '角色卡', badge: ' ', fields: [] },
+      extra: { name: 'a', badge: 'b', fields: [], builtin: true },
+    },
+  },
+
+  mossBotTemplateDelete: {
+    valid: { id: 'tpl-custom-1' },
+    rejects: { blank: { id: ' ' }, extra: { id: 'tpl-1', force: true } },
+  },
+
+  mossBotTemplateOverrideSave: {
+    valid: { id: 'tpl-studio-gen', hidden: true },
+    accepts: {
+      'with presentation': {
+        id: 'tpl-studio-gen',
+        name: '我的配方',
+        badge: '配方',
+        tone: 'accent',
+        description: '自定义说明',
+        fields: [{ label: '提示词', multiline: true, fieldType: 'textarea' }],
+      },
+    },
+    rejects: {
+      blank: { id: ' ' },
+      'immutable featureId': { id: 'tpl-studio-gen', featureId: 'studio.runs' },
+      'immutable category': { id: 'tpl-studio-gen', category: 'custom' },
+      extra: { id: 'tpl-studio-gen', extra: true },
+    },
+  },
+
+  mossBotTemplateOverrideReset: {
+    valid: { id: 'tpl-studio-gen' },
+    rejects: { blank: { id: ' ' }, extra: { id: 'tpl-studio-gen', all: true } },
+  },
+
+  mossBotSkillSave: {
+    valid: { name: '角色一致性', description: '检查发色与服装锚点', content: '# 规则\n保持发色一致' },
+    accepts: {
+      'with slug and enabled': {
+        slug: 'char-check',
+        name: '角色一致性',
+        description: '检查发色与服装锚点',
+        content: '# 规则\n保持发色一致',
+        enabled: false,
+      },
+    },
+    rejects: {
+      'blank content': { name: 'a', description: 'b', content: ' ' },
+      extra: { name: 'a', description: 'b', content: 'c', builtin: true },
+    },
+  },
+
+  mossBotSkillDistill: {
+    valid: {
+      name: '海边黄昏规范',
+      description: '海边黄昏冷暖光影规律',
+      content: '# 规则\n保持暖橙路灯与冷蓝海面',
+      derivedFrom: ['profile', 'topic:neon-harbor', 'lesson:les-1234abcd'],
+      evidenceSummary: '提炼自长期画风偏好与主题记忆',
+    },
+    rejects: {
+      'empty derivedFrom': {
+        name: 'a',
+        description: 'b',
+        content: 'c',
+        derivedFrom: [],
+        evidenceSummary: 'ok',
+      },
+      'invalid provenance key': {
+        name: 'a',
+        description: 'b',
+        content: 'c',
+        derivedFrom: ['raw:arbitrary'],
+        evidenceSummary: 'ok',
+      },
+      extra: {
+        name: 'a',
+        description: 'b',
+        content: 'c',
+        derivedFrom: ['profile'],
+        evidenceSummary: 'ok',
+        enabled: true,
+      },
+    },
+  },
+
+  mossBotSkillToggle: {
+    valid: { slug: 'moss-promptcraft', enabled: false },
+    rejects: { 'blank slug': { slug: ' ', enabled: true }, extra: { slug: 'a', enabled: true, force: 1 } },
+  },
+
+  mossBotSkillDelete: {
+    valid: { slug: 'char-check' },
+    rejects: { blank: { slug: ' ' }, extra: { slug: 'a', all: true } },
+  },
+
+  mossBotPermissionSet: {
+    valid: { mode: 'auto' },
+    accepts: { readonly: { mode: 'readonly' }, plan: { mode: 'plan' }, confirm: { mode: 'confirm' } },
+    rejects: { unknown: { mode: 'yolo' }, extra: { mode: 'auto', bypassFloor: true } },
+  },
+
+  mossBotThinkingSet: {
+    valid: { level: 'medium' },
+    accepts: { off: { level: 'off' }, low: { level: 'low' }, high: { level: 'high' }, xhigh: { level: 'xhigh' }, auto: { level: 'auto' } },
+    rejects: { unknown: { level: 'turbo' }, extra: { level: 'high', force: true } },
+  },
+
+  mossBotStatsGet: {
+    valid: {},
+    accepts: { 'for thread': { threadId: 'th_main' } },
+    rejects: { empty: { threadId: '' }, extra: { threadId: 'th_main', all: true } },
+  },
+
+  mossBotCompact: {
+    valid: {},
+    accepts: { 'for thread': { threadId: 'th_main' } },
+    rejects: { empty: { threadId: '' }, extra: { threadId: 'th_main', force: true } },
+  },
+
+  mossBotSelfEditSet: {
+    valid: { enabled: true },
+    accepts: { off: { enabled: false } },
+    rejects: { string: { enabled: 'true' }, extra: { enabled: true, persist: true } },
+  },
+
+  mossBotMemorySaveProfile: {
+    valid: { profile: '偏好柔和赛璐璐光影' },
+    rejects: { extra: { profile: 'a', user: 'x' } },
+  },
+
+  mossBotMemorySaveTopic: {
+    valid: { title: '常用画风', content: '干净细线稿' },
+    accepts: { 'with slug': { slug: 'style-a', title: '常用画风', content: '干净细线稿' } },
+    rejects: { 'blank title': { title: ' ', content: 'x' }, extra: { title: 'a', content: 'b', secret: true } },
+  },
+
+  mossBotMemoryForgetTopic: {
+    valid: { slug: 'style-a' },
+    rejects: { blank: { slug: ' ' }, extra: { slug: 'a', all: true } },
+  },
+
+  mossBotMemoryLessonAdd: {
+    valid: { summary: '雨夜场景保持霓虹轮廓清晰' },
+    accepts: { 'with context': { summary: '雨夜场景保持霓虹轮廓清晰', context: '第一轮审片' } },
+    rejects: { blank: { summary: ' ' }, extra: { summary: 'ok', id: 'les-1' } },
+  },
+
+  mossBotMemoryLessonUpdate: {
+    valid: { id: 'les-abcd1234', summary: '更新后的经验总结' },
+    accepts: { 'with context': { id: 'les-abcd1234', summary: '更新后的经验总结', context: '第二轮审片' } },
+    rejects: {
+      'bad id': { id: '../escape', summary: 'x' },
+      blank: { id: 'les-abcd1234', summary: ' ' },
+      extra: { id: 'les-1', summary: 'a', extra: 1 },
+    },
+  },
+
+  mossBotMemoryLessonDelete: {
+    valid: { id: 'les-abcd1234' },
+    accepts: { project: { id: 'les-abcd1234', scope: 'project', projectId: 'proj_1' } },
+    rejects: {
+      'bad id': { id: 'invalid' },
+      'bad project': { id: 'les-abcd1234', scope: 'project', projectId: '../x' },
+      extra: { id: 'les-abcd1234', all: true },
+    },
+  },
+
+  mossBotMemoryProjectGet: {
+    valid: {},
+    accepts: { withProject: { projectId: 'proj_1' } },
+    rejects: { traversal: { projectId: '../etc' }, extra: { projectId: 'p1', raw: true } },
+  },
+
+  mossBotMemorySummarySave: {
+    valid: { projectId: 'proj_1', summary: '海边夏夜海报设定摘要' },
+    rejects: { traversal: { projectId: '../x', summary: 'x' }, extra: { projectId: 'p1', summary: 'x', extra: 1 } },
+  },
+
+  mossBotBookmarksSetBuiltins: {
+    valid: { visibleBuiltins: ['host', 'memory', 'console'] },
+    accepts: {
+      empty: { visibleBuiltins: [] },
+      all: { visibleBuiltins: ['library', 'host', 'model', 'memory', 'skills', 'templates', 'console'] },
+    },
+    rejects: {
+      unknown: { visibleBuiltins: ['bogus'] },
+      tooMany: { visibleBuiltins: ['library', 'host', 'model', 'memory', 'skills', 'templates', 'console', 'host'] },
+      extra: { visibleBuiltins: ['host'], extra: true },
+    },
+  },
+
+  mossBotBookmarkUpsert: {
+    valid: { kind: 'reminder', title: '导出 2× 定稿', detail: '确认肤色与边缘', tone: 'warn', dueHint: '出图前' },
+    accepts: {
+      minimal: { kind: 'note', title: '风格备注' },
+      update: { id: 'bmk-abcd1234', kind: 'status', title: '当前机器', detail: 'RTX 4090', tone: 'ok' },
+      pinned: { kind: 'pinned-sticky', title: '角色卡', stickyId: 'sticky-1', boardId: 'proj-p1', tone: 'accent' },
+    },
+    rejects: {
+      blankTitle: { kind: 'reminder', title: '   ' },
+      titleTooLong: { kind: 'reminder', title: 'x'.repeat(25) },
+      pinnedMissingRef: { kind: 'pinned-sticky', title: '缺少引用' },
+      badId: { id: 'bad-id', kind: 'note', title: '备注' },
+      extra: { kind: 'note', title: '备注', source: 'user' },
+    },
+  },
+
+  mossBotBookmarkRemove: {
+    valid: { id: 'bmk-abcd1234' },
+    rejects: { 'bad id': { id: 'invalid' }, extra: { id: 'bmk-abcd1234', force: true } },
+  },
+
+  mossBotResolveApproval: {
+    valid: { id: 'a1', decision: 'approve' },
+    accepts: { reject: { id: 'a1', decision: 'reject' } },
+    rejects: { unknown: { id: 'a1', decision: 'always' }, extra: { id: 'a1', decision: 'approve', source: 'x' } },
+  },
+
+  mossBotEventsSince: {
+    valid: {},
+    output: { seq: 0 },
+    accepts: { positive: { seq: 42 } },
+    rejects: { negative: { seq: -1 }, extra: { seq: 1, limit: 10 } },
+  },
+
+  mossBotProjectGet: {
+    valid: { projectId: 'proj_1' },
+    accepts: { withTitle: { projectId: 'proj_1', title: '海边夏夜' } },
+    rejects: { traversal: { projectId: '../x' }, extra: { projectId: 'proj_1', extra: true } },
+  },
+
+  mossBotProjectInit: {
+    valid: { projectId: 'proj_1' },
+    accepts: { preset: { projectId: 'proj_1', title: '新项目', preset: 'paint', packs: ['core', 'studio'] } },
+    rejects: { badPreset: { projectId: 'proj_1', preset: 'unknown' }, extra: { projectId: 'proj_1', extra: true } },
+  },
+
+  mossBotProjectPacksSet: {
+    valid: { projectId: 'proj_1', preset: 'lab' },
+    accepts: { packs: { projectId: 'proj_1', packs: ['core', 'studio', 'compute'] } },
+    rejects: {
+      badPack: { projectId: 'proj_1', packs: ['evil'] },
+      customWithoutPacks: { projectId: 'proj_1', preset: 'custom' },
+      neither: { projectId: 'proj_1' },
+      extra: { projectId: 'proj_1', extra: true },
+    },
+  },
+
+  mossBotProjectFoldNow: {
+    valid: { projectId: 'proj_1' },
+    rejects: { empty: { projectId: '' }, extra: { projectId: 'proj_1', force: true } },
+  },
+
+  mossBotProjectBoardAdd: {
+    valid: { projectId: 'proj_1', title: '分镜草稿' },
+    accepts: { withProjectTitle: { projectId: 'proj_1', title: '分镜草稿', projectTitle: '海边' } },
+    rejects: { emptyTitle: { projectId: 'proj_1', title: '' }, extra: { projectId: 'proj_1', title: 'a', extra: 1 } },
+  },
+
+  mossBotProjectBoardSelect: {
+    valid: { projectId: 'proj_1', boardId: 'pb-12345678' },
+    rejects: { badBoard: { projectId: 'proj_1', boardId: '../evil' }, extra: { projectId: 'proj_1', boardId: 'pb-1', extra: 1 } },
+  },
 } satisfies Record<keyof Schemas, SchemaCase>
 
 const schemaFor = (name: keyof Schemas) => schemas[name] as unknown as z.ZodType
@@ -1228,6 +1608,46 @@ const STRICT = new Set<keyof Schemas>([
   'agentHubSend',
   'agentHubResolveApproval',
   'capabilitiesExecute',
+  'mossBotSend',
+  'mossBotStop',
+  'mossBotBoardCreate',
+  'mossBotBoardId',
+  'mossBotCardUpsert',
+  'mossBotCardDelete',
+  'mossBotLinkToggle',
+  'mossBotImportImage',
+  'mossBotTemplateSave',
+  'mossBotTemplateDelete',
+  'mossBotTemplateOverrideSave',
+  'mossBotTemplateOverrideReset',
+  'mossBotSkillSave',
+  'mossBotSkillDistill',
+  'mossBotSkillToggle',
+  'mossBotSkillDelete',
+  'mossBotPermissionSet',
+  'mossBotThinkingSet',
+  'mossBotStatsGet',
+  'mossBotCompact',
+  'mossBotSelfEditSet',
+  'mossBotMemorySaveProfile',
+  'mossBotMemorySaveTopic',
+  'mossBotMemoryForgetTopic',
+  'mossBotMemoryLessonAdd',
+  'mossBotMemoryLessonUpdate',
+  'mossBotMemoryLessonDelete',
+  'mossBotMemoryProjectGet',
+  'mossBotMemorySummarySave',
+  'mossBotBookmarksSetBuiltins',
+  'mossBotBookmarkUpsert',
+  'mossBotBookmarkRemove',
+  'mossBotResolveApproval',
+  'mossBotEventsSince',
+  'mossBotProjectGet',
+  'mossBotProjectInit',
+  'mossBotProjectPacksSet',
+  'mossBotProjectFoldNow',
+  'mossBotProjectBoardAdd',
+  'mossBotProjectBoardSelect',
 ])
 
 describe('schemas table', () => {

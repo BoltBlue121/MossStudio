@@ -356,7 +356,7 @@ describe('models', () => {
       }
     })
     await app.start()
-    await page.getByRole('button', { name: /高级/ }).click()
+    await page.getByRole('complementary', { name: '模型', exact: true }).getByRole('button', { name: /高级/ }).click()
     expect(await page.getByText('单独的部件').count()).toBe(0)
     const unused = page.locator('[data-unused-files]')
     await unused.scrollIntoViewIfNeeded()

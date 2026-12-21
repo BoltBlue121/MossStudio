@@ -36,8 +36,11 @@ import {
   MP_TIERS,
   QUALITY_PRESETS,
   SIZE_PRESETS,
+  STEPS_MAX,
+  STEPS_MIN,
   clampDimension,
   isSeedLocked,
+  magnetSteps,
   parseSeed,
   qualityFor,
   qualityPreset,
@@ -104,6 +107,41 @@ function DimensionInput({
       }}
       className="tabular text-center"
     />
+  )
+}
+
+/**
+ * Denoise steps on a drag bar. 8, 20 and 50 are magnetic detents, so the usual
+ * presets still feel like stops while anything in between is allowed.
+ */
+function StepsSlider({ steps, onChange }: { steps: number; onChange: (steps: number) => void }): React.JSX.Element {
+  const percent = (value: number): number => ((value - STEPS_MIN) / (STEPS_MAX - STEPS_MIN)) * 100
+  return (
+    <div className="flex flex-col gap-1.5">
+      <input
+        id="studio-steps"
+        type="range"
+        aria-label="出图步数"
+        min={STEPS_MIN}
+        max={STEPS_MAX}
+        step={1}
+        value={steps}
+        onChange={(event) => onChange(magnetSteps(Number(event.target.value)))}
+        className="w-full accent-ink"
+      />
+      <div aria-hidden="true" className="relative h-4 text-micro text-ink-2">
+        {QUALITY_PRESETS.map((item) => (
+          <span
+            key={item.id}
+            data-steps-detent={item.steps}
+            style={{ left: `${percent(item.steps)}%` }}
+            className={cn('absolute -translate-x-1/2 whitespace-nowrap tabular', steps === item.steps && 'font-semibold text-ink')}
+          >
+            {item.steps} 步
+          </span>
+        ))}
+      </div>
+    </div>
   )
 }
 
@@ -519,7 +557,16 @@ function CanvasParams({
             ) : null}
 
             <section className="flex flex-col gap-2.5">
-              <FieldLabel value={qualityLabel(canvas.steps)}>质量</FieldLabel>
+              <FieldLabel htmlFor="studio-steps" value={qualityLabel(canvas.steps)}>
+                质量
+              </FieldLabel>
+              <StepsSlider
+                steps={canvas.steps}
+                onChange={(steps) => {
+                  const matched = QUALITY_PRESETS.find((preset) => preset.steps === steps)
+                  onChange((current) => ({ ...current, steps, ...(matched ? { cfg: matched.cfg } : {}) }))
+                }}
+              />
               <Segmented<QualityId | 'custom'>
                 block
                 label="质量"

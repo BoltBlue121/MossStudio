@@ -1,4 +1,5 @@
 /** Shared contracts for Moss Bot standalone mode (ADR-0018). */
+import type { MossBotToolPackId, MossBotToolPackPreset } from './mossBotToolPacks'
 
 export type MossBotStickyKind = 'note' | 'prompt' | 'image' | 'checklist' | 'task' | 'custom'
 
@@ -10,6 +11,36 @@ export type MossBotStickyKind = 'note' | 'prompt' | 'image' | 'checklist' | 'tas
  * - `auto`: standard autonomous execution; `policyFloor: 'approval'` and destructive actions still require approval.
  */
 export type MossBotPermissionMode = 'readonly' | 'plan' | 'confirm' | 'auto'
+
+export type MossBotThinkingLevel = 'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'auto'
+
+export interface MossBotSessionStats {
+  threadId: string
+  sessionId?: string
+  thinkingLevel: MossBotThinkingLevel
+  effectiveThinkingLevel?: string
+  userMessages: number
+  assistantMessages: number
+  toolCalls: number
+  tokens: {
+    input: number
+    output: number
+    reasoning: number
+    cacheRead: number
+    cacheWrite: number
+    total: number
+  }
+  cacheHitRate: number | null
+  cost: number
+  contextUsage?: {
+    tokens: number
+    contextWindow: number
+    percent: number
+  }
+  modelId?: string
+  ompVersion?: string | null
+  updatedAt: string
+}
 
 export type MossBotSkillSource = 'moss-studio' | 'moss-bot' | 'custom' | 'distilled'
 
@@ -55,14 +86,21 @@ export interface MossBotStickyTemplateField {
 }
 
 export type MossBotStickyTemplateCategory = 'studio' | 'bot' | 'custom'
-export type MossBotManagementPanel = 'memory' | 'skills' | 'templates' | 'console'
+export type MossBotManagementPanel = 'library' | 'memory' | 'skills' | 'templates' | 'console'
 export type MossBotFeatureFlag = 'externalImageEditEnabled' | 'gbcEnabled' | 'trainingEnabled' | 'remoteHostsEnabled'
 
-export type MossBotBookmarkBuiltinId = 'host' | 'model' | 'memory' | 'skills' | 'templates' | 'console'
+export type MossBotBookmarkBuiltinId = 'library' | 'host' | 'model' | 'memory' | 'skills' | 'templates' | 'console'
 export type MossBotBookmarkKind = 'reminder' | 'status' | 'note' | 'pinned-sticky'
 export type MossBotBookmarkSource = 'bot' | 'user'
 
-export const DEFAULT_VISIBLE_BOOKMARK_BUILTINS: readonly MossBotBookmarkBuiltinId[] = ['host', 'memory', 'skills', 'templates', 'console']
+export const DEFAULT_VISIBLE_BOOKMARK_BUILTINS: readonly MossBotBookmarkBuiltinId[] = [
+  'library',
+  'host',
+  'memory',
+  'skills',
+  'templates',
+  'console',
+]
 
 export const MAX_BOOKMARK_ITEMS = 16
 export const MAX_BOT_BOOKMARK_ITEMS = 8
@@ -194,6 +232,18 @@ export interface MossBotCardRef {
   status?: 'running' | 'done' | 'error'
 }
 
+export type MossBotContextRefKind = 'canvas' | 'sticky' | 'bookmark'
+
+export interface MossBotContextRef {
+  id: string
+  kind: MossBotContextRefKind
+  targetId: string
+  title: string
+  subtitle?: string
+  preview: string
+  payload: string
+}
+
 export interface MossBotMessage {
   id: string
   threadId: string
@@ -201,6 +251,7 @@ export interface MossBotMessage {
   text: string
   createdAt: string
   attachments?: MossBotAttachment[]
+  contextRefs?: MossBotContextRef[]
   tools?: MossBotToolStep[]
   refs?: MossBotCardRef[]
   durationMs?: number
@@ -211,12 +262,61 @@ export interface MossBotThread {
   id: string
   title: string
   role: 'concierge' | 'worker' | 'maintenance'
+  /** Bound Studio project ID for per-project concierge threads (`thp-*`). */
+  studioProjectId?: string
+  /** Worker topic key chosen by the concierge (scoped under `studioProjectId` when present). */
   projectKey?: string
   status: 'idle' | 'running' | 'error'
   sessionId: string
   createdAt: string
   updatedAt: string
   lastError?: string
+}
+
+export interface MossBotProjectBoardEntry {
+  id: string
+  title: string
+  kind: 'primary' | 'sheet'
+  createdAt: string
+}
+
+export interface MossBotProjectToolPackHistoryEntry {
+  rev: number
+  at: string
+  add: MossBotToolPackId[]
+  remove: MossBotToolPackId[]
+  folded?: boolean
+}
+
+export interface MossBotProjectManifest {
+  schemaVersion: 1
+  projectId: string
+  status: 'active' | 'orphaned'
+  createdAt: string
+  updatedAt: string
+  toolPacks: {
+    preset: MossBotToolPackPreset
+    locked: MossBotToolPackId[]
+    pending: {
+      add: MossBotToolPackId[]
+      remove: MossBotToolPackId[]
+    }
+    revision: number
+    boundRevision: number
+    history: MossBotProjectToolPackHistoryEntry[]
+  }
+  boards: MossBotProjectBoardEntry[]
+  primaryBoardId: string
+  activeBoardId: string
+  session: {
+    threadId: string
+    ompSessionId: string
+    headHash?: string
+    lastFoldAt?: string
+  }
+  memory: {
+    l2: string
+  }
 }
 
 export type MossBotMemoryScope = 'global' | 'project'
@@ -272,6 +372,8 @@ export interface MossBotState {
   seq: number
   runtime: MossBotRuntimeInfo
   permissionMode: MossBotPermissionMode
+  thinkingLevel?: MossBotThinkingLevel
+  stats?: Record<string, MossBotSessionStats>
   /** Ephemeral session-scoped toggle enabling the isolated Maintenance Mode OMP process (never persisted). */
   selfEditEnabled: boolean
   maintenanceStatus?: 'off' | 'starting' | 'active' | 'stopping'
@@ -281,6 +383,7 @@ export interface MossBotState {
   activeBoardId: string
   boards: MossBotBoardSummary[]
   board: MossBotBoard
+  projectManifest?: MossBotProjectManifest | null
   templates: MossBotStickyTemplate[]
   skills: MossBotSkill[]
   memory: MossBotMemoryOverview
@@ -294,9 +397,12 @@ export type MossBotEventPayload =
   | { kind: 'message-done'; threadId: string; message: MossBotMessage }
   | { kind: 'thread-updated'; thread: MossBotThread }
   | { kind: 'board-updated'; board: MossBotBoard; boards: MossBotBoardSummary[]; switchActive?: boolean }
+  | { kind: 'project-updated'; manifest: MossBotProjectManifest }
   | { kind: 'templates-updated'; templates: MossBotStickyTemplate[] }
   | { kind: 'skills-updated'; skills: MossBotSkill[] }
   | { kind: 'permission-updated'; permissionMode: MossBotPermissionMode }
+  | { kind: 'thinking-updated'; thinkingLevel: MossBotThinkingLevel }
+  | { kind: 'stats-updated'; stats: MossBotSessionStats }
   | { kind: 'self-edit-updated'; selfEditEnabled: boolean; maintenanceStatus?: 'off' | 'starting' | 'active' | 'stopping' }
   | { kind: 'memory-updated'; memory: MossBotMemoryOverview }
   | { kind: 'bookmarks-updated'; bookmarks: MossBotBookmarksState }
@@ -315,6 +421,7 @@ export interface MossBotSendInput {
   threadId?: string
   message: string
   attachments?: string[]
+  contextRefs?: MossBotContextRef[]
   /** When true on a running thread, steer the active turn instead of queuing. */
   steer?: boolean
 }

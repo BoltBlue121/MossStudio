@@ -1,7 +1,7 @@
 import type { CanvasImageLink, JobRecord, ProjectCanvas } from '@shared/types'
 import { normalizeCanvasAdapters } from '@shared/adapters'
 import { ACTIVE_JOB_STATES } from '../../lib/format'
-import { BOARD_GAP, cardRect, cardWidth, overlaps, resultSpot } from './boardLayout'
+import { BOARD_GAP, cardRect, cardWidth, overlaps, resultSpot, type Rect } from './boardLayout'
 import { consumersOf, linksOf } from './links'
 import { sameData } from './sameData'
 
@@ -234,8 +234,13 @@ export function spotBeside(
   near: Pick<ProjectCanvas, 'x' | 'y' | 'width' | 'height'>,
   size: Pick<ProjectCanvas, 'width' | 'height'>,
   canvases: readonly ProjectCanvas[],
+  extraOccupied: readonly Rect[] = [],
 ): { x: number; y: number } {
-  const taken = boardCanvases(canvases).map(cardRect)
+  const pad = BOARD_GAP / 2
+  const taken = [
+    ...boardCanvases(canvases).map(cardRect),
+    ...extraOccupied.map((r) => ({ x: r.x - pad, y: r.y - pad, w: r.w + pad * 2, h: r.h + pad * 2 })),
+  ]
   const rect = cardRect({ x: near.x + cardWidth(near) + BOARD_GAP * 2, y: near.y, width: size.width, height: size.height })
   for (let guard = 0; guard < 200; guard += 1) {
     if (!taken.some((item) => overlaps(rect, item))) break

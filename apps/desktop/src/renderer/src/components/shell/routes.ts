@@ -15,7 +15,7 @@ export const PRIMARY_ROUTES: AppRoute[] = [
   { to: '/studio', label: '创作', description: '描述画面、布置区域并生成', icon: PencilLine },
   { to: '/manga', label: '漫画', description: '连载、人物卡、分镜、出图和排版', icon: BookOpen },
   { to: '/library', label: '作品', description: '浏览和复用生成过的图片', icon: LayoutGrid },
-  { to: '/models', label: '模型', description: '下载和管理模型', icon: Box },
+  { to: '/models', label: '模型', description: '在左侧面板里下载和管理模型', icon: Box },
   { to: '/training', label: '训练', description: '训练自己的 LoRA', icon: GraduationCap, feature: 'trainingEnabled' },
 ]
 
@@ -23,7 +23,6 @@ export const PRIMARY_ROUTES: AppRoute[] = [
 export const LEGACY_REDIRECTS: Record<string, string> = {
   '/gallery': '/library',
   '/engines': '/settings/devices',
-  '/devices': '/settings/devices',
   '/instances': '/settings/devices',
   '/diagnostics': '/studio',
 }

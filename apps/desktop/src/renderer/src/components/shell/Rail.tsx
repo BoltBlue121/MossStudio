@@ -44,7 +44,17 @@ function RailButton({
 }
 
 /** The left rail: work first, then the two system destinations at the bottom. */
-export function Rail({ current, onNavigate }: { current: string; onNavigate: (route: string) => void }): React.JSX.Element {
+export function Rail({
+  current,
+  panel = null,
+  onNavigate,
+}: {
+  /** The page shown behind any tool window. */
+  current: string
+  /** The tool window that is open, if any (no page is highlighted behind it). */
+  panel?: 'models' | 'settings' | 'devices' | null
+  onNavigate: (route: string) => void
+}): React.JSX.Element {
   const settings = useApp((state) => state.settings)
   const unread = useApp((state) => state.notifications.some((item) => !item.read))
   const problems = useApp((state) => state.diagnostics.some((item) => item.severity === 'error'))
@@ -62,7 +72,7 @@ export function Rail({ current, onNavigate }: { current: string; onNavigate: (ro
             data-route={route.to}
             label={route.label}
             description={route.description}
-            active={!activityOpen && current === route.to}
+            active={!activityOpen && (route.to === '/models' ? panel === 'models' : !panel && current === route.to)}
             onClick={() => {
               closeActivity()
               onNavigate(route.to)
@@ -88,7 +98,7 @@ export function Rail({ current, onNavigate }: { current: string; onNavigate: (ro
         data-route="/settings"
         label="设置"
         description="外观、设备、存储和网络"
-        active={!activityOpen && current === '/settings'}
+        active={!activityOpen && panel === 'settings'}
         onClick={() => {
           closeActivity()
           onNavigate('/settings')

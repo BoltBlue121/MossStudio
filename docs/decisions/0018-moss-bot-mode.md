@@ -19,43 +19,40 @@ The node board on 创作 (`/studio`) exposes cards, wires and parameter panels f
 - Locked-down agent sandbox: `omp` must not bypass MossStudio path rules or approvals via native `bash`, `write`, `edit`, arbitrary file reads, host `~/.omp` configs or inherited environment variables.
 - Single shared board without cross-layer occlusion: native cards and sticky notes share one world coordinate space and stacking context, with bidirectional non-overlapping placement so stickies and generated artwork never obscure each other.
 - Isolated self-upgrade process: everyday operations (including passwordless remote host onboarding and allowlisted non-secret settings under mandatory single-use approvals) run in `th_main`; destructive Bot self-evolution mutations (memory rewrites/deletes, skill management, custom template deletion) run strictly inside an on-demand, isolated `th_maintenance` `omp` process.
-- Flexible model binding and LAN isolation: reuse providers in 设置 › 语言模型 (defaulting to 助手和漫画 or picking a dedicated provider) without writing keys to disk, and emit sequence-numbered events (`streamId`, `seq`) excluded from the LAN relay.
+- Flexible model binding and LAN isolation: reuse providers in 设置 › 语言模型 (defaulting to 助手和漫画 or picking a dedicated provider) without writing keys to disk, and emit sequence-numbered events (`streamId`, `seq`, channel `event:moss-bot`) excluded from the LAN relay.
 
 ## Considered options
 
 1. Extend the built-in 助手 (`apps/desktop/src/main/services/ai.ts`) inside `/studio`.
 2. Embed Moss Bot inside the 协同 (`agentHub`) sidebar and share `externalAgentsEnabled`.
-3. Add an opt-in Bot mode hosted inside Studio with a shared board, top persistent bookmark rail, auto-opening zero-modal Left Sidebar inspector, right Bot chat cabin, independent `'moss-bot'` capability source, and isolated main-process `omp --mode rpc` runtime.
+3. Add an opt-in Bot mode hosted inside Studio with a shared board, top persistent bookmark rail, zero-modal Left Sidebar panels, right Bot chat cabin, independent `'moss-bot'` capability source, and isolated main-process `omp --mode rpc` runtime.
 
 ## Decision outcome
 
 Chosen option: 3. Option 1 crowds the node board and changes the documented 助手; option 2 couples Moss Bot to external-agent permissions and a narrow multi-session sidebar.
 
-### Implemented in slice 1
+### Architecture implemented on this branch
 
-- Shared contracts (`apps/desktop/src/shared/mossBot.ts`), off-by-default settings fields (`mossBotEnabled`, `mossBotProviderId`, `mossBotOmpPath`), and `moss-bot:*` / `event:moss-bot` channel definitions.
-- Isolated `<dataRoot>/moss-bot/` path helpers (`apps/desktop/src/main/lib/paths.ts`) and LAN relay exclusion for `Events.mossBotEvent` (`apps/desktop/src/main/services/backend.ts`).
-- Independent `'moss-bot'` caller source across `MainCapabilityDispatcher`, `agentPaths.ts`, `gallery.ts`, `imageEdit.ts`, `builtinHandlers.ts` (including blocking `system.window.focus` with `E_WINDOW_FOCUS_BLOCKED`), and `approvalQueue.ts`.
-- Per-scope inline and global approval dock isolation in `ApprovalDock.tsx`, `GlobalApprovalOverlay.tsx`, and `collabClient.ts`. No visible Bot route or toggle is exposed yet.
+1. **Contracts, paths and authorization isolation.** Shared contracts (`apps/desktop/src/shared/mossBot.ts`), off-by-default settings fields (`mossBotEnabled`, `mossBotProviderId`, `mossBotOmpPath`), `moss-bot:*` / `event:moss-bot` channels, `<dataRoot>/moss-bot/` paths (`paths.ts`), LAN relay exclusion (`backend.ts`), independent `'moss-bot'` caller scoping (`MainCapabilityDispatcher`, `agentPaths.ts`, `gallery.ts`, `imageEdit.ts`, `builtinHandlers.ts`), fail-closed `approvalQueue.resolve` with explicit `allowedSources`, and per-scope `ApprovalDock` / `GlobalApprovalOverlay` isolation.
+2. **Board, bookmark, template and state stores.** Serialized atomic persistence (`boardStore.ts`, `bookmarkStore.ts`, `templateStore.ts`, `stateStore.ts`), corrupt-file quarantine, cross-layer obstacle avoidance against native project canvases, and monotonic process-local event replay (`streamId`, `seq`).
+3. **Tiered memory and progressive skill stores.** `memoryStore.ts` (L2 project-isolated summary/topics/lessons under `moss-bot/memory/projects/<projectId>/`, L3 global profile/topics, L4 hit-tracked lessons with stopword/boundary weighted recall, sentinel neutralization, Windows reserved-name validation, and cache-stable `<memory_sync>` turn deltas) and `skillStore.ts` (built-in MOSS/Bot playbooks, isolated custom Markdown skills, and provenance-tracked distilled draft skills).
+4. **Strict `omp` RPC protocol 2 client and isolated model bridge.** `ompRpcClient.ts` (protocol 2 negotiation, bounded NDJSON framing, secret redaction, `cancelled: true` UI replies, live `set_thinking_level` / `get_session_stats` / `compact` telemetry commands, full process-tree termination) and `modelBridge.ts` (isolated probing, `cliLaunch` Windows shim support, fail-closed dedicated provider binding, credential-free per-signature `models.yml`, lockdown flags).
+5. **Modular capability, ops and permission-mode bridge.** `capabilityBridge.ts` exposing enabled `MainCapabilityDispatcher` actions (`loadMode: 'essential'`), four main-process permission modes (`readonly`, `plan`, `confirm`, `auto`), hard split between `th_main`, `worker` and `th_maintenance` manifests, secret-safe SSH host onboarding, autonomous bare-SSH provisioning with approval-target host snapshots, and pure-SSH remote catalog bundle execution.
+6. **Session lifecycle and IPC wiring.** `service.ts` (single-flight thread ownership, `turnBoardId` pinning, DeepSeek pre-tool dot-stub filter, serialized live thinking-level sync, bounded async workers, serialized `th_maintenance` lifecycle, structured `<attached_context>` injection for board/sticky/bookmark references, `before-quit` teardown) plus Zod schemas and `moss-bot:*` IPC handlers (`ipc.ts`).
+7. **Unified Studio board and Bot UI.** Unified `<Board />` z-order extensions, `display: contents` `MossBotBoardLayer.tsx`, bidirectional `extraOccupied` placement helpers (`boardLayout.ts`, `runs.ts`, `canvases.ts`, `nodes.ts`), `StickyCard.tsx`, `MossBotChat.tsx` (colocated model + thinking effort bar, live OMP telemetry pill), `MossBotContextTray.tsx`, `MossBotTopBookmarks.tsx`, `MossBotProjectPackModal.tsx`, Left Sidebar panels (`MossBotHostPanel.tsx`, `MossBotModelPanel.tsx`, `MossBotMemoryPanel.tsx`, `MossBotSkillPanel.tsx`, `MossBotTemplatePanel.tsx`, `MossBotLibraryPanel.tsx`, `MossBotConsolePanel.tsx`, `MossBotStickyInspector.tsx`, `MossBotBookmarkItemPanel.tsx`), and `useMossBotWorkspace.tsx` wired into `StudioPage.tsx` with 设置 › 功能 › Moss Bot toggle.
+8. **Dual-track project tier (toolset packs + project-owned library).** `shared/mossBotToolPacks.ts` (5 functional packs `core / studio / manga / compute / review`, 4 presets, exhaustiveness test, `th_maintenance` isolation), `projectManifestStore.ts` (sidecar `<dataRoot>/moss-bot/projects/<projectId>/manifest.json` with lazy `full` migration and zero native `project.json` changes), per-project durable OMP sessions (`thp-*`, `MAX_WARM_SESSIONS = 4` with pinned Lobby), frozen prefix head + permanent gateway tools (`moss_pack_describe` / `moss_pack_invoke`) + unified tail `<project_sync>` delta (`<memory_sync>`, `<policy_sync>`, `<board_sync>`, `<tool_pack_delta>`) + fold-on-boundary (`compact`, cold concierge respawn, or explicit `立即应用`), and multi-sheet project boards (`pb-*`) surfaced in `项目资料库`.
 
-### Planned
+### Deferred
 
-Delivered as sequential, non-stacked PRs (each at most 800 source lines per `.github/scripts/pr-size.sh`, branching from the newly merged `main`, with no dead UI exposed before slice 9):
-
-1. **Slice 2: Board, bookmark, template and state stores.** Add serialized atomic persistence (`boardStore.ts`, `bookmarkStore.ts`, `templateStore.ts`, `stateStore.ts`), cross-layer project canvas obstacle avoidance (`nextStickySpot`, `findFreeSpotNear`), corrupt-file quarantine, and monotonic process-local event log (`streamId`, `seq`).
-2. **Slice 3: Tiered memory and progressive skill stores.** Add `memoryStore.ts` (L2 project-isolated topics/lessons, L3 global profile/topics, L4 lessons, sentinel neutralization, Windows reserved-name validation) and `skillStore.ts` (built-in MOSS/Bot playbooks, isolated custom Markdown skills, provenance-verified distilled draft skills).
-3. **Slice 4: Strict `omp` RPC protocol 2 client and isolated model bridge.** Add `ompRpcClient.ts` (NDJSON protocol 2 negotiation, bounded framing, secret redaction, `cancelled: true` UI replies, full process-tree termination) and `modelBridge.ts` (isolated probing, `cliLaunch` Windows shim support, fail-closed dedicated provider binding, credential-free `models.yml`, lockdown flags).
-4. **Slice 5: Modular capability, ops and permission-mode bridge.** Add `capabilityBridge.ts` exposing enabled `MainCapabilityDispatcher` actions (`loadMode: 'essential'`), four main-process permission modes (`readonly`, `plan`, `confirm`, `auto`), hard split between `th_main` / `worker` / `th_maintenance` manifests, secret-safe SSH host onboarding, and approval-target host snapshots.
-5. **Slice 6: Session lifecycle, worker admission and IPC wiring.** Add `service.ts` (single-flight thread ownership, `turnBoardId` pinning, DeepSeek pre-tool dot-stub filter, bounded async workers, serialized `th_maintenance` lifecycle, `before-quit` teardown) plus `mossBot*` Zod schemas and `moss-bot:*` IPC handlers.
-6. **Slice 7: Shared board layering and sticky card UI.** Add unified `<Board />` z-order extensions, `display: contents` `MossBotBoardLayer.tsx`, bidirectional `extraOccupied` placement helpers (`boardLayout.ts`, `runs.ts`, `canvases.ts`, `nodes.ts`), `StickyCard.tsx`, `boardMath.ts`, `stickyMeta.ts`, and `regionParser.ts`.
-7. **Slice 8: Chat, bookmarks and floating Left Sidebar panels.** Add `MossBotChat.tsx`, `MossBotTopBookmarks.tsx`, `MossBotHostPanel.tsx`, `MossBotModelPanel.tsx`, `MossBotMemoryPanel.tsx`, `MossBotSkillPanel.tsx`, `MossBotTemplatePanel.tsx`, `MossBotConsolePanel.tsx`, and sticky/bookmark inspectors.
-8. **Slice 9: Studio mode integration, opt-in toggle and E2E.** Add `useMossBotWorkspace.tsx`, `StudioPage.tsx` unified `/studio` and `/moss-bot` routing, `Settings` › `功能` › `Moss Bot` opt-in toggle, mock backend scenario, and full `mossBot.e2e.ts` coverage with light and dark `audit.browser.js` verification.
+- Remote control plane (device pairing, revocable sessions, WebSocket `last_seq` replay, thumbnail-first media) and non-SSH direct HTTP/Tailscale GPU workers are deferred beyond local Moss Bot.
+- Project knowledge base ingestion (PDF/lorebook indexing inside the reserved `项目资料库 › 知识库` slot) and optional bridging to `omp`'s native project context files remain deferred for future iterations.
 
 ### Consequences
 
-- Good (slice 1): 创作, 助手 and 协同 remain unchanged, external-agent IPC can only list and resolve `'external-agent'` approvals, and no visible Bot route or toggle ships early.
-- Good (planned slices 2 to 9): normal-mode capabilities, approvals, path checks, z-order and single-step undo stay in one shared registry and board.
-- Bad (planned slices 4 to 9): running Moss Bot requires an `omp` binary on the host, and hosting Bot mode inside `/studio` keeps a single mounted workspace whose Bot hooks stay inert while `mossBotEnabled` is false.
+- Good: 创作, 助手 and 协同 remain unchanged when `mossBotEnabled` is false; external-agent IPC can only list and resolve `'external-agent'` approvals; disabling Moss Bot stops all `omp` children and drops only Moss Bot approvals.
+- Good: Normal-mode capabilities, approvals, path checks, z-order and single-step undo stay in one shared registry and board.
+- Bad: Running Moss Bot requires an `omp` binary on the host; when missing, the interface shows a setup notice.
+- Bad: Hosting Bot mode inside `/studio` keeps a single mounted workspace whose Bot hooks stay inert while `mossBotEnabled` is false.
 
 ## More information
 

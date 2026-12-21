@@ -1,15 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import type { GalleryItem, GpuInventorySnapshot, ManagedHost, ProjectCanvas, ProjectLayer } from '@shared/types'
 import { normalizeCanvasAdapters } from '@shared/adapters'
 import { cliGpuUuids, generationGpus } from '@shared/bundleFit'
 import { MAX_QUEUED_RUNS, activeCanvasBranchIds, blockedCanvasIds } from '@shared/canvasJobBranch'
 import { Events, Ipc } from '@shared/channels'
-import { ScanLine, Sparkles } from 'lucide-react'
-import { Button, useToast } from '../../components/ui'
+import { Bot, PanelLeftClose, PanelLeftOpen, ScanLine, Sparkles } from 'lucide-react'
+import { useUiAnimationEnabled } from '../../components/motion'
+import { Button, IconButton, StatusDot, cn, useToast } from '../../components/ui'
 import { TitlebarPortal } from '../../components/shell/Titlebar'
 import { AdapterPicker } from '../../components/studio/AdapterPicker'
 import { loraProfileStore, recommendedStrength, useLoraProfiles } from '../../components/studio/loraProfilesClient'
+import { StudioDivider } from '../../components/studio/StudioDivider'
 import { StudioSidebar } from '../../components/studio/StudioSidebar'
 import { installStudioToolBridge, registerStudioTools, type AddedLayer, type LayerBox, type StudioToolApi } from '../../lib/agentTools'
 import { call, onEvent } from '../../lib/api'
@@ -45,7 +47,16 @@ import { StudioPanels, type PanelId } from './StudioPanels'
 import { GbcPanel } from './GbcPanel'
 import { sizeLike, withParsedRegions } from './pictureRegions'
 import type { GbcPicture } from '@shared/gbc'
-import { deriveReadiness, isWorkerRun, resolveBundle, type Blocker } from './readiness'
+import {
+  catalogWithRemoteInventory,
+  deriveReadiness,
+  installedBundles,
+  isBundleInRemoteInventory,
+  isWorkerRun,
+  resolveBundle,
+  type Blocker,
+  type RemoteModelInventoryView,
+} from './readiness'
 import {
   canvasModelForWorkerPick,
   isWorkerDaemonHost,
@@ -66,13 +77,12 @@ import { useControlAdapters } from '../../lib/useControlAdapters'
 import { GalleryPicker } from './GalleryPicker'
 import { linksOf, removeLink, roleLabel, setControlAdapter, setLink, type CanvasLinkEntry, type LinkRole, type PickTarget } from './links'
 import { starterCanvas, type Recipe } from './recipes'
-import { BOARD_GAP, cardWidth } from './boardLayout'
+import type { Rect } from './boardLayout'
 import {
   createStyleCanvas,
   generationCanvas,
   nodeBlockers,
   seriesFromStyle,
-  STYLE_CARD,
   adaptersWithStyles,
   styleLoraNote,
   tryLoraOnBoard,
@@ -101,6 +111,9 @@ import { createExternalSteps, externalFocusMessage, externalFocusOf, useStudioPr
 import { LOCAL_HOST_ID, registerStudioCapabilities, type StudioCapabilityDeps } from './studioCapabilities'
 import { ownsUndoKey } from './history'
 import { usePictureRegions } from './usePictureRegions'
+import { BotModeTransition, type BotModeTransitionDirection } from '../mossBot/BotModeTransition'
+import { parseStickyRegions, parseStickySizeHint } from '../mossBot/regionParser'
+import { useMossBotWorkspace, type LeftPanelMode } from '../mossBot/useMossBotWorkspace'
 
 const BUNDLE_KEY = 'mossstudio.modelBundleId'
 const HOST_KEY = 'mossstudio.studioHostId'
@@ -128,24 +141,26 @@ function writeStorage(key: string, value: string | null): void {
   }
 }
 
-function initialWidths(): { left: number; right: number } {
+function initialWidths(): { left: number; right: number; bot: number } {
   try {
-    const parsed = JSON.parse(readStorage(WIDTH_KEY) ?? '') as { left?: unknown; right?: unknown }
+    const parsed = JSON.parse(readStorage(WIDTH_KEY) ?? '') as { left?: unknown; right?: unknown; bot?: unknown }
     return {
       left: typeof parsed.left === 'number' ? parsed.left : 320,
       right: typeof parsed.right === 'number' ? parsed.right : 300,
+      bot: typeof parsed.bot === 'number' ? parsed.bot : 340,
     }
   } catch {
-    return { left: 320, right: 300 }
+    return { left: 320, right: 300, bot: 340 }
   }
 }
 
 /** True while the element is laid out (pages stay mounted but hidden). */
 function useIsShown(ref: React.RefObject<HTMLElement | null>): boolean {
-  const [shown, setShown] = useState(true)
-  useEffect(() => {
+  const [shown, setShown] = useState(false)
+  useLayoutEffect(() => {
     const element = ref.current
     if (!element) return
+    setShown(element.getClientRects().length > 0)
     const observer = new ResizeObserver(() => setShown(element.getClientRects().length > 0))
     observer.observe(element)
     return () => observer.disconnect()
@@ -165,13 +180,14 @@ const EXTERNAL_TOAST = { key: 'external-agent' }
 
 /** Blockers the first-run download clears by itself. */
 const PREPARING_BLOCKERS = new Set<Blocker['id']>(['model-none', 'model-incomplete', 'engine'])
-export function StudioPage(): React.JSX.Element {
+export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JSX.Element {
   const toast = useToast()
   const navigate = useNavigate()
   const openActivity = useShell((state) => state.openActivity)
   const jobs = useApp((state) => state.jobs)
   const catalog = useApp((state) => state.catalog)
   const settings = useApp((state) => state.settings)
+  const saveSettings = useApp((state) => state.saveSettings)
   const engineReadiness = useApp((state) => state.engineReadiness)
   const update = useApp((state) => state.update)
   const pickModelImport = useModelImport((state) => state.pick)
@@ -187,7 +203,9 @@ export function StudioPage(): React.JSX.Element {
   const board = useRef<BoardHandle>(null)
   const shown = useIsShown(root)
   const notifyError = useCallback((message: string) => toast.push(message, 'error'), [toast])
-  const project = useStudioProject({ jobs, onError: notifyError, active: shown })
+  const stickyBoundsRef = useRef<readonly Rect[]>([])
+  const getStickyBounds = useCallback((): readonly Rect[] => stickyBoundsRef.current, [])
+  const project = useStudioProject({ jobs, onError: notifyError, active: shown, getExtraOccupied: getStickyBounds })
   const [edit, setEdit] = useState<{ path: string; session: number } | null>(null)
   const openEdit = useCallback((path: string) => setEdit({ path, session: project.sessionKey }), [project.sessionKey])
   useEffect(() => {
@@ -200,6 +218,7 @@ export function StudioPage(): React.JSX.Element {
   const [gpuInventory, setGpuInventory] = useState<GpuInventorySnapshot | null>(null)
   const [hosts, setHosts] = useState<ManagedHost[]>([])
   const [remoteHostId, setRemoteHostId] = useState(() => readStorage(HOST_KEY) ?? '')
+  const [remoteInventory, setRemoteInventory] = useState<{ hostId: string; data: RemoteModelInventoryView } | null>(null)
   // The model picked on each Worker host, kept apart from the 画面's own (see canvasModelForWorkerPick).
   const [workerPicks, setWorkerPicks] = useState(() => parseWorkerModelPicks(readStorage(WORKER_MODEL_KEY)))
   useEffect(() => writeStorage(LEGACY_WORKER_MODEL_KEY, null), [])
@@ -210,6 +229,15 @@ export function StudioPage(): React.JSX.Element {
   const gbcOpen = activePanelId === 'gbc' && settings?.gbcEnabled === true
   // Forget a disabled panel: re-enabling the feature must not reopen it.
   if (activePanelId === 'gbc' && !gbcOpen) setActivePanelId(null)
+  const mossBotEnabled = settings?.mossBotEnabled === true
+  const botActive = botMode && mossBotEnabled
+  const [leftMode, setLeftMode] = useState<LeftPanelMode>({ kind: 'closed' })
+  const [prevBotModeForSidebar, setPrevBotModeForSidebar] = useState(botActive)
+  if (botActive !== prevBotModeForSidebar) {
+    setPrevBotModeForSidebar(botActive)
+    if (botActive) setLeftMode({ kind: 'closed' })
+  }
+  const botDetailsCollapsed = botActive && leftMode.kind === 'closed'
   /** 助手 is the built-in chat or the 协同 panel for external Agents; the choice is remembered. */
   const [assistantMode, setAssistantMode] = useState<'builtin' | 'collab'>(() =>
     readStorage(ASSISTANT_MODE_KEY) === 'collab' ? 'collab' : 'builtin',
@@ -219,6 +247,7 @@ export function StudioPage(): React.JSX.Element {
     writeStorage(ASSISTANT_MODE_KEY, mode)
   }
   const [widths, setWidths] = useState(initialWidths)
+  const animationsOn = useUiAnimationEnabled()
   const [viewer, setViewer] = useState<{ canvasId: string; index: number } | null>(null)
   const [adapterPickerOpen, setAdapterPickerOpen] = useState(false)
   // 从作品选择: the input a picture from 作品 goes into.
@@ -237,6 +266,16 @@ export function StudioPage(): React.JSX.Element {
   const remoteHost = remoteEnabled ? (hosts.find((host) => host.id === remoteHostId) ?? null) : null
   // A Worker daemon picked as 运行位置 reports its own detected models and registered LoRAs.
   const workerHost = isWorkerDaemonHost(remoteHost) ? remoteHost : null
+  const sshRemoteHost = remoteHost && !workerHost ? remoteHost : null
+  const activeRemoteInventory = sshRemoteHost && remoteInventory?.hostId === sshRemoteHost.id ? remoteInventory.data : null
+  const hasManualRemotePath = Boolean(sshRemoteHost?.modelPath?.trim())
+  const effectiveCatalog = useMemo(
+    () =>
+      sshRemoteHost && activeRemoteInventory
+        ? (catalogWithRemoteInventory(catalog, activeRemoteInventory, hasManualRemotePath) ?? null)
+        : catalog,
+    [catalog, sshRemoteHost, activeRemoteInventory, hasManualRemotePath],
+  )
   const workerModels = useWorkerModels(workerHost?.id ?? null)
   const workerModelPick = workerHost ? (workerPicks.get(workerHost.id) ?? null) : null
   const workerLoras = useWorkerLoras(workerHost?.id ?? null)
@@ -248,8 +287,163 @@ export function StudioPage(): React.JSX.Element {
         workerModelOrder(workerModelPick, selected?.modelBundleId, preferredBundleId),
         catalog,
       )
-    : resolveBundle(catalog, selected?.modelBundleId, preferredBundleId)
+    : resolveBundle(effectiveCatalog, selected?.modelBundleId, preferredBundleId)
+  const remoteBundleInstalled = Boolean(sshRemoteHost && isBundleInRemoteInventory(bundle.bundle, activeRemoteInventory))
   const worker = isWorkerRun(bundle.bundle, remoteHost)
+  const localInstalledBundles = useMemo(() => installedBundles(effectiveCatalog), [effectiveCatalog])
+  const workerAvailableBundles = useMemo(
+    () => (workerHost && workerModels.inventory ? workerModelBundles(workerModels.inventory.models) : []),
+    [workerHost, workerModels.inventory],
+  )
+  const localInstalledLoraCount = useMemo(() => catalog?.adapters.filter((a) => a.installed).length ?? 0, [catalog])
+  const botWorkspace = useMossBotWorkspace({
+    enabled: mossBotEnabled,
+    botMode,
+    shown,
+    chatVisible: botActive && !gbcOpen,
+    settings,
+    saveSettings: async (patch) => {
+      await saveSettings(patch)
+    },
+    navigate,
+    boardRef: board,
+    leftMode,
+    onLeftModeChange: setLeftMode,
+    onCreateCanvasFromSticky: (card) => {
+      const promptField = card.fields?.find((f) => f.label.includes('描述'))?.value ?? ''
+      const text = promptField.trim() || card.body.trim() || card.summary.trim()
+      const sizeField = card.fields?.find((f) => f.label.includes('尺寸'))?.value ?? card.sizeHint
+      const parsedSize = parseStickySizeHint(sizeField)
+      const created = project.addCanvas()
+      project.updateCanvas(created.id, (canvas) =>
+        withDescription({ ...canvas, title: card.title.trim() || canvas.title, ...(parsedSize ?? {}) }, text),
+      )
+      project.select(created.id)
+      requestAnimationFrame(() => board.current?.reveal(created.id))
+      toast.push(`已从便利贴新建画面「${card.title}」`, 'success')
+    },
+    onApplyStickyToCanvas: (card) => {
+      const target = project.canvasesRef.current.find((c) => c.id === project.selectedRef.current)
+      if (!target || target.kind !== 'layout') {
+        toast.push('请先在画板选中一张可编辑的画面卡片', 'info')
+        return
+      }
+      const promptField = card.fields?.find((f) => f.label.includes('描述'))?.value ?? ''
+      const text = promptField.trim() || card.body.trim() || card.summary.trim()
+      const sizeField = card.fields?.find((f) => f.label.includes('尺寸'))?.value ?? card.sizeHint
+      const parsedSize = parseStickySizeHint(sizeField)
+      if (!text && !parsedSize) {
+        toast.push('便利贴暂无可应用的描述或画幅尺寸', 'info')
+        return
+      }
+      project.updateCanvas(target.id, (canvas) => {
+        const sized = parsedSize ? { ...canvas, ...parsedSize } : canvas
+        return text ? withDescription(sized, text) : sized
+      })
+      toast.push(`已应用到画面「${target.title}」`, 'success')
+    },
+    onApplyRegionsFromSticky: (card) => {
+      const target = project.canvasesRef.current.find((c) => c.id === project.selectedRef.current)
+      if (!target || target.kind !== 'layout') {
+        toast.push('请先在画板选中一张可编辑的画面卡片', 'info')
+        return
+      }
+      const parsed = parseStickyRegions(card, target.layers.length)
+      if (!parsed.ok) {
+        toast.push(parsed.error, 'error')
+        return
+      }
+      project.updateCanvas(target.id, (canvas) => {
+        let next = canvas
+        for (const region of parsed.regions) {
+          next = addRegion(next, region).canvas
+        }
+        return next
+      })
+      toast.push(`已向「${target.title}」写入 ${parsed.regions.length} 个区域`, 'success')
+    },
+    onPickGalleryFromSticky: () => {
+      const at = board.current?.viewportCenter() ?? { x: 240, y: 120 }
+      setGalleryTarget({ at })
+    },
+    onCreateStyleFromSticky: (card) => {
+      const styleField = card.fields?.find((f) => f.label.includes('画风'))?.value ?? ''
+      const text = styleField.trim() || card.body.trim() || card.summary.trim()
+      const style = createStyleCanvas(project.canvasesRef.current, { extraOccupied: stickyBoundsRef.current })
+      const filled = { ...style, title: card.title.trim() || style.title, prompt: text }
+      project.setCanvases((previous) => [...previous, filled])
+      project.select(filled.id)
+      requestAnimationFrame(() => board.current?.reveal(filled.id))
+      toast.push(`已从便利贴新建风格卡「${filled.title}」`, 'success')
+    },
+    onCreateUpscaleFromSticky: (card) => {
+      const target = project.canvasesRef.current.find((c) => c.id === project.selectedRef.current)
+      if (!target || !givesPicture(target, project.canvasesRef.current)) {
+        toast.push('请先在画板选中一张有图的卡片，再新建放大节点', 'info')
+        return
+      }
+      const made = upscaleFromPicture(project.canvasesRef.current, target.id, {
+        fallback: settingsFrom(target),
+        extraOccupied: stickyBoundsRef.current,
+      })
+      if (!made) {
+        toast.push(`当前画面无法再放大（${card.title}）`, 'info')
+        return
+      }
+      project.setCanvases(made.canvases)
+      project.select(made.created.id)
+      requestAnimationFrame(() => board.current?.reveal(made.created.id))
+      toast.push(`已新建放大卡「${made.created.title}」`, 'success')
+    },
+    onOpenGbc: () => setActivePanelId('gbc'),
+    globalStatus: {
+      remoteEnabled,
+      gpuInventory,
+      hosts,
+      activeHostId: remoteHost?.id ?? '',
+      workerLoraCount: workerHost ? (workerAdapters?.length ?? null) : null,
+      activeBundle: bundle.bundle,
+      bundles: workerHost ? workerAvailableBundles : localInstalledBundles,
+      isWorker: Boolean(workerHost),
+      loraCount: workerHost ? (workerAdapters?.length ?? 0) : localInstalledLoraCount,
+      onSelectHost: selectRemoteHost,
+      onTestHost: async (id) => {
+        try {
+          const tested = await call<ManagedHost>(Ipc.hostsTest, { id })
+          toast.push(
+            tested.status === 'ok' ? `「${tested.name}」连接正常` : tested.error || `「${tested.name}」连接异常`,
+            tested.status === 'ok' ? 'success' : 'error',
+          )
+        } catch (error) {
+          toast.push(error instanceof Error ? error.message : String(error), 'error')
+        }
+      },
+      onSelectBundle: (id) => {
+        if (workerHost) {
+          const item = workerModels.inventory?.models.find((model) => model.id === id)
+          const over = canvasModelForWorkerPick(item, catalog, selected?.modelBundleId)
+          const picks = new Map(workerPicks)
+          if (id) picks.set(workerHost.id, { id, over })
+          else picks.delete(workerHost.id)
+          setWorkerPicks(picks)
+          writeStorage(WORKER_MODEL_KEY, JSON.stringify(Object.fromEntries(picks)))
+          return
+        }
+        setPreferredBundleId(id)
+        writeStorage(BUNDLE_KEY, id || null)
+      },
+    },
+    project,
+  })
+  stickyBoundsRef.current = botActive ? (botWorkspace?.extraFitBounds ?? []) : []
+  const clearStickySelection = botWorkspace?.onBoardBackgroundClick
+  const prevSelectedCanvasId = useRef(project.selectedCanvasId)
+  useEffect(() => {
+    if (project.selectedCanvasId && project.selectedCanvasId !== prevSelectedCanvasId.current) {
+      clearStickySelection?.()
+    }
+    prevSelectedCanvasId.current = project.selectedCanvasId
+  }, [project.selectedCanvasId, clearStickySelection])
   // A legacy Worker binding without a selected Worker cannot use this computer's capabilities.
   const boardFeatures = useEngineFeatures(worker && !workerHost ? null : { deviceUuid: selected?.deviceUuid, hostId: remoteHost?.id })
   const { adapters: controlAdapters, loaded: controlAdaptersLoaded } = useControlAdapters()
@@ -283,12 +477,13 @@ export function StudioPage(): React.JSX.Element {
   const loraProfiles = useLoraProfiles()
   const derived = deriveReadiness({
     canvas: generating,
-    catalog,
+    catalog: effectiveCatalog,
     bundle,
     engine: engineReadiness,
     // While first-run preparation is still going ('active'), its page is where progress shows.
     setupDone: settings ? settings.onboardingState === 'completed' || settings.onboardingState === 'dismissed' : true,
     remote: remoteHost ? { name: remoteHost.name, modelPath: remoteHost.modelPath, remoteBackend: remoteHost.remoteBackend } : null,
+    remoteBundleInstalled,
     // Until a Worker's model list is read, a run would quietly go to the daemon's default model.
     inputBlockers:
       workerHost && !workerModels.inventory
@@ -328,9 +523,10 @@ export function StudioPage(): React.JSX.Element {
   const selectedFull = selectedQueued >= MAX_QUEUED_RUNS
   const { generate } = useGenerate({
     project,
-    catalog,
+    catalog: effectiveCatalog,
     preferredBundleId,
     remoteHost,
+    remoteInventory: activeRemoteInventory,
     workerModels: workerHost ? workerModels.inventory : null,
     workerModelPick,
     workerAdapters,
@@ -358,6 +554,13 @@ export function StudioPage(): React.JSX.Element {
     return onEvent<GpuInventorySnapshot>(Events.gpuInventory, setGpuInventory)
   }, [])
 
+  const refreshRemoteHosts = useCallback(async (): Promise<ManagedHost[]> => {
+    const list = await call<ManagedHost[]>(Ipc.hostsList)
+    const ssh = list.filter((host) => host.kind === 'ssh')
+    setHosts(ssh)
+    return ssh
+  }, [])
+
   // SSH machines only matter when the 远程主机 feature is on.
   useEffect(() => {
     if (!remoteEnabled) return
@@ -376,6 +579,34 @@ export function StudioPage(): React.JSX.Element {
       stop()
     }
   }, [remoteEnabled])
+
+  // Pure-SSH machines scan their installed catalog bundles so generation needs no duplicate local weights.
+  useEffect(() => {
+    const hostId = sshRemoteHost?.id
+    if (!hostId) return
+    let alive = true
+    const load = (): void => {
+      void call<RemoteModelInventoryView>(Ipc.modelsRemoteInventory, { hostId })
+        .then((data) => {
+          if (alive) setRemoteInventory({ hostId, data })
+        })
+        .catch(() => undefined)
+    }
+    load()
+    const stopHosts = onEvent(Events.hostsChanged, (payload: unknown) => {
+      const id = (payload as { id?: string } | null)?.id
+      if (!id || id === hostId) load()
+    })
+    const stopModels = onEvent(Events.modelsChanged, (payload: unknown) => {
+      const id = (payload as { hostId?: string } | null)?.hostId
+      if (!id || id === hostId) load()
+    })
+    return () => {
+      alive = false
+      stopHosts()
+      stopModels()
+    }
+  }, [sshRemoteHost?.id])
 
   // `project` is a new object every render; its refs and actions are stable.
   // Effects depend on those, so a job progress tick does not re-run them.
@@ -556,7 +787,7 @@ export function StudioPage(): React.JSX.Element {
       toast.push(problem, 'info')
       return
     }
-    const made = upscaleFromPicture(list, sourceId, { fallback: latestSettings(), at })
+    const made = upscaleFromPicture(list, sourceId, { fallback: latestSettings(), at, extraOccupied: stickyBoundsRef.current })
     if (!made) return
     project.setCanvases(made.canvases)
     project.select(made.created.id)
@@ -573,7 +804,7 @@ export function StudioPage(): React.JSX.Element {
     const near = canvasId ? list.find((canvas) => canvas.id === canvasId) : undefined
     const style = createStyleCanvas(
       list,
-      at ? { at } : near ? { at: { x: near.x - cardWidth(STYLE_CARD) - BOARD_GAP * 2, y: near.y } } : {},
+      at ? { at } : near ? { near, extraOccupied: stickyBoundsRef.current } : { extraOccupied: stickyBoundsRef.current },
     )
     project.setCanvases((previous) => {
       const next = [...previous, style]
@@ -710,8 +941,8 @@ export function StudioPage(): React.JSX.Element {
   }
 
   // The assistant drives the canvas through these; every call reads live state.
-  const live = useRef({ project, generate, notify: toast.push })
-  live.current = { project, generate, notify: toast.push }
+  const live = useRef({ project, generate, notify: toast.push, shown })
+  live.current = { project, generate, notify: toast.push, shown }
   // Capabilities with no built-in tool (cards, wires, runs, projects) for external Agents over MCP.
   const capabilityDeps = useRef<StudioCapabilityDeps | null>(null)
   // An external Agent's call is one undo step, also what it changes after an await.
@@ -725,18 +956,21 @@ export function StudioPage(): React.JSX.Element {
       select: externalSteps.wrap(project.select),
     },
     cancelJob,
-    catalog,
+    catalog: effectiveCatalog,
     preferredBundleId,
     engineReadiness,
     settings,
     update,
     remoteHost,
+    remoteBundleInstalled,
     boardFeatures,
     controlAdapters,
     controlAdaptersLoaded,
     gpuInventory,
     jobs,
+    extraOccupied: getStickyBounds,
     remoteHosts: hosts,
+    refreshRemoteHosts,
     selectRemoteHost,
     problems: () => {
       const { project: p } = live.current
@@ -945,11 +1179,13 @@ export function StudioPage(): React.JSX.Element {
         const compiled = compileCanvasPrompt(canvas)
         return compiled.ok ? [] : compiled.errors
       },
+      isLoaded: () => live.current.project.loaded,
       oneStep: (key, call, run) => live.current.project.history.within({ key, label: '助手的修改', call }, run),
-      followExternal: async (call, run) => {
+      followExternal: async (call, run, options) => {
         const { project: p } = live.current
         const before = { canvases: p.canvasesRef.current, selectedId: p.selectedRef.current, session: p.sessionKey }
         const result = await externalSteps.follow(call, run)
+        if (options?.silent || !live.current.shown) return result
         const after = live.current.project
         // Opening or creating a project is not the Agent adding every card in it: a new session reports nothing.
         const focus = externalFocusOf(before, {
@@ -1063,12 +1299,103 @@ export function StudioPage(): React.JSX.Element {
   }
   const viewerCanvas = viewer ? (project.canvases.find((canvas) => canvas.id === viewer.canvasId) ?? null) : null
   const viewerJob = viewerCanvas?.jobId ? jobs.find((job) => job.id === viewerCanvas.jobId) : undefined
+  const botCabinOpen = botActive && Boolean(botWorkspace) && !gbcOpen
+  const [cabinAnimating, setCabinAnimating] = useState(false)
+  const [prevCabinOpen, setPrevCabinOpen] = useState(botCabinOpen)
+  if (botCabinOpen !== prevCabinOpen) {
+    setPrevCabinOpen(botCabinOpen)
+    if (animationsOn) setCabinAnimating(true)
+  }
+  useEffect(() => {
+    if (!cabinAnimating) return
+    const timer = window.setTimeout(() => setCabinAnimating(false), 420)
+    return () => window.clearTimeout(timer)
+  }, [cabinAnimating, botCabinOpen])
+  const showCabinContent = botCabinOpen || cabinAnimating
+  const rightPanelsOpen = !botCabinOpen && (gbcOpen || assistantOpen)
+
+  // Whole-workspace cutscene on genuine /studio <-> /moss-bot toggles (never on cold load or reduced motion).
+  const [modeCutscene, setModeCutscene] = useState<{ direction: BotModeTransitionDirection; nonce: number } | null>(null)
+  const cutsceneNonceRef = useRef(0)
+  const prevBotActiveRef = useRef<boolean | null>(null)
+  useEffect(() => {
+    if (!animationsOn) setModeCutscene(null)
+  }, [animationsOn])
+  useEffect(() => {
+    if (!settings || !project.loaded) return
+    if (prevBotActiveRef.current === null) {
+      prevBotActiveRef.current = botActive
+      return
+    }
+    if (prevBotActiveRef.current !== botActive) {
+      const direction: BotModeTransitionDirection = botActive ? 'to-bot' : 'to-studio'
+      prevBotActiveRef.current = botActive
+      if (animationsOn) {
+        cutsceneNonceRef.current += 1
+        setModeCutscene({ direction, nonce: cutsceneNonceRef.current })
+      }
+    }
+  }, [animationsOn, botActive, project.loaded, settings])
+  const clearModeCutscene = useCallback(() => setModeCutscene(null), [])
 
   return (
-    <div ref={root} className="studio-workbench flex h-full min-h-0 bg-board">
+    <div
+      ref={root}
+      data-moss-bot-page={botActive || undefined}
+      className={cn(
+        'studio-workbench relative flex h-full min-h-0 overflow-clip bg-board',
+        modeCutscene?.direction === 'to-bot' && 'studio-stage-to-bot',
+        modeCutscene?.direction === 'to-studio' && 'studio-stage-to-studio',
+      )}
+    >
+      <div
+        aria-hidden="true"
+        data-bot-accent-bar
+        className={cn(
+          'studio-bot-accent-bar pointer-events-none absolute inset-x-0 top-0 z-30 h-[3px] bg-accent',
+          botActive ? 'scale-x-100 opacity-100' : 'scale-x-0 opacity-0',
+        )}
+      />
       {shown && project.loaded ? (
         <TitlebarPortal>
-          <ProjectSwitcher project={project} />
+          <ProjectSwitcher project={project} onNewProject={botActive && botWorkspace ? botWorkspace.openNewProjectModal : undefined} />
+          {botActive && botWorkspace ? (
+            <>
+              <span
+                data-bot-mode-pill
+                className="no-drag ml-1.5 inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full bg-accent-soft px-2.5 text-caption font-medium text-ink"
+              >
+                <Bot className="size-3.5 shrink-0 text-accent" strokeWidth={1.7} aria-hidden="true" />
+                <StatusDot status={botWorkspace.statusDot} />
+                <span>{botWorkspace.permissionShortLabel ? `Bot 协作 · ${botWorkspace.permissionShortLabel}` : 'Bot 协作'}</span>
+              </span>
+              <Button
+                tone={botDetailsCollapsed ? 'ghost' : 'secondary'}
+                size="xs"
+                aria-pressed={!botDetailsCollapsed}
+                data-bot-toggle-details
+                onClick={() => {
+                  if (botDetailsCollapsed) {
+                    setLeftMode(
+                      project.selectedCanvasId
+                        ? { kind: 'frame', frameId: project.selectedCanvasId, pinned: true }
+                        : { kind: 'management', panel: 'console', cardId: null, pinned: true },
+                    )
+                  } else {
+                    setLeftMode({ kind: 'closed' })
+                  }
+                }}
+                className="no-drag ml-1"
+              >
+                {botDetailsCollapsed ? (
+                  <PanelLeftOpen className="size-3.5" aria-hidden="true" strokeWidth={1.6} />
+                ) : (
+                  <PanelLeftClose className="size-3.5" aria-hidden="true" strokeWidth={1.6} />
+                )}
+                窗口详情
+              </Button>
+            </>
+          ) : null}
           {settings?.gbcEnabled ? (
             <Button
               tone={gbcOpen ? 'secondary' : 'ghost'}
@@ -1082,100 +1409,162 @@ export function StudioPage(): React.JSX.Element {
               解析
             </Button>
           ) : null}
-          <Button
-            tone={assistantOpen ? 'secondary' : 'ghost'}
-            size="xs"
-            aria-pressed={assistantOpen}
-            data-assistant-toggle
-            onClick={() => setActivePanelId(assistantOpen ? null : 'assistant')}
-            className="no-drag ml-1"
-          >
-            <Sparkles className="size-3.5" aria-hidden="true" strokeWidth={1.6} />
-            助手
-          </Button>
+          {!botActive ? (
+            <Button
+              tone={assistantOpen ? 'secondary' : 'ghost'}
+              size="xs"
+              aria-pressed={assistantOpen}
+              data-assistant-toggle
+              onClick={() => setActivePanelId(assistantOpen ? null : 'assistant')}
+              className="no-drag ml-1"
+            >
+              <Sparkles className="size-3.5" aria-hidden="true" strokeWidth={1.6} />
+              助手
+            </Button>
+          ) : null}
         </TitlebarPortal>
       ) : null}
 
-      <StudioSidebar side="left" label="生成设置" width={widths.left} onWidthChange={(left) => setWidths((value) => ({ ...value, left }))}>
-        <ParamsPanel
-          canvas={selected}
-          regionCount={selected?.layers.length ?? 0}
-          catalog={catalog}
-          bundle={bundle}
-          workerModels={
-            workerHost
-              ? {
-                  models: workerModels.inventory?.models ?? [],
-                  unsupported: workerModels.inventory?.unsupported,
-                  loading: workerModels.loading,
-                  error: workerModels.error,
-                  reload: workerModels.reload,
-                }
-              : null
-          }
-          workerAdapters={workerHost ? workerAdapters : undefined}
-          settings={settings}
-          gpuInventory={gpuInventory}
-          hosts={hosts}
-          remoteHostId={remoteHostId}
-          onRemoteHostChange={selectRemoteHost}
-          blockers={panelBlockers}
-          waiting={waiting}
-          prompt={selected ? (readiness.prompt ?? null) : null}
-          blocked={selectedBlocked}
-          going={selectedGoing}
-          queued={selectedQueued}
-          full={selectedFull}
-          onChange={changeSelected}
-          onPickBundle={(id) => {
-            // A few-step model (Turbo / Heal) brings its own steps and CFG.
-            const from = bundle.bundle
-            if (workerHost) {
-              const item = workerModels.inventory?.models.find((model) => model.id === id)
-              const to = item ? workerModelBundles([item])[0] : undefined
-              const over = canvasModelForWorkerPick(item, catalog, selected?.modelBundleId)
-              changeSelected((canvas) => ({ ...canvas, ...samplingForBundle(canvas, from, to), modelBundleId: over }))
-              const picks = new Map(workerPicks)
-              if (id) picks.set(workerHost.id, { id, over })
-              else picks.delete(workerHost.id)
-              setWorkerPicks(picks)
-              writeStorage(WORKER_MODEL_KEY, JSON.stringify(Object.fromEntries(picks)))
-              return
-            }
-            const to = catalog?.bundles.find((item) => item.id === id)
-            changeSelected((canvas) => ({ ...canvas, ...samplingForBundle(canvas, from, to), modelBundleId: id || undefined }))
-            setPreferredBundleId(id)
-            writeStorage(BUNDLE_KEY, id || null)
-          }}
-          onOpenAdapters={() => setAdapterPickerOpen(true)}
-          onGenerate={runPrimary}
-          onCopyAsLayout={() => {
-            if (selected) project.addCanvas(selected)
-          }}
-          onAddCanvas={() => project.addCanvas()}
-          onNavigate={(to) => navigate(to)}
-          inputs={inputsWiring}
-          onUseAsStart={(id) => newCanvasFromPicture(id)}
-          regions={
-            <InspectorPanel
+      <StudioSidebar
+        side="left"
+        label="生成设置"
+        width={widths.left}
+        floating={botActive}
+        collapsed={botActive && botDetailsCollapsed}
+        onWidthChange={(left) => setWidths((value) => ({ ...value, left }))}
+      >
+        {botActive ? (
+          <div data-bot-left-header className="flex shrink-0 items-center justify-between bg-well px-3 py-2">
+            <span className="inline-flex items-center gap-1.5 text-caption font-medium text-ink">
+              <span className="size-1.5 rounded-full bg-accent" aria-hidden="true" />
+              {botWorkspace?.leftTitle ?? '窗口详情'} · 与 Bot 同步
+            </span>
+            <IconButton label="收起窗口详情" className="size-7 text-ink" onClick={() => setLeftMode({ kind: 'closed' })}>
+              <PanelLeftClose className="size-3.5" strokeWidth={1.6} />
+            </IconButton>
+          </div>
+        ) : null}
+        {botActive && botWorkspace?.leftContent ? (
+          <div className="min-h-0 flex-1 overflow-y-auto studio-scroll">{botWorkspace.leftContent}</div>
+        ) : (
+          <div className="flex min-h-0 flex-1 flex-col">
+            <ParamsPanel
               canvas={selected}
-              selectedRegionId={selectedRegionId}
-              onSelectRegion={setSelectedRegionId}
-              onChangeLayers={(update) => {
-                if (selected) changeLayers(selected.id, update)
+              regionCount={selected?.layers.length ?? 0}
+              catalog={catalog}
+              bundle={bundle}
+              workerModels={
+                workerHost
+                  ? {
+                      models: workerModels.inventory?.models ?? [],
+                      unsupported: workerModels.inventory?.unsupported,
+                      loading: workerModels.loading,
+                      error: workerModels.error,
+                      reload: workerModels.reload,
+                    }
+                  : null
+              }
+              workerAdapters={workerHost ? workerAdapters : undefined}
+              settings={settings}
+              gpuInventory={gpuInventory}
+              hosts={hosts}
+              remoteHostId={remoteHostId}
+              onRemoteHostChange={selectRemoteHost}
+              blockers={panelBlockers}
+              waiting={waiting}
+              prompt={selected ? (readiness.prompt ?? null) : null}
+              blocked={selectedBlocked}
+              going={selectedGoing}
+              queued={selectedQueued}
+              full={selectedFull}
+              onChange={changeSelected}
+              onPickBundle={(id) => {
+                // A few-step model (Turbo / Heal) brings its own steps and CFG.
+                const from = bundle.bundle
+                if (workerHost) {
+                  const item = workerModels.inventory?.models.find((model) => model.id === id)
+                  const to = item ? workerModelBundles([item])[0] : undefined
+                  const over = canvasModelForWorkerPick(item, catalog, selected?.modelBundleId)
+                  changeSelected((canvas) => ({ ...canvas, ...samplingForBundle(canvas, from, to), modelBundleId: over }))
+                  const picks = new Map(workerPicks)
+                  if (id) picks.set(workerHost.id, { id, over })
+                  else picks.delete(workerHost.id)
+                  setWorkerPicks(picks)
+                  writeStorage(WORKER_MODEL_KEY, JSON.stringify(Object.fromEntries(picks)))
+                  return
+                }
+                const to = catalog?.bundles.find((item) => item.id === id)
+                changeSelected((canvas) => ({ ...canvas, ...samplingForBundle(canvas, from, to), modelBundleId: id || undefined }))
+                setPreferredBundleId(id)
+                writeStorage(BUNDLE_KEY, id || null)
               }}
+              onOpenAdapters={() => setAdapterPickerOpen(true)}
+              onGenerate={runPrimary}
+              onCopyAsLayout={() => {
+                if (selected) project.addCanvas(selected)
+              }}
+              onAddCanvas={() => project.addCanvas()}
+              onNavigate={(to) => navigate(to)}
+              inputs={inputsWiring}
+              onUseAsStart={(id) => newCanvasFromPicture(id)}
+              regions={
+                <InspectorPanel
+                  canvas={selected}
+                  selectedRegionId={selectedRegionId}
+                  onSelectRegion={setSelectedRegionId}
+                  onChangeLayers={(update) => {
+                    if (selected) changeLayers(selected.id, update)
+                  }}
+                />
+              }
             />
-          }
-        />
+          </div>
+        )}
       </StudioSidebar>
 
-      <main aria-label="画布" className="min-w-120 flex-1">
+      <main
+        aria-label="画布"
+        data-moss-bot-board={botActive || undefined}
+        onPointerDownCapture={(event) => {
+          if (!botActive || botWorkspace?.isLinking) return
+          const target = event.target as HTMLElement | null
+          if (!target || target.closest('[data-board-ui]')) return
+          const cardEl = target.closest<HTMLElement>('[data-canvas-card]')
+          if (cardEl?.dataset.canvasCard) {
+            const frameId = cardEl.dataset.canvasCard
+            setLeftMode((prev) => ({ kind: 'frame', frameId, pinned: prev.kind === 'closed' ? false : prev.pinned }))
+          }
+        }}
+        className={cn('relative min-w-120 flex-1 overflow-clip', botActive && 'studio-notebook-page my-2.5 ml-3 rounded-l-2xl')}
+      >
+        {botActive ? (
+          <>
+            <div aria-hidden="true" className="studio-notebook-margin pointer-events-none absolute inset-0 z-10" />
+            <div aria-hidden="true" className="studio-notebook-spine pointer-events-none absolute inset-y-0 right-0 z-10 w-8" />
+          </>
+        ) : null}
         {shown && settings?.externalImageEditEnabled === true && edit?.session === project.sessionKey && (
           <ImageEditDialog key={edit.path} path={edit.path} project={project} onClose={() => setEdit(null)} />
         )}
         <Board
           onEditPicture={settings?.externalImageEditEnabled === true ? openEdit : undefined}
           ref={board}
+          botMode={botActive}
+          botOverlay={botWorkspace?.botOverlay}
+          botWorld={botActive ? botWorkspace?.botWorld : undefined}
+          botCardActions={botActive ? botWorkspace?.botCardActions : undefined}
+          botBlankMenu={botActive ? botWorkspace?.botBlankMenu : undefined}
+          onSendCanvasToBot={botActive ? botWorkspace?.onSendCanvasToBot : undefined}
+          onInterceptCardSelect={botActive ? botWorkspace?.onInterceptCardSelect : undefined}
+          extraFitBounds={botActive ? botWorkspace?.extraFitBounds : undefined}
+          onBoardBackgroundClick={
+            botActive
+              ? () => {
+                  setLeftMode((prev) => (prev.kind !== 'closed' && prev.pinned ? prev : { kind: 'closed' }))
+                  botWorkspace?.onBoardBackgroundClick()
+                }
+              : undefined
+          }
           toolHubEnabled={shown && project.loaded && settings?.toolHubEnabled === true}
           onOpenGbc={() => setActivePanelId('gbc')}
           projectKey={String(project.sessionKey)}
@@ -1196,7 +1585,12 @@ export function StudioPage(): React.JSX.Element {
           }}
           selectedRegionId={selectedRegionId}
           onSelectRegion={setSelectedRegionId}
-          onSelectCanvas={(id) => project.select(id)}
+          onSelectCanvas={(id) => {
+            if (botActive) {
+              setLeftMode((prev) => ({ kind: 'frame', frameId: id, pinned: prev.kind === 'closed' ? false : prev.pinned }))
+            }
+            project.select(id)
+          }}
           onMoveCanvas={(id, x, y) => project.updateCanvas(id, { x, y })}
           onChangeLayers={changeLayers}
           onUnderlay={(canvasId, pick) =>
@@ -1293,53 +1687,94 @@ export function StudioPage(): React.JSX.Element {
         />
       </main>
 
-      <StudioPanels
-        active={activePanelId}
-        assistant={
-          <StudioSidebar
-            side="right"
-            label="助手"
-            width={widths.right}
-            onWidthChange={(right) => setWidths((value) => ({ ...value, right }))}
-          >
-            <div className="flex h-full min-h-0 flex-col p-4">
-              {assistantMode === 'collab' && externalAgents ? (
-                <CollabPanel
-                  board={{
-                    projectId: project.projectId,
-                    projectName: project.projectName,
-                    canvas: selected,
-                    modelName: bundle.bundle?.name,
-                    selectedRegionId,
-                  }}
-                  projectKey={project.sessionKey}
-                  visible={assistantOpen}
-                  onStandalone={() => chooseAssistantMode('builtin')}
-                  projects={project.projects}
-                  onCreateProject={project.createProject}
-                />
-              ) : (
-                <Assistant board={assistantUndo} onCollab={externalAgents ? () => chooseAssistantMode('collab') : undefined} />
-              )}
-            </div>
-          </StudioSidebar>
-        }
-        gbc={
-          <StudioSidebar
-            side="right"
-            label="解析"
-            width={widths.right}
-            onWidthChange={(right) => setWidths((value) => ({ ...value, right }))}
-          >
-            <GbcPanel
-              canvases={project.canvases}
-              onMakeCanvas={makeCanvasFromParse}
-              onUseAsReference={selected?.kind === 'layout' ? useParsedAsReference : undefined}
-              onClose={() => setActivePanelId(null)}
-            />
-          </StudioSidebar>
-        }
-      />
+      {mossBotEnabled ? (
+        <div
+          role={botCabinOpen ? 'complementary' : undefined}
+          aria-label={botCabinOpen ? 'Moss Bot 对话' : undefined}
+          aria-hidden={!botCabinOpen || undefined}
+          inert={!botCabinOpen}
+          data-side="right"
+          data-bot-cabin
+          data-open={botCabinOpen ? 'true' : 'false'}
+          className={cn(
+            'studio-bot-cabin relative flex min-h-0 flex-col overflow-hidden',
+            cabinAnimating && 'studio-bot-cabin-animating',
+            rightPanelsOpen && 'studio-bot-cabin-overlay',
+            botCabinOpen
+              ? 'my-2.5 mr-2.5 h-[calc(100%-20px)] min-w-60 translate-x-0 rounded-r-2xl bg-surface opacity-100 shadow-float'
+              : cabinAnimating
+                ? 'pointer-events-none my-0 mr-0 h-full min-w-0 translate-x-10 rounded-r-2xl bg-surface opacity-0'
+                : 'pointer-events-none my-0 mr-0 h-full min-w-0 translate-x-0 rounded-r-2xl bg-surface opacity-0',
+          )}
+          style={{ flex: botCabinOpen ? `0 1 ${widths.bot}px` : '0 0 0px', '--bot-cabin-width': `${widths.bot}px` } as React.CSSProperties}
+        >
+          {showCabinContent && botWorkspace ? (
+            <>
+              {botWorkspace.chat}
+              {botCabinOpen ? (
+                <div onPointerDownCapture={() => setCabinAnimating(false)}>
+                  <StudioDivider
+                    label="调整右侧面板宽度"
+                    value={widths.bot}
+                    direction={-1}
+                    onChange={(bot) => setWidths((value) => ({ ...value, bot }))}
+                    className="left-0"
+                  />
+                </div>
+              ) : null}
+            </>
+          ) : null}
+        </div>
+      ) : null}
+      {!botCabinOpen ? (
+        <StudioPanels
+          active={activePanelId}
+          assistant={
+            <StudioSidebar
+              side="right"
+              label="助手"
+              width={widths.right}
+              onWidthChange={(right) => setWidths((value) => ({ ...value, right }))}
+            >
+              <div className="flex h-full min-h-0 flex-col p-4">
+                {assistantMode === 'collab' && externalAgents ? (
+                  <CollabPanel
+                    board={{
+                      projectId: project.projectId,
+                      projectName: project.projectName,
+                      canvas: selected,
+                      modelName: bundle.bundle?.name,
+                      selectedRegionId,
+                    }}
+                    projectKey={project.sessionKey}
+                    visible={assistantOpen}
+                    onStandalone={() => chooseAssistantMode('builtin')}
+                    projects={project.projects}
+                    onCreateProject={project.createProject}
+                  />
+                ) : (
+                  <Assistant board={assistantUndo} onCollab={externalAgents ? () => chooseAssistantMode('collab') : undefined} />
+                )}
+              </div>
+            </StudioSidebar>
+          }
+          gbc={
+            <StudioSidebar
+              side="right"
+              label="解析"
+              width={widths.right}
+              onWidthChange={(right) => setWidths((value) => ({ ...value, right }))}
+            >
+              <GbcPanel
+                canvases={project.canvases}
+                onMakeCanvas={makeCanvasFromParse}
+                onUseAsReference={selected?.kind === 'layout' ? useParsedAsReference : undefined}
+                onClose={() => setActivePanelId(null)}
+              />
+            </StudioSidebar>
+          }
+        />
+      ) : null}
 
       <GalleryPicker
         open={galleryTarget !== null}
@@ -1404,6 +1839,10 @@ export function StudioPage(): React.JSX.Element {
         }}
       />
       {regions.dialog}
+      {botActive ? botWorkspace?.dialogs : null}
+      {modeCutscene && animationsOn ? (
+        <BotModeTransition key={modeCutscene.nonce} direction={modeCutscene.direction} onDone={clearModeCutscene} />
+      ) : null}
     </div>
   )
 }

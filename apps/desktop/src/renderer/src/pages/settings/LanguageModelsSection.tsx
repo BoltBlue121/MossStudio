@@ -30,6 +30,7 @@ export function LanguageModelsSection(): React.JSX.Element {
 
   const language = languageProvider(providers, settings.languageProviderId)
   const vision = visionProvider(providers, settings.gbcProviderId)
+  const mossBotCustom = settings.mossBotProviderId ? providers.find((item) => item.id === settings.mossBotProviderId) : undefined
   const seeing = providers.filter(seesPictures)
 
   async function remove(provider: AiProviderInfo): Promise<void> {
@@ -117,6 +118,20 @@ export function LanguageModelsSection(): React.JSX.Element {
                 <Button onClick={() => setDialog({ open: true, need: { vision: true } })}>连接能看图的模型</Button>
               )}
             </Row>
+            {settings.mossBotEnabled ? (
+              <Row title="Moss Bot" description="对话、便利贴画板与任务编排">
+                <Select
+                  aria-label="Moss Bot 模型"
+                  className="w-[260px]"
+                  value={mossBotCustom?.id ?? '__follow__'}
+                  options={[
+                    { value: '__follow__', label: language ? `跟随助手和漫画（${language.name}）` : '跟随助手和漫画' },
+                    ...providers.map(providerOption),
+                  ]}
+                  onValueChange={(value) => void save({ mossBotProviderId: value === '__follow__' ? null : value })}
+                />
+              </Row>
+            ) : null}
           </Group>
         </Section>
       ) : null}

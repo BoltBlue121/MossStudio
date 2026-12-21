@@ -335,7 +335,11 @@ function CanvasCardView(props: CanvasCardProps): React.JSX.Element {
       onClick={(event) => props.onSelect(event)}
       onPointerEnter={() => props.onHoverChange?.(true)}
       onPointerLeave={() => props.onHoverChange?.(false)}
-      className={cn('group/card absolute flex flex-col transition-opacity', props.inert && 'opacity-40', props.dragging && 'z-10')}
+      className={cn(
+        'group/card absolute flex flex-col transition-opacity',
+        props.inert && 'opacity-40',
+        props.dragging ? 'z-[16]' : selected || props.marked ? 'z-[12]' : 'z-[4]',
+      )}
       style={{ left: canvas.x, top: canvas.y, width }}
     >
       <header

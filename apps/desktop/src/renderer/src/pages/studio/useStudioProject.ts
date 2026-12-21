@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { JobRecord, ProjectCanvas, ProjectDocument, ProjectSummary } from '@shared/types'
 import { electronStudioClient, type StudioClient } from '../../lib/studioClient'
+import type { Rect } from './boardLayout'
 import { applyJobs, copyAsLayout, createLayoutCanvas, migrateCanvases, removeCanvasFrom, settingsFrom } from './canvases'
 import {
   applyStep,
@@ -192,8 +193,8 @@ export interface StudioProject {
   /** Removes the canvas and every link that pointed at it; returns how many links went. */
   removeCanvas: (id: string) => number
   saveNow: (override?: { canvases: ProjectCanvas[]; selectedCanvasId: string | null }) => Promise<ProjectDocument | null>
-  openProject: (id: string) => Promise<void>
-  newProject: () => Promise<void>
+  openProject: (id: string) => Promise<boolean | void>
+  newProject: () => Promise<boolean | void>
   /** Saves an empty project under `name` without leaving the open one; its id, or null when the save failed. */
   createProject: (name: string) => Promise<string | null>
   rename: (name: string) => void
@@ -213,8 +214,12 @@ export function useStudioProject(options: {
   /** False while the Studio page is hidden; keyboard shortcuts are ignored then. */
   active?: boolean
   client?: StudioClient
+  /** Returns extra occupied board rects (e.g. Bot sticky cards) so new native cards avoid them. */
+  getExtraOccupied?: () => readonly Rect[]
 }): StudioProject {
   const client = options.client ?? electronStudioClient
+  const getExtraOccupiedRef = useRef(options.getExtraOccupied)
+  getExtraOccupiedRef.current = options.getExtraOccupied
   const onErrorRef = useRef(options.onError)
   onErrorRef.current = options.onError
 
@@ -509,10 +514,19 @@ export function useStudioProject(options: {
     if (started.current) return
     started.current = true
     void (async () => {
-      const list = await client.listProjects().catch(() => [] as ProjectSummary[])
-      setProjects(list)
-      if (!(list[0] && (await load(list[0].id)))) blankProject(list.map((item) => item.name))
-      setLoaded(true)
+      try {
+        const list = await client.listProjects()
+        setProjects(list)
+        if (list[0]) {
+          const ok = await load(list[0].id)
+          if (!ok) return
+        } else {
+          blankProject([])
+        }
+        setLoaded(true)
+      } catch (error) {
+        onErrorRef.current(error instanceof Error ? error.message : String(error))
+      }
     })()
   }, [blankProject, client, load])
 
@@ -624,7 +638,10 @@ export function useStudioProject(options: {
       // A picture card or a 风格 has no generation settings; carry over the latest canvas's instead.
       const generates = (canvas: ProjectCanvas | undefined): boolean => canvas?.kind === 'layout' || canvas?.kind === 'result'
       const current = generates(selectedCanvas) ? selectedCanvas : [...list].reverse().find(generates)
-      const canvas = source ? copyAsLayout(source, list) : createLayoutCanvas(list, settingsFrom(current))
+      const occupied = getExtraOccupiedRef.current?.() ?? []
+      const canvas = source
+        ? copyAsLayout(source, list, undefined, occupied)
+        : createLayoutCanvas(list, settingsFrom(current), undefined, occupied)
       editCanvases([...list, canvas])
       select(canvas.id)
       return canvas
@@ -752,19 +769,20 @@ export function useStudioProject(options: {
   }, [saveNow])
 
   const openProject = useCallback(
-    async (id: string) => {
-      if (id === projectIdRef.current) return
-      if (!(await saveBeforeLeaving())) return
-      await load(id)
+    async (id: string): Promise<boolean> => {
+      if (id === projectIdRef.current) return true
+      if (!(await saveBeforeLeaving())) return false
+      return await load(id)
     },
     [load, saveBeforeLeaving],
   )
 
-  const newProject = useCallback(async () => {
-    if (!(await saveBeforeLeaving())) return
+  const newProject = useCallback(async (): Promise<boolean> => {
+    if (!(await saveBeforeLeaving())) return false
     const list = await client.listProjects().catch(() => projects)
     setProjects(list)
     blankProject(list.map((item) => item.name))
+    return true
   }, [blankProject, client, projects, saveBeforeLeaving])
 
   const createProject = useCallback(

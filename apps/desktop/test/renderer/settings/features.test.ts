@@ -2,7 +2,16 @@ import { describe, expect, it } from 'vitest'
 import { FEATURES, featureEnabled, featureVisibility } from '@renderer/lib/features'
 import { settingsFixture } from '@test/mocks/backend/fixtures'
 
-const ALL_OFF = { remoteHosts: false, workerHosts: false, training: false, gbc: false, lan: false, externalAgents: false, toolHub: false }
+const ALL_OFF = {
+  remoteHosts: false,
+  workerHosts: false,
+  training: false,
+  gbc: false,
+  lan: false,
+  externalAgents: false,
+  mossBot: false,
+  toolHub: false,
+}
 
 describe('optional features', () => {
   it('lists each optional feature with an explanation', () => {
@@ -13,6 +22,7 @@ describe('optional features', () => {
       'gbcEnabled',
       'lanWebEnabled',
       'externalAgentsEnabled',
+      'mossBotEnabled',
       'externalImageEditEnabled',
       'toolHubEnabled',
     ])

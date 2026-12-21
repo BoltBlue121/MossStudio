@@ -3,7 +3,7 @@ import { normalizeCanvasAdapters } from '@shared/adapters'
 import { clampBox } from '../../lib/layout'
 import type { SceneDraft } from '../../lib/agent/types'
 import type { StudioReuseRequest } from '../../lib/studioReuse'
-import { BOARD_GAP, cardRect, cardWidth, imageNodeSize, resultSpot, nextFreeSpot } from './boardLayout'
+import { BOARD_GAP, cardRect, cardWidth, imageNodeSize, resultSpot, nextFreeSpot, type Rect } from './boardLayout'
 import {
   DEFAULT_NEGATIVE,
   DEFAULT_QUALITY,
@@ -139,9 +139,10 @@ export function createLayoutCanvas(
   existing: readonly ProjectCanvas[],
   settings: CanvasSettings,
   id: string = crypto.randomUUID(),
+  extraOccupied: readonly Rect[] = [],
 ): ProjectCanvas {
   const size = fitImageSize(settings.width, settings.height)
-  const position = nextFreeSpot(boardCanvases(existing), size)
+  const position = nextFreeSpot(boardCanvases(existing), size, 4, extraOccupied)
   const canvas: ProjectCanvas = {
     id,
     kind: 'layout',
@@ -164,14 +165,19 @@ export function createLayoutCanvas(
  * keeps the source's pictures: its links still point at the same canvases. A
  * copied picture card is another picture card.
  */
-export function copyAsLayout(source: ProjectCanvas, existing: readonly ProjectCanvas[], id: string = crypto.randomUUID()): ProjectCanvas {
+export function copyAsLayout(
+  source: ProjectCanvas,
+  existing: readonly ProjectCanvas[],
+  id: string = crypto.randomUUID(),
+  extraOccupied: readonly Rect[] = [],
+): ProjectCanvas {
   if (source.kind === 'image' && source.imagePath) {
     const pixels = source.imageSize ?? { width: source.width, height: source.height }
-    return createImageCanvas(existing, { path: source.imagePath, ...pixels }, undefined, id, source.title)
+    return createImageCanvas(existing, { path: source.imagePath, ...pixels }, undefined, id, source.title, extraOccupied)
   }
   // A copied 风格 is another 风格 with the same description and LoRA.
   if (source.kind === 'style') {
-    const spot = nextFreeSpot(boardCanvases(existing), source)
+    const spot = nextFreeSpot(boardCanvases(existing), source, 4, extraOccupied)
     return {
       ...structuredClone(source),
       id,
@@ -183,7 +189,7 @@ export function copyAsLayout(source: ProjectCanvas, existing: readonly ProjectCa
       y: spot.y,
     }
   }
-  const placed = createLayoutCanvas(existing, settingsFrom(source), id)
+  const placed = createLayoutCanvas(existing, settingsFrom(source), id, extraOccupied)
   const copy: ProjectCanvas = {
     ...placed,
     summary: structuredClone(source.summary),
@@ -254,12 +260,17 @@ export function createImageCanvas(
   near?: Pick<ProjectCanvas, 'x' | 'y' | 'width' | 'height'>,
   id: string = crypto.randomUUID(),
   title: string = fileTitle(picture.path),
+  extraOccupied: readonly Rect[] = [],
 ): ProjectCanvas {
   const size = imageNodeSize(picture)
   const shown = boardCanvases(existing)
-  let position = nextFreeSpot(shown, size)
+  let position = nextFreeSpot(shown, size, 4, extraOccupied)
   if (near) {
-    const taken = shown.map(cardRect)
+    const pad = BOARD_GAP / 2
+    const taken = [
+      ...shown.map(cardRect),
+      ...extraOccupied.map((r) => ({ x: r.x - pad, y: r.y - pad, w: r.w + pad * 2, h: r.h + pad * 2 })),
+    ]
     const w = cardWidth(size)
     const rect = { x: near.x - w - BOARD_GAP * 2, y: near.y, w, h: cardRect({ x: 0, y: 0, ...size }).h }
     for (let guard = 0; guard < 200; guard += 1) {

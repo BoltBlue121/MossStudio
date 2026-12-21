@@ -126,7 +126,6 @@ describe('activity panel', () => {
     for (const [from, to] of [
       ['/gallery', '/library'],
       ['/engines', '/settings/devices'],
-      ['/devices', '/settings/devices'],
       ['/instances', '/settings/devices'],
     ] as const) {
       const page = await app.open({ route: from })
@@ -273,5 +272,76 @@ describe('training', () => {
     await expect.poll(() => page.locator('[data-training-card="tp-juzi"]').isVisible()).toBe(true)
     expect(await page.locator('[data-training-card="tp-watercolor"]').textContent()).toContain('水彩小镇')
     await app.screenshot('training-home-light')
+  })
+})
+
+describe('tool windows', () => {
+  const app = useApp()
+  const tools = (page: Page) => page.getByRole('navigation', { name: '工具条' })
+
+  it('opens 模型 as a left slide-over card and returns to the page behind it', async () => {
+    const page = await app.open({ scenario: 'ready', route: '/library' })
+    await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '模型' }).click()
+    const panel = page.getByRole('complementary', { name: '模型' })
+    await expect.poll(() => panel.isVisible()).toBe(true)
+    await expect.poll(() => hash(page)).toBe('#/models')
+    expect(await page.locator('[data-page="/library"]:not(.hidden)').count()).toBe(1)
+    const ratio = await page.evaluate(() => {
+      const main = document.querySelector('main')!.getBoundingClientRect().width
+      const card = document.querySelector('[data-panel="models"]')!.getBoundingClientRect().width
+      return card / main
+    })
+    expect(ratio).toBeGreaterThan(0.4)
+    expect(ratio).toBeLessThan(0.7)
+    await app.screenshot('models-tool-window')
+    await page.keyboard.press('Escape')
+    await expect.poll(() => hash(page)).toBe('#/library')
+    await expect.poll(() => panel.count()).toBe(0)
+  })
+
+  it('opens 设置 as a left slide-over card whose section tabs stay linked', async () => {
+    const page = await app.open({ scenario: 'ready', route: '/studio' })
+    await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '设置' }).click()
+    const panel = page.getByRole('complementary', { name: '设置', exact: true })
+    await expect.poll(() => panel.isVisible()).toBe(true)
+    await expect.poll(() => hash(page)).toBe('#/settings/general')
+    await expect.poll(() => panel.getByRole('heading', { level: 1, name: '通用' }).isVisible()).toBe(true)
+    await panel.getByRole('navigation', { name: '设置分区' }).getByRole('button', { name: '存储' }).click()
+    await expect.poll(() => hash(page)).toBe('#/settings/storage')
+    await expect.poll(() => panel.getByRole('heading', { level: 1, name: '存储' }).isVisible()).toBe(true)
+    await panel.getByRole('button', { name: '关闭设置' }).click()
+    await expect.poll(() => hash(page)).toBe('#/studio')
+    await expect.poll(() => panel.count()).toBe(0)
+  })
+
+  it('puts Bot on the right 工具条 as a right agent window and 设备 as the compute-device window', async () => {
+    const page = await app.open({ scenario: 'mossBot', route: '/studio' })
+    await tools(page).getByRole('button', { name: 'Bot' }).click()
+    await expect.poll(() => hash(page)).toBe('#/moss-bot')
+    await expect.poll(() => page.locator('[data-bot-cabin][aria-label="Moss Bot 对话"]').getAttribute('data-open')).toBe('true')
+    await tools(page).getByRole('button', { name: '设备' }).click()
+    await expect.poll(() => hash(page)).toBe('#/devices')
+    const devices = page.getByRole('complementary', { name: '算力设备' })
+    await expect.poll(() => devices.isVisible()).toBe(true)
+    await expect.poll(() => devices.getByText('NVIDIA GeForce RTX 4090').first().isVisible()).toBe(true)
+    await app.screenshot('devices-tool-window')
+    await devices.getByRole('button', { name: '关闭算力设备' }).click()
+    await expect.poll(() => hash(page)).toBe('#/studio')
+    await expect.poll(() => devices.count()).toBe(0)
+  })
+
+  it('shows the Moss Bot welcome card with art and one connect action until the runtime is connected', async () => {
+    const page = await app.open({ scenario: 'mossBot', route: '/moss-bot', defer: true })
+    await page.evaluate(() => {
+      window.__mock.state.mossBot.ompFound = false
+    })
+    await app.start()
+    await expect.poll(() => page.locator('[data-moss-bot-onboarding]').isVisible()).toBe(true)
+    await expect.poll(() => page.getByRole('img', { name: 'Moss Bot 插画' }).isVisible()).toBe(true)
+    const connect = page.getByRole('button', { name: '设置 omp 路径' })
+    await expect.poll(() => connect.isVisible()).toBe(true)
+    await app.screenshot('moss-bot-welcome')
+    await connect.click()
+    await expect.poll(() => hash(page)).toBe('#/settings/features')
   })
 })

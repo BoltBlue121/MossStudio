@@ -1132,6 +1132,444 @@ export const schemas = {
   openPath: z.object({ path: pathLike }),
 
   openExternal: z.object({ url: urlLike }),
+
+  mossBotSend: z
+    .object({
+      threadId: z.string().min(1).max(120).optional(),
+      message: z.string().max(40_000),
+      attachments: z.array(pathLike).max(8).optional(),
+      contextRefs: z
+        .array(
+          z
+            .object({
+              id: z.string().min(1).max(120),
+              kind: z.enum(['canvas', 'sticky', 'bookmark']),
+              targetId: z.string().min(1).max(160),
+              title: z.string().min(1).max(200),
+              subtitle: z.string().max(120).optional(),
+              preview: z.string().max(1200),
+              payload: z.string().max(16_000),
+            })
+            .strict(),
+        )
+        .max(12)
+        .optional(),
+      steer: z.boolean().optional(),
+    })
+    .strict()
+    .superRefine((val, ctx) => {
+      if (!val.message.trim() && !(val.contextRefs?.length ?? 0) && !(val.attachments?.length ?? 0)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: '消息、引用或图片不能同时为空', path: ['message'] })
+      }
+    }),
+
+  mossBotStop: z
+    .object({
+      threadId: z.string().min(1).max(120).optional(),
+    })
+    .strict(),
+
+  mossBotBoardCreate: z
+    .object({
+      title: z.string().trim().min(1).max(120),
+    })
+    .strict(),
+
+  mossBotBoardId: z
+    .object({
+      boardId: z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/, '画板编号无效'),
+      title: z.string().trim().min(1).max(120).optional(),
+    })
+    .strict(),
+
+  mossBotCardUpsert: z
+    .object({
+      boardId: z.string().min(1).max(120).optional(),
+      card: z
+        .object({
+          id: z.string().min(1).max(120).optional(),
+          kind: z.enum(['note', 'prompt', 'image', 'checklist', 'task', 'custom']).optional(),
+          title: z.string().max(200).optional(),
+          summary: z.string().max(1000).optional(),
+          body: z.string().max(40_000).optional(),
+          tone: z.enum(['surface', 'accent', 'ok', 'warn', 'danger']).optional(),
+          x: z.number().finite().min(-100_000).max(100_000).optional(),
+          y: z.number().finite().min(-100_000).max(100_000).optional(),
+          w: z.number().finite().min(180).max(1200).optional(),
+          h: z.number().finite().min(100).max(1200).optional(),
+          expanded: z.boolean().optional(),
+          pinned: z.boolean().optional(),
+          imagePath: pathLike.optional(),
+          studioProjectId: z.string().max(120).optional(),
+          studioCanvasId: z.string().max(120).optional(),
+          negativePrompt: z.string().max(10_000).optional(),
+          sizeHint: z.string().max(64).optional(),
+          checklist: z
+            .array(z.object({ id: z.string().min(1).max(64), text: z.string().max(400), done: z.boolean() }).strict())
+            .max(100)
+            .optional(),
+          badge: z.string().max(40).optional(),
+          fields: z
+            .array(
+              z
+                .object({
+                  id: z.string().min(1).max(64),
+                  label: z.string().max(60),
+                  value: z.string().max(4000),
+                  multiline: z.boolean().optional(),
+                  fieldType: z.enum(['text', 'textarea', 'tags', 'checklist']).optional(),
+                })
+                .strict(),
+            )
+            .max(24)
+            .optional(),
+          templateId: z.string().max(80).optional(),
+          threadId: z.string().max(120).optional(),
+          taskStatus: z.enum(['idle', 'running', 'done', 'error']).optional(),
+        })
+        .strict(),
+    })
+    .strict(),
+
+  mossBotCardDelete: z
+    .object({
+      boardId: z.string().min(1).max(120).optional(),
+      cardId: z.string().min(1).max(120),
+    })
+    .strict(),
+
+  mossBotLinkToggle: z
+    .object({
+      boardId: z.string().min(1).max(120).optional(),
+      fromId: z.string().min(1).max(120),
+      toId: z.string().min(1).max(120),
+      label: z.string().max(80).optional(),
+    })
+    .strict(),
+
+  mossBotImportImage: z
+    .object({
+      path: pathLike,
+    })
+    .strict(),
+
+  mossBotTemplateSave: z
+    .object({
+      id: z.string().trim().min(1).max(80).optional(),
+      name: z.string().trim().min(1).max(60),
+      badge: z.string().trim().min(1).max(32),
+      tone: z.enum(['surface', 'accent', 'ok', 'warn', 'danger']).optional(),
+      description: z.string().max(160).optional(),
+      icon: z.string().trim().min(1).max(40).optional(),
+      fields: z
+        .array(
+          z
+            .object({
+              label: z.string().trim().min(1).max(60),
+              placeholder: z.string().max(120).optional(),
+              multiline: z.boolean().optional(),
+              fieldType: z.enum(['text', 'textarea', 'tags', 'checklist']).optional(),
+            })
+            .strict(),
+        )
+        .max(20),
+      defaultBody: z.string().max(10_000).optional(),
+    })
+    .strict(),
+
+  mossBotTemplateDelete: z
+    .object({
+      id: z.string().trim().min(1).max(80),
+    })
+    .strict(),
+
+  mossBotTemplateOverrideSave: z
+    .object({
+      id: z.string().trim().min(1).max(80),
+      name: z.string().trim().min(1).max(60).optional(),
+      badge: z.string().trim().min(1).max(32).optional(),
+      tone: z.enum(['surface', 'accent', 'ok', 'warn', 'danger']).optional(),
+      description: z.string().max(160).optional(),
+      icon: z.string().trim().min(1).max(40).optional(),
+      hidden: z.boolean().optional(),
+      fields: z
+        .array(
+          z
+            .object({
+              label: z.string().trim().min(1).max(60),
+              placeholder: z.string().max(120).optional(),
+              multiline: z.boolean().optional(),
+              fieldType: z.enum(['text', 'textarea', 'tags', 'checklist']).optional(),
+            })
+            .strict(),
+        )
+        .max(20)
+        .optional(),
+      defaultBody: z.string().max(10_000).optional(),
+    })
+    .strict(),
+
+  mossBotTemplateOverrideReset: z
+    .object({
+      id: z.string().trim().min(1).max(80),
+    })
+    .strict(),
+
+  mossBotSkillSave: z
+    .object({
+      slug: z.string().trim().min(1).max(80).optional(),
+      name: z.string().trim().min(1).max(80),
+      description: z.string().trim().min(1).max(240),
+      content: z.string().trim().min(1).max(40_000),
+      enabled: z.boolean().optional(),
+    })
+    .strict(),
+
+  mossBotSkillDistill: z
+    .object({
+      slug: z.string().trim().min(1).max(80).optional(),
+      name: z.string().trim().min(1).max(80),
+      description: z.string().trim().min(1).max(240),
+      content: z.string().trim().min(1).max(40_000),
+      derivedFrom: z
+        .array(z.string().regex(/^(?:profile|topic:[a-z0-9][a-z0-9_-]{0,79}|lesson:les-[a-z0-9-]{1,32})$/, '记忆来源标识无效'))
+        .min(1)
+        .max(24),
+      evidenceSummary: z.string().trim().min(1).max(400),
+    })
+    .strict(),
+
+  mossBotSkillToggle: z
+    .object({
+      slug: z.string().trim().min(1).max(80),
+      enabled: z.boolean(),
+    })
+    .strict(),
+
+  mossBotSkillDelete: z
+    .object({
+      slug: z.string().trim().min(1).max(80),
+    })
+    .strict(),
+
+  mossBotPermissionSet: z
+    .object({
+      mode: z.enum(['readonly', 'plan', 'confirm', 'auto']),
+    })
+    .strict(),
+
+  mossBotThinkingSet: z
+    .object({
+      level: z.enum(['off', 'low', 'medium', 'high', 'xhigh', 'auto']),
+    })
+    .strict(),
+
+  mossBotStatsGet: z
+    .object({
+      threadId: z.string().min(1).max(120).optional(),
+    })
+    .strict()
+    .optional(),
+
+  mossBotCompact: z
+    .object({
+      threadId: z.string().min(1).max(120).optional(),
+    })
+    .strict()
+    .optional(),
+
+  mossBotSelfEditSet: z
+    .object({
+      enabled: z.boolean(),
+    })
+    .strict(),
+
+  mossBotMemorySaveProfile: z
+    .object({
+      profile: z.string().max(20_000),
+    })
+    .strict(),
+
+  mossBotMemorySaveTopic: z
+    .object({
+      slug: z.string().trim().min(1).max(120).optional(),
+      title: z.string().trim().min(1).max(120),
+      content: z.string().max(40_000),
+      scope: z.enum(['global', 'project']).optional(),
+      projectId: z
+        .string()
+        .regex(/^[A-Za-z0-9_-]{1,128}$/, '项目编号无效')
+        .optional(),
+    })
+    .strict(),
+
+  mossBotMemoryForgetTopic: z
+    .object({
+      slug: z.string().trim().min(1).max(120),
+      scope: z.enum(['global', 'project']).optional(),
+      projectId: z
+        .string()
+        .regex(/^[A-Za-z0-9_-]{1,128}$/, '项目编号无效')
+        .optional(),
+    })
+    .strict(),
+
+  mossBotMemoryLessonAdd: z
+    .object({
+      summary: z.string().trim().min(1).max(600),
+      context: z.string().max(600).optional(),
+      scope: z.enum(['global', 'project']).optional(),
+      projectId: z
+        .string()
+        .regex(/^[A-Za-z0-9_-]{1,128}$/, '项目编号无效')
+        .optional(),
+      tags: z.array(z.string().trim().min(1).max(32)).max(16).optional(),
+    })
+    .strict(),
+
+  mossBotMemoryLessonUpdate: z
+    .object({
+      id: z.string().regex(/^les-[a-z0-9-]{1,32}$/, '经验编号无效'),
+      summary: z.string().trim().min(1).max(600).optional(),
+      context: z.string().max(600).optional(),
+      scope: z.enum(['global', 'project']).optional(),
+      projectId: z
+        .string()
+        .regex(/^[A-Za-z0-9_-]{1,128}$/, '项目编号无效')
+        .optional(),
+      tags: z.array(z.string().trim().min(1).max(32)).max(16).optional(),
+      status: z.enum(['active', 'promoted', 'archived']).optional(),
+    })
+    .strict()
+    .refine((v) => v.summary !== undefined || v.status !== undefined || v.tags !== undefined || v.context !== undefined, {
+      message: '请至少指定一项要更新的经验字段',
+    }),
+
+  mossBotMemoryLessonDelete: z
+    .object({
+      id: z.string().regex(/^les-[a-z0-9-]{1,32}$/, '经验编号无效'),
+      scope: z.enum(['global', 'project']).optional(),
+      projectId: z
+        .string()
+        .regex(/^[A-Za-z0-9_-]{1,128}$/, '项目编号无效')
+        .optional(),
+    })
+    .strict(),
+
+  mossBotMemoryProjectGet: z
+    .object({
+      projectId: z
+        .string()
+        .regex(/^[A-Za-z0-9_-]{1,128}$/, '项目编号无效')
+        .optional(),
+    })
+    .strict(),
+
+  mossBotMemorySummarySave: z
+    .object({
+      projectId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/, '项目编号无效'),
+      summary: z.string().max(4096),
+    })
+    .strict(),
+
+  mossBotBookmarksSetBuiltins: z
+    .object({
+      visibleBuiltins: z.array(z.enum(['library', 'host', 'model', 'memory', 'skills', 'templates', 'console'])).max(7),
+    })
+    .strict(),
+
+  mossBotBookmarkUpsert: z
+    .object({
+      id: z
+        .string()
+        .regex(/^bmk-[a-z0-9-]{1,32}$/, '书签编号无效')
+        .optional(),
+      kind: z.enum(['reminder', 'status', 'note', 'pinned-sticky']),
+      title: z.string().trim().min(1).max(24),
+      detail: z.string().max(1000).default(''),
+      tone: z.enum(['surface', 'accent', 'ok', 'warn', 'danger']).default('accent'),
+      dueHint: z.string().trim().max(16).optional(),
+      stickyId: z.string().trim().min(1).max(80).optional(),
+      boardId: z.string().trim().min(1).max(80).optional(),
+    })
+    .strict()
+    .refine((value) => value.kind !== 'pinned-sticky' || Boolean(value.stickyId && value.boardId), {
+      message: '钉选便利贴需要指定便利贴与画板编号',
+    }),
+
+  mossBotBookmarkRemove: z
+    .object({
+      id: z.string().regex(/^bmk-[a-z0-9-]{1,32}$/, '书签编号无效'),
+    })
+    .strict(),
+
+  mossBotResolveApproval: z
+    .object({
+      id: z.string().min(1).max(120),
+      decision: z.enum(['approve', 'reject']),
+    })
+    .strict(),
+
+  mossBotEventsSince: z
+    .object({
+      seq: z.number().int().min(0).default(0),
+    })
+    .strict(),
+
+  mossBotProjectGet: z
+    .object({
+      projectId: z.string().regex(/^[A-Za-z0-9_-]{1,75}$/, '项目编号无效'),
+      title: z.string().max(120).optional(),
+    })
+    .strict(),
+
+  mossBotProjectInit: z
+    .object({
+      projectId: z.string().regex(/^[A-Za-z0-9_-]{1,75}$/, '项目编号无效'),
+      title: z.string().max(120).optional(),
+      preset: z.enum(['paint', 'manga', 'lab', 'full', 'custom']).optional(),
+      packs: z
+        .array(z.enum(['core', 'studio', 'manga', 'compute', 'review']))
+        .max(5)
+        .optional(),
+    })
+    .strict(),
+
+  mossBotProjectPacksSet: z
+    .object({
+      projectId: z.string().regex(/^[A-Za-z0-9_-]{1,75}$/, '项目编号无效'),
+      preset: z.enum(['paint', 'manga', 'lab', 'full', 'custom']).optional(),
+      packs: z
+        .array(z.enum(['core', 'studio', 'manga', 'compute', 'review']))
+        .max(5)
+        .optional(),
+      title: z.string().max(120).optional(),
+    })
+    .strict()
+    .refine((value) => value.packs !== undefined || (value.preset !== undefined && value.preset !== 'custom'), {
+      message: '需要指定具体的工具集预设或模块列表',
+    }),
+
+  mossBotProjectFoldNow: z
+    .object({
+      projectId: z.string().regex(/^[A-Za-z0-9_-]{1,75}$/, '项目编号无效'),
+    })
+    .strict(),
+
+  mossBotProjectBoardAdd: z
+    .object({
+      projectId: z.string().regex(/^[A-Za-z0-9_-]{1,75}$/, '项目编号无效'),
+      title: z.string().trim().min(1).max(60),
+      projectTitle: z.string().max(120).optional(),
+    })
+    .strict(),
+
+  mossBotProjectBoardSelect: z
+    .object({
+      projectId: z.string().regex(/^[A-Za-z0-9_-]{1,75}$/, '项目编号无效'),
+      boardId: z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/, '画板编号无效'),
+    })
+    .strict(),
 }
 
 export type Schemas = typeof schemas

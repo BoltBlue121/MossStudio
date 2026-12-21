@@ -41,9 +41,11 @@ import {
   isLocalOnlyBundle,
   profileForBundle,
 } from '@shared/bundleFit'
+import { isSharedModelId } from '@shared/sharedModels'
 import { probeLocalEngineGpuCompatibility } from './engines'
 import { getTrainingHost } from './trainingHosts'
 import { cancelRemoteEngineJob, runRemoteEngineJob } from './remoteEngine'
+import { resolveRemoteBundleSource, resolveRemoteBundleTier, scanRemoteModels, type RemoteBundleSource } from './remoteModels'
 import { remoteAbsolute } from './ssh'
 import { connectWorkerHost, isWorkerDaemonHost } from './workerHostManager'
 import { runRemoteWorkerJob, cancelRemoteWorkerJob } from './remoteWorker'
@@ -1001,6 +1003,42 @@ async function scheduleEngineJob(input: StartEngineJobInput): Promise<JobRecord>
   }
 }
 
+const SSH_TRANSPORT_ERROR_RE =
+  /connection (?:closed|refused|reset)|timed out|\b(?:econn\w*|etimedout|enotfound|ehostunreach|enetunreach)\b|no route to host|could not resolve hostname|kex_exchange_identification|unreachable|banner exchange|broken pipe|permission denied\s*\((?:publickey|password|keyboard-interactive|gssapi-with-mic|hostbased)|permission denied,\s*please try again|authentication failed/i
+
+export function isSshTransportError(error: unknown): boolean {
+  const detail = error instanceof Error ? error.message : String(error)
+  return SSH_TRANSPORT_ERROR_RE.test(detail)
+}
+
+/**
+ * Build an accurate user-facing error when a remote SSH bundle cannot be resolved,
+ * distinguishing unreachable hosts from other scan failures, missing remote catalog bundles,
+ * and local-only models.
+ */
+export function describeRemoteBundleError(options: {
+  hostName: string
+  bundleName: string
+  scanError?: unknown
+  isFileBundle: boolean
+  isLocalOrShared: boolean
+}): string {
+  if (options.scanError !== undefined) {
+    const detail = options.scanError instanceof Error ? options.scanError.message : String(options.scanError)
+    if (isSshTransportError(options.scanError)) {
+      return `无法连接远端主机「${options.hostName}」，请检查 SSH 连接或重新粘贴新的 SSH 隧道地址：${detail}`
+    }
+    return `扫描远端主机「${options.hostName}」模型失败：${detail}`
+  }
+  if (options.isFileBundle && !options.isLocalOrShared) {
+    return `远端主机「${options.hostName}」尚未安装「${options.bundleName}」，请先在远端准备该模型或切换到已装模型`
+  }
+  if (options.isLocalOrShared) {
+    return `「${options.bundleName}」只能在这台电脑上运行，在其他电脑上请用官方模型`
+  }
+  return `远端主机「${options.hostName}」未找到「${options.bundleName}」`
+}
+
 async function startEngineJobNow(input: StartEngineJobInput, queuedJob?: JobRecord): Promise<JobRecord> {
   await loadJobs()
   const settings = getSettings()
@@ -1023,12 +1061,77 @@ async function startEngineJobNow(input: StartEngineJobInput, queuedJob?: JobReco
       throw codedError('E_MODEL', `「${name ?? input.modelBinding.bundleId}」${problem}，请换一个模型`)
     }
   }
-  if (input.hostId && input.modelBinding && !workerHost) {
-    // Another computer runs the model folder at its remote path; single files load only here.
+  let remoteBundle: RemoteBundleSource | null = null
+  let remoteTier = settings.mossInferTier
+  if (input.hostId && input.modelBinding && !workerHost && host?.kind === 'ssh') {
     const catalog = await getCatalog(settings)
     const bundle = catalog.bundles.find((item) => item.id === input.modelBinding!.bundleId)
-    if (bundle && !isRemoteWorkerBundleId(bundle.id) && isLocalOnlyBundle(bundle, catalog.models)) {
-      throw codedError('E_MODEL', `「${bundle.name}」只能在这台电脑上运行，在其他电脑上请用官方模型`)
+    if (bundle && !isRemoteWorkerBundleId(bundle.id)) {
+      modelBundle = bundle
+      remoteTier = resolveRemoteBundleTier(settings.mossInferTier, bundle, catalog.models)
+      let inventory: Awaited<ReturnType<typeof scanRemoteModels>> | null = null
+      let scanError: unknown
+      try {
+        inventory = await scanRemoteModels(host, catalog)
+      } catch (error) {
+        scanError = error
+      }
+      if (scanError !== undefined && !input.remoteModelPath?.trim()) {
+        throw codedError(
+          'E_REMOTE',
+          describeRemoteBundleError({
+            hostName: host.name,
+            bundleName: bundle.name,
+            scanError,
+            isFileBundle: false,
+            isLocalOrShared: false,
+          }),
+        )
+      }
+      if (inventory) {
+        remoteBundle = await resolveRemoteBundleSource(host, bundle, catalog.models, inventory)
+      }
+      if (!remoteBundle) {
+        const fileBundle = isFileBundle(bundle, catalog.models)
+        const isLocalOrShared = Object.values(bundle.components).some(
+          (id) => isSharedModelId(id) || catalog.models.find((entry) => entry.id === id)?.provider === 'local',
+        )
+        const localOnly = isLocalOnlyBundle(bundle, catalog.models)
+        if (inventory && fileBundle && !isLocalOrShared) {
+          throw codedError(
+            'E_MODEL',
+            describeRemoteBundleError({
+              hostName: host.name,
+              bundleName: bundle.name,
+              isFileBundle: true,
+              isLocalOrShared: false,
+            }),
+          )
+        }
+        if (localOnly) {
+          if (scanError !== undefined && isSshTransportError(scanError)) {
+            throw codedError(
+              'E_REMOTE',
+              describeRemoteBundleError({
+                hostName: host.name,
+                bundleName: bundle.name,
+                scanError,
+                isFileBundle: false,
+                isLocalOrShared: false,
+              }),
+            )
+          }
+          throw codedError(
+            'E_MODEL',
+            describeRemoteBundleError({
+              hostName: host.name,
+              bundleName: bundle.name,
+              isFileBundle: false,
+              isLocalOrShared: true,
+            }),
+          )
+        }
+      }
     }
   }
   if (!input.hostId) {
@@ -1106,7 +1209,7 @@ async function startEngineJobNow(input: StartEngineJobInput, queuedJob?: JobReco
       ? input.modelBinding.bundleId.slice('remote-worker:'.length)
       : undefined
     if (workerId && !isWorkerDaemonHost(host)) throw codedError('E_WORKER_CONFIG', '所选主机不是远端服务')
-    if (!workerHost && !input.remoteModelPath?.trim()) throw new Error('远端模型路径未配置')
+    if (!workerHost && !remoteBundle && !input.remoteModelPath?.trim()) throw new Error('远端模型路径未配置')
     const outputRoot = workerHost ? '' : await remoteAbsolute(host, host.outputRoot ?? '~/.mossstudio/outputs')
     const remoteOutput = `${outputRoot.replace(/\/$/, '')}/${Date.now().toString(36)}-${randomUUID().slice(0, 6)}.png`
     const localOutput = join(paths.outputs(), `${channelSafe(host.id)}-${Date.now().toString(36)}.png`)
@@ -1212,12 +1315,15 @@ async function startEngineJobNow(input: StartEngineJobInput, queuedJob?: JobReco
       host,
       {
         engineRoot: host.engineRoot,
-        model: input.remoteModelPath!,
+        model: remoteBundle?.model ?? input.remoteModelPath!,
+        ditFile: remoteBundle?.ditFile,
+        textEncoderFile: remoteBundle?.textEncoderFile,
+        vaeFile: remoteBundle?.vaeFile,
         output: remoteOutput,
         localOutput,
         params,
         mode: settings.mossInferMemoryMode,
-        tier: settings.mossInferTier,
+        tier: remoteTier,
         device: input.deviceId?.startsWith('cuda:') ? Number(input.deviceId.slice(5)) : undefined,
         jobId: job.id,
       },

@@ -53,6 +53,7 @@ import {
   withUpscaleSize,
 } from './nodes'
 import { withDescription } from './prompt'
+import type { Rect } from './boardLayout'
 import { deriveReadiness, isWorkerRun, resolveBundle } from './readiness'
 import {
   boardCanvases,
@@ -90,6 +91,8 @@ export interface StudioCapabilityDeps {
   settings: Settings | null
   update: UpdaterState | null
   remoteHost: ManagedHost | null
+  /** True when the selected catalog bundle is completely installed on the picked pure-SSH host. */
+  remoteBundleInstalled?: boolean
   boardFeatures: EngineFeatures | null | undefined
   controlAdapters: readonly ControlAdapterEntry[]
   controlAdaptersLoaded: boolean
@@ -99,6 +102,10 @@ export interface StudioCapabilityDeps {
   problems: () => string[]
   /** The SSH hosts 运行位置 offers (loaded while the 远程主机 feature is on). */
   remoteHosts?: readonly ManagedHost[]
+  /** Reload SSH hosts on demand when a just-saved host is not in the cached list yet. */
+  refreshRemoteHosts?: () => Promise<readonly ManagedHost[]>
+  /** Extra occupied board rects (e.g. Bot sticky cards) so new cards avoid them. */
+  extraOccupied?: () => readonly Rect[]
   /** Switch 运行位置: `local` for this computer, else a host id from `remoteHosts`. */
   selectRemoteHost?: (hostId: string) => void
 }
@@ -197,6 +204,7 @@ export function registerStudioCapabilities(
       remote: deps.remoteHost
         ? { name: deps.remoteHost.name, modelPath: deps.remoteHost.modelPath, remoteBackend: deps.remoteHost.remoteBackend }
         : null,
+      remoteBundleInstalled: deps.remoteBundleInstalled,
       inputBlockers,
       update: deps.update,
       features,
@@ -248,12 +256,17 @@ export function registerStudioCapabilities(
             throw new CapabilityFailure(`模型库里没有这个模型：${modelBundleId}`)
           }
           const base = settingsFrom(current())
-          let created = createLayoutCanvas(project.canvasesRef.current, {
-            ...base,
-            ...(width !== undefined ? { width: clampDimension(width, base.width) } : {}),
-            ...(height !== undefined ? { height: clampDimension(height, base.height) } : {}),
-            ...(modelBundleId ? { modelBundleId } : {}),
-          })
+          let created = createLayoutCanvas(
+            project.canvasesRef.current,
+            {
+              ...base,
+              ...(width !== undefined ? { width: clampDimension(width, base.width) } : {}),
+              ...(height !== undefined ? { height: clampDimension(height, base.height) } : {}),
+              ...(modelBundleId ? { modelBundleId } : {}),
+            },
+            undefined,
+            getDeps().extraOccupied?.(),
+          )
           if (title) created = { ...created, title }
           if (prompt !== undefined) created = withDescription(created, prompt)
           project.setCanvases([...project.canvasesRef.current, created])
@@ -264,14 +277,14 @@ export function registerStudioCapabilities(
           const { project } = getDeps()
           const source = findCanvas(canvasId)
           if (source.kind === 'image' || source.kind === 'style') throw new CapabilityFailure('只有画面或生成结果可以复制为新画面')
-          const copy = copyAsLayout(source, project.canvasesRef.current)
+          const copy = copyAsLayout(source, project.canvasesRef.current, undefined, getDeps().extraOccupied?.())
           project.setCanvases([...project.canvasesRef.current, copy])
           if (select) project.select(copy.id)
           return { id: copy.id, title: copy.title, sourceId: source.id }
         }),
         'studio.cards.create_style': studio<'studio.cards.create_style'>(({ title, prompt, adapters, select = false }) => {
           const { project } = getDeps()
-          let created = createStyleCanvas(project.canvasesRef.current)
+          let created = createStyleCanvas(project.canvasesRef.current, { extraOccupied: getDeps().extraOccupied?.() })
           if (title) created = { ...created, title }
           if (prompt !== undefined) created = withDescription(created, prompt)
           if (adapters) created = { ...created, adapters: normalizeCanvasAdapters(adapters) }
@@ -286,7 +299,10 @@ export function registerStudioCapabilities(
           if (!givesPicture(source, canvases)) throw new CapabilityFailure('这张卡片还没有可用的图片，不能放大')
           const problem = upscaleProblem(canvases, pictureLink(canvases, { canvasId: sourceCanvasId }))
           if (problem) throw new CapabilityFailure(problem)
-          const built = upscaleFromPicture(canvases, sourceCanvasId, { fallback: settingsFrom(current()) })
+          const built = upscaleFromPicture(canvases, sourceCanvasId, {
+            fallback: settingsFrom(current()),
+            extraOccupied: getDeps().extraOccupied?.(),
+          })
           if (!built) throw new CapabilityFailure('这张图片无法创建放大节点')
           let created = built.created
           if (scale !== undefined) created = withUpscaleScale(created, scale, built.canvases)
@@ -584,17 +600,20 @@ export function registerStudioCapabilities(
         'studio.projects.open': app<'studio.projects.open'>(async ({ id }) => {
           const { project } = getDeps()
           if (!project.openProject) throw new CapabilityFailure('当前环境不支持切换项目')
-          await project.openProject(id)
+          const opened = await project.openProject(id)
+          if (opened === false) throw new CapabilityFailure('无法打开项目：请先保存当前项目或检查项目是否存在')
           return { opened: id }
         }),
         'studio.projects.create': app<'studio.projects.create'>(async ({ name }) => {
           const { project } = getDeps()
           if (!project.newProject) throw new CapabilityFailure('当前环境不支持新建项目')
-          await project.newProject()
+          const created = await project.newProject()
+          if (created === false) throw new CapabilityFailure('当前项目的改动尚未保存，已取消新建项目')
           if (name) getDeps().project.rename?.(name)
           const saved = (await getDeps().project.saveNow?.()) ?? null
+          if (!saved) throw new CapabilityFailure('新建项目没有保存成功，请稍后再试')
           const live = getDeps().project
-          return { created: true, id: saved?.id ?? live.projectId, name: name ?? live.projectName }
+          return { created: true, id: saved.id, name: name ?? live.projectName }
         }),
         'studio.projects.rename': app<'studio.projects.rename'>(({ name }) => {
           const { project } = getDeps()
@@ -606,7 +625,8 @@ export function registerStudioCapabilities(
           const { project } = getDeps()
           if (!project.saveNow) throw new CapabilityFailure('当前环境不支持立即保存')
           const saved = await project.saveNow()
-          return { saved: Boolean(saved), id: saved?.id ?? project.projectId, updatedAt: saved?.updatedAt ?? null }
+          if (!saved) throw new CapabilityFailure('项目没有保存成功，请稍后再试')
+          return { saved: true, id: saved.id, updatedAt: saved.updatedAt ?? null }
         }),
         'studio.projects.import_image': app<'studio.projects.import_image'>(async ({ path, select = true }, context) => {
           const deps = getDeps()
@@ -640,14 +660,19 @@ export function registerStudioCapabilities(
   if (host.registry.getAction(REMOTE_HOSTS_SELECT)?.descriptor.packId === REMOTE_HOSTS_PACK) {
     disposers.push(
       host.registerPackHandlers(REMOTE_HOSTS_PACK, {
-        [REMOTE_HOSTS_SELECT]: (args) => {
+        [REMOTE_HOSTS_SELECT]: async (args) => {
           const deps = getDeps()
           const hostId = typeof args.hostId === 'string' ? args.hostId.trim() : ''
           if (!hostId) throw new CapabilityFailure(`请提供 hostId：「${LOCAL_HOST_ID}」表示本机，或远程主机的 id`)
           if (!deps.selectRemoteHost) throw new CapabilityFailure('当前环境不支持切换运行位置')
           if (hostId !== LOCAL_HOST_ID) {
             if (deps.settings?.remoteHostsEnabled !== true) throw new CapabilityFailure('远程主机功能还没打开，请先在设置里开启')
-            if (!deps.remoteHosts?.some((item) => item.id === hostId)) {
+            let found = deps.remoteHosts?.some((item) => item.id === hostId) === true
+            if (!found && deps.refreshRemoteHosts) {
+              const refreshed = await deps.refreshRemoteHosts()
+              found = refreshed.some((item) => item.id === hostId)
+            }
+            if (!found) {
               throw new CapabilityFailure(`没有这个远程主机：${hostId}`)
             }
           }

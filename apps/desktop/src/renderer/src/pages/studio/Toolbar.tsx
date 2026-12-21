@@ -1,4 +1,5 @@
 import {
+  Bot,
   Brush,
   Eraser,
   FlipHorizontal2,
@@ -69,6 +70,7 @@ export function Toolbar({
   minimap,
   onMinimap,
   history,
+  botMode = false,
 }: {
   tool: BoardTool
   onTool: (tool: BoardTool) => void
@@ -79,6 +81,7 @@ export function Toolbar({
   minimap: boolean
   onMinimap: (on: boolean) => void
   history: BoardHistoryControls
+  botMode?: boolean
 }): React.JSX.Element {
   const keys = historyKeys()
   return (
@@ -86,7 +89,10 @@ export function Toolbar({
       role="toolbar"
       aria-label="画布工具"
       data-board-ui
-      className="absolute left-1/2 top-4 z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-[10px] bg-raised p-1 shadow-float"
+      className={cn(
+        'absolute left-1/2 z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-[10px] bg-raised p-1 shadow-float',
+        botMode ? 'top-12' : 'top-4',
+      )}
     >
       {toolHub}
       {TOOLS.map((item) => (
@@ -131,15 +137,17 @@ export function Toolbar({
   )
 }
 
-/** A selected 画面's tool on the card: 遮罩. Boxes are drawn straight on its face; 描图 is in the card's menu. */
+/** A selected 画面's tool on the card: 遮罩 (and quick Bot reference in Bot mode). */
 export function CardToolbar({
   tool,
   onTool,
   mask,
+  onSendToBot,
 }: {
   tool: BoardTool
   onTool: (tool: BoardTool) => void
   mask: MaskToolState
+  onSendToBot?: () => void
 }): React.JSX.Element {
   return (
     <div
@@ -159,6 +167,12 @@ export function CardToolbar({
         <Brush className="size-4" strokeWidth={1.6} />
         遮罩
       </ToolButton>
+      {onSendToBot ? (
+        <ToolButton aria-label="发给 Bot" title="把这张画面引用发给右侧 Moss Bot" onClick={onSendToBot} data-card-send-to-bot>
+          <Bot className="size-4" strokeWidth={1.6} />
+          发给 Bot
+        </ToolButton>
+      ) : null}
     </div>
   )
 }
@@ -170,19 +184,24 @@ export function MaskBar({
   onClear,
   onInvert,
   onDone,
+  botMode = false,
 }: {
   brush: MaskBrush
   onBrush: (brush: MaskBrush) => void
   onClear: () => void
   onInvert: () => void
   onDone: () => void
+  botMode?: boolean
 }): React.JSX.Element {
   return (
     <div
       role="toolbar"
       aria-label="遮罩工具"
       data-board-ui
-      className="absolute left-1/2 top-[64px] z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-[10px] bg-raised p-1 shadow-float"
+      className={cn(
+        'absolute left-1/2 z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-[10px] bg-raised p-1 shadow-float',
+        botMode ? 'top-[96px]' : 'top-[64px]',
+      )}
     >
       <ToolButton
         on={brush.mode === 'paint'}
