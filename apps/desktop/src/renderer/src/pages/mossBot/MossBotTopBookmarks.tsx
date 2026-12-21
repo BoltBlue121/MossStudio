@@ -1,4 +1,4 @@
-import { BookMarked, Bookmark, Brain, Cpu, LayoutGrid, Pin, Plus, SlidersHorizontal, Box } from 'lucide-react'
+import { BookMarked, Bookmark, Brain, Cpu, FolderOpen, LayoutGrid, Pin, Plus, SlidersHorizontal, Box } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { MossBotBookmarkBuiltinId, MossBotBookmarkItem, MossBotStickyTone } from '@shared/mossBot'
 import { Popover } from '../../components/common/Popover'
@@ -13,6 +13,7 @@ export interface MossBotTopBookmarksProps {
   hostLabel: string
   hostStatus: 'ok' | 'warn' | 'error'
   modelLabel: string
+  libraryCount?: number
   memoryCount: number
   enabledSkillCount: number
   visibleTemplateCount: number
@@ -35,6 +36,15 @@ interface BuiltinDef {
 }
 
 const BUILTIN_DEFS: readonly BuiltinDef[] = [
+  {
+    id: 'library',
+    ariaLabel: '项目资料库',
+    shortLabel: '资料库',
+    switchLabel: '资料库',
+    ribbon: 'bg-accent',
+    activeBg: 'bg-accent-soft',
+    Icon: FolderOpen,
+  },
   {
     id: 'host',
     ariaLabel: '算力与运行机器',
@@ -123,6 +133,7 @@ export function MossBotTopBookmarks({
   hostLabel,
   hostStatus,
   modelLabel,
+  libraryCount = 1,
   memoryCount,
   enabledSkillCount,
   visibleTemplateCount,
@@ -142,8 +153,8 @@ export function MossBotTopBookmarks({
     if (!el) return
     const update = (width: number): void => {
       if (width <= 0) return
-      // Reserve 16px horizontal padding + 48px for `+` / `+N` manager button; ~88px per compact peeking tab.
-      setCapacity(Math.max(0, Math.floor((Math.floor(width) - 16 - 48) / 88)))
+      // Reserve 16px horizontal padding + 44px for `+` / `+N` manager button; ~76px per compact peeking tab.
+      setCapacity(Math.max(0, Math.floor((Math.floor(width) - 16 - 44) / 76)))
     }
     update(el.getBoundingClientRect().width)
     if (typeof ResizeObserver === 'undefined') return
@@ -157,6 +168,8 @@ export function MossBotTopBookmarks({
 
   const metaForBuiltin = (id: MossBotBookmarkBuiltinId): string => {
     switch (id) {
+      case 'library':
+        return String(libraryCount)
       case 'host':
         return hostLabel
       case 'model':

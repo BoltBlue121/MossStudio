@@ -1489,10 +1489,13 @@ const cases = {
 
   mossBotBookmarksSetBuiltins: {
     valid: { visibleBuiltins: ['host', 'memory', 'console'] },
-    accepts: { empty: { visibleBuiltins: [] }, all: { visibleBuiltins: ['host', 'model', 'memory', 'skills', 'templates', 'console'] } },
+    accepts: {
+      empty: { visibleBuiltins: [] },
+      all: { visibleBuiltins: ['library', 'host', 'model', 'memory', 'skills', 'templates', 'console'] },
+    },
     rejects: {
       unknown: { visibleBuiltins: ['bogus'] },
-      tooMany: { visibleBuiltins: ['host', 'model', 'memory', 'skills', 'templates', 'console', 'host'] },
+      tooMany: { visibleBuiltins: ['library', 'host', 'model', 'memory', 'skills', 'templates', 'console', 'host'] },
       extra: { visibleBuiltins: ['host'], extra: true },
     },
   },
@@ -1546,7 +1549,12 @@ const cases = {
   mossBotProjectPacksSet: {
     valid: { projectId: 'proj_1', preset: 'lab' },
     accepts: { packs: { projectId: 'proj_1', packs: ['core', 'studio', 'compute'] } },
-    rejects: { badPack: { projectId: 'proj_1', packs: ['evil'] }, extra: { projectId: 'proj_1', extra: true } },
+    rejects: {
+      badPack: { projectId: 'proj_1', packs: ['evil'] },
+      customWithoutPacks: { projectId: 'proj_1', preset: 'custom' },
+      neither: { projectId: 'proj_1' },
+      extra: { projectId: 'proj_1', extra: true },
+    },
   },
 
   mossBotProjectFoldNow: {

@@ -559,6 +559,20 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     await expect.poll(() => app.calls('moss-bot:thinking-set').then((c) => c.at(-1))).toEqual({ level: 'high' })
     await expect.poll(() => modelBar.locator('[data-moss-bot-thinking-picker]').getAttribute('aria-label')).toBe('思考强度：高')
 
+    // Open Project Library (`资料库`) bookmark -> add sheet board -> toggle tool pack & fold -> check knowledge slot.
+    await page.locator('[data-bot-bookmark="library"]').click()
+    await page.locator('[data-left-panel="library"]').waitFor()
+    await page.getByLabel('新画板名称').fill('分镜草稿')
+    await page.locator('[data-library-board-add]').click()
+    await expect.poll(() => app.calls('moss-bot:project-board-add').then((c) => c.length)).toBe(1)
+    await page.locator('[data-library-tab="packs"]').click()
+    await page.locator('[data-library-pack-toggle="manga"]').click()
+    await expect.poll(() => app.calls('moss-bot:project-packs-set').then((c) => c.length)).toBe(1)
+    await page.locator('[data-library-fold-now]').click()
+    await expect.poll(() => app.calls('moss-bot:project-fold-now').then((c) => c.length)).toBe(1)
+    await page.locator('[data-library-tab="knowledge"]').click()
+    expect(await page.locator('[data-library-section="knowledge"]').textContent()).toContain('项目知识库（规划中）')
+
     // Toggle Maintenance Mode on -> dedicated isolated maintenance thread banner -> 1-click exit back to main chat.
     await page.locator('[data-moss-bot-self-edit-toggle]').click()
     await page.getByRole('dialog', { name: '开启维护模式？' }).getByRole('button', { name: '开启维护模式' }).click()
@@ -735,7 +749,17 @@ describe('Moss Bot visual rules', () => {
         await settle(page, 140)
         await expectVisualRules(page, `moss-bot skills panel · ${theme} · ${size.width}x${size.height}`)
 
-        await page.locator('[data-bot-bookmark="console"]').click()
+        await page.locator('[data-bot-bookmark="library"]').click()
+        await settle(page, 140)
+        await expectVisualRules(page, `moss-bot library panel · ${theme} · ${size.width}x${size.height}`)
+
+        const consoleTab = page.locator('[data-bot-bookmark="console"]')
+        if ((await consoleTab.count()) > 0) {
+          await consoleTab.click()
+        } else {
+          await page.locator('[data-bot-bookmarks-add]').click()
+          await page.locator('[data-bot-bookmark-overflow="console"]').click()
+        }
         await settle(page, 140)
         await expectVisualRules(page, `moss-bot console panel · ${theme} · ${size.width}x${size.height}`)
 

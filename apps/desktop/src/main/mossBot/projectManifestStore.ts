@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
-import type { MossBotProjectBoardEntry, MossBotProjectManifest } from '@shared/mossBot'
+import type { MossBotProjectBoardEntry, MossBotProjectManifest, MossBotProjectToolPackHistoryEntry } from '@shared/mossBot'
 import {
   ALL_TOOL_PACK_IDS,
   TOOL_PACK_PRESETS,
@@ -19,6 +19,8 @@ import { tryParseProjectIdFromBoardId, validateMemoryProjectId } from './memoryS
 const MAX_HISTORY = 20
 const MAX_BOARDS_PER_PROJECT = 50
 const VALID_PACK_SET = new Set<string>(ALL_TOOL_PACK_IDS)
+const BOARD_ID_RE = /^[a-zA-Z0-9_-]{1,80}$/
+const PROJECT_ID_RE = /^[A-Za-z0-9_-]{1,75}$/
 
 /** Serializes manifest writes so concurrent updates never race on atomicWrite temp files. */
 let manifestWriteChain: Promise<void> = Promise.resolve()
@@ -32,25 +34,38 @@ function withManifestLock<T>(fn: () => Promise<T>): Promise<T> {
   return next
 }
 
-export function projectThreadIdFor(projectId: string): string {
+function assertValidManifestProjectId(projectId: string): string {
   const safe = validateMemoryProjectId(projectId)
+  if (!PROJECT_ID_RE.test(safe)) {
+    throw codedError('E_PROJECT_ID', '项目编号长度不能超过 75 个字符')
+  }
+  return safe
+}
+
+function deterministicSessionUuid(projectId: string): string {
+  const hex = createHash('sha256').update(`moss-bot-session:${projectId}`).digest('hex')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`
+}
+
+export function projectThreadIdFor(projectId: string): string {
+  const safe = assertValidManifestProjectId(projectId)
   return `thp-${createHash('sha256').update(safe).digest('hex').slice(0, 12)}`
 }
 
 export function projectPrimaryBoardIdFor(projectId: string): string {
-  const safe = validateMemoryProjectId(projectId)
+  const safe = assertValidManifestProjectId(projectId)
   return `proj-${safe}`
 }
 
 function projectDir(projectId: string): string {
-  const safe = validateMemoryProjectId(projectId)
+  const safe = assertValidManifestProjectId(projectId)
   const dir = join(paths.mossBotProjects(), safe)
   mkdirSync(dir, { recursive: true })
   return dir
 }
 
 function manifestFile(projectId: string): string {
-  const safe = validateMemoryProjectId(projectId)
+  const safe = assertValidManifestProjectId(projectId)
   return join(paths.mossBotProjects(), safe, 'manifest.json')
 }
 
@@ -68,7 +83,7 @@ function makeDefaultManifest(
   packs?: readonly MossBotToolPackId[],
   preset?: MossBotToolPackPreset,
 ): MossBotProjectManifest {
-  const safe = validateMemoryProjectId(projectId)
+  const safe = assertValidManifestProjectId(projectId)
   const resolvedPacks = packs
     ? normalizeToolPacks(packs)
     : preset && preset !== 'custom'
@@ -96,7 +111,7 @@ function makeDefaultManifest(
     activeBoardId: primaryBoardId,
     session: {
       threadId: projectThreadIdFor(safe),
-      ompSessionId: randomUUID(),
+      ompSessionId: deterministicSessionUuid(safe),
     },
     memory: {
       l2: `memory/projects/${safe}`,
@@ -104,9 +119,23 @@ function makeDefaultManifest(
   }
 }
 
+function isValidHistoryEntry(value: unknown): value is MossBotProjectToolPackHistoryEntry {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const h = value as Record<string, unknown>
+  return typeof h.rev === 'number' && Number.isFinite(h.rev) && typeof h.at === 'string' && Array.isArray(h.add) && Array.isArray(h.remove)
+}
+
 function sanitizeManifest(raw: Partial<MossBotProjectManifest>, projectId: string): MossBotProjectManifest | null {
   if (!raw || raw.schemaVersion !== 1 || raw.projectId !== projectId) return null
   if (!raw.toolPacks || !Array.isArray(raw.toolPacks.locked)) return null
+  const expectedPrimary = projectPrimaryBoardIdFor(projectId)
+  if (
+    raw.primaryBoardId !== undefined &&
+    (typeof raw.primaryBoardId !== 'string' || !BOARD_ID_RE.test(raw.primaryBoardId) || raw.primaryBoardId !== expectedPrimary)
+  ) {
+    return null
+  }
+  const primaryBoardId = expectedPrimary
   const locked = normalizeToolPacks(raw.toolPacks.locked.filter((id): id is MossBotToolPackId => VALID_PACK_SET.has(String(id))))
   const pendingAdd = Array.isArray(raw.toolPacks.pending?.add)
     ? raw.toolPacks.pending.add.filter((id): id is MossBotToolPackId => VALID_PACK_SET.has(String(id)) && id !== 'core')
@@ -114,14 +143,12 @@ function sanitizeManifest(raw: Partial<MossBotProjectManifest>, projectId: strin
   const pendingRemove = Array.isArray(raw.toolPacks.pending?.remove)
     ? raw.toolPacks.pending.remove.filter((id): id is MossBotToolPackId => VALID_PACK_SET.has(String(id)) && id !== 'core')
     : []
-  const primaryBoardId =
-    typeof raw.primaryBoardId === 'string' && raw.primaryBoardId ? raw.primaryBoardId : projectPrimaryBoardIdFor(projectId)
   const rawBoards = Array.isArray(raw.boards) ? raw.boards : []
   const boards: MossBotProjectBoardEntry[] = rawBoards.filter(
     (b): b is MossBotProjectBoardEntry =>
       Boolean(b) &&
       typeof b.id === 'string' &&
-      /^[a-zA-Z0-9_-]{1,80}$/.test(b.id) &&
+      BOARD_ID_RE.test(b.id) &&
       typeof b.title === 'string' &&
       (b.kind === 'primary' || b.kind === 'sheet') &&
       typeof b.createdAt === 'string',
@@ -138,6 +165,7 @@ function sanitizeManifest(raw: Partial<MossBotProjectManifest>, projectId: strin
   const activeBoardId =
     typeof raw.activeBoardId === 'string' && boards.some((b) => b.id === raw.activeBoardId) ? raw.activeBoardId : primaryBoardId
   const effective = resolveEffectiveToolPacks({ locked, pendingAdd, pendingRemove })
+  const history = Array.isArray(raw.toolPacks.history) ? raw.toolPacks.history.filter(isValidHistoryEntry).slice(-MAX_HISTORY) : []
   return {
     schemaVersion: 1,
     projectId,
@@ -150,14 +178,17 @@ function sanitizeManifest(raw: Partial<MossBotProjectManifest>, projectId: strin
       pending: { add: pendingAdd, remove: pendingRemove },
       revision: typeof raw.toolPacks.revision === 'number' && raw.toolPacks.revision >= 1 ? raw.toolPacks.revision : 1,
       boundRevision: typeof raw.toolPacks.boundRevision === 'number' && raw.toolPacks.boundRevision >= 1 ? raw.toolPacks.boundRevision : 1,
-      history: Array.isArray(raw.toolPacks.history) ? raw.toolPacks.history.slice(-MAX_HISTORY) : [],
+      history,
     },
     boards,
     primaryBoardId,
     activeBoardId,
     session: {
       threadId: projectThreadIdFor(projectId),
-      ompSessionId: typeof raw.session?.ompSessionId === 'string' && raw.session.ompSessionId ? raw.session.ompSessionId : randomUUID(),
+      ompSessionId:
+        typeof raw.session?.ompSessionId === 'string' && raw.session.ompSessionId
+          ? raw.session.ompSessionId
+          : deterministicSessionUuid(projectId),
       ...(typeof raw.session?.headHash === 'string' ? { headHash: raw.session.headHash } : {}),
       ...(typeof raw.session?.lastFoldAt === 'string' ? { lastFoldAt: raw.session.lastFoldAt } : {}),
     },
@@ -165,8 +196,8 @@ function sanitizeManifest(raw: Partial<MossBotProjectManifest>, projectId: strin
   }
 }
 
-function readManifestSync(projectId: string, strict = false): MossBotProjectManifest | null {
-  const safe = validateMemoryProjectId(projectId)
+function readManifestSync(projectId: string, strict = true): MossBotProjectManifest | null {
+  const safe = assertValidManifestProjectId(projectId)
   const file = manifestFile(safe)
   if (!existsSync(file)) return null
   let rawText: string
@@ -174,8 +205,7 @@ function readManifestSync(projectId: string, strict = false): MossBotProjectMani
     rawText = readFileSync(file, 'utf8')
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
-    if (strict) throw codedError('E_PROJECT_MANIFEST_READ', '读取项目清单失败，已保留原文件')
-    return null
+    throw codedError('E_PROJECT_MANIFEST_READ', '读取项目清单失败，已保留原文件')
   }
   try {
     const parsed = JSON.parse(rawText) as Partial<MossBotProjectManifest>
@@ -199,10 +229,13 @@ async function saveManifest(manifest: MossBotProjectManifest): Promise<MossBotPr
   return next
 }
 
-/** Lazy-migrated read: returns persisted manifest or synthesizes a `full`-preset default in memory without writing. */
+/**
+ * Lazy-migrated read: returns persisted manifest or synthesizes a `full`-preset default ONLY on ENOENT.
+ * Fails closed (`E_PROJECT_MANIFEST_CORRUPT` / `E_PROJECT_MANIFEST_READ`) for damaged existing manifests.
+ */
 export function getProjectManifest(projectId: string, fallbackTitle = '主画板'): MossBotProjectManifest {
-  const safe = validateMemoryProjectId(projectId)
-  return readManifestSync(safe, false) ?? makeDefaultManifest(safe, fallbackTitle)
+  const safe = assertValidManifestProjectId(projectId)
+  return readManifestSync(safe, true) ?? makeDefaultManifest(safe, fallbackTitle)
 }
 
 export function listPersistedProjectManifests(): MossBotProjectManifest[] {
@@ -213,16 +246,25 @@ export function listPersistedProjectManifests(): MossBotProjectManifest[] {
     for (const entry of readdirSync(root, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue
       try {
-        const m = readManifestSync(entry.name, false)
+        const m = readManifestSync(entry.name, true)
         if (m) out.push(m)
       } catch {
-        // Skip invalid directory names without failing inventory.
+        // Skip invalid/corrupt manifest directories during global inventory.
       }
     }
   } catch {
     return []
   }
   return out
+}
+
+export function assertCanAddProjectBoard(projectId: string, fallbackTitle = '主画板'): MossBotProjectManifest {
+  const safe = assertValidManifestProjectId(projectId)
+  const current = readManifestSync(safe, true) ?? makeDefaultManifest(safe, fallbackTitle)
+  if (current.boards.length >= MAX_BOARDS_PER_PROJECT) {
+    throw codedError('E_PROJECT_BOARD_LIMIT', `单个项目最多保留 ${MAX_BOARDS_PER_PROJECT} 张便利贴画板`)
+  }
+  return current
 }
 
 /** Reverse-lookup owning Studio project ID from persisted manifests, falling back to legacy `proj-` board prefix. */
@@ -252,13 +294,16 @@ export function setProjectToolPacks(
   options: { packs?: readonly MossBotToolPackId[]; preset?: MossBotToolPackPreset; title?: string },
 ): Promise<{ manifest: MossBotProjectManifest; deltaText: string }> {
   return withManifestLock(async () => {
-    const safe = validateMemoryProjectId(projectId)
+    const safe = assertValidManifestProjectId(projectId)
+    const hasExplicitPacks = options.packs !== undefined
+    const hasConcretePreset = options.preset !== undefined && options.preset !== 'custom'
+    if (!hasExplicitPacks && !hasConcretePreset) {
+      throw codedError('E_INVALID_TOOL_PACKS', '需要指定具体的工具集预设或模块列表')
+    }
     const current = readManifestSync(safe, true) ?? makeDefaultManifest(safe, options.title || '主画板')
-    const rawTarget = options.packs
-      ? options.packs
-      : options.preset && options.preset !== 'custom'
-        ? TOOL_PACK_PRESETS[options.preset].packs
-        : current.toolPacks.locked
+    const rawTarget = hasExplicitPacks
+      ? options.packs!
+      : TOOL_PACK_PRESETS[options.preset! as Exclude<MossBotToolPackPreset, 'custom'>].packs
     const target = normalizeToolPacks(rawTarget)
     const lockedSet = new Set<MossBotToolPackId>(normalizeToolPacks(current.toolPacks.locked))
     const targetSet = new Set<MossBotToolPackId>(target)

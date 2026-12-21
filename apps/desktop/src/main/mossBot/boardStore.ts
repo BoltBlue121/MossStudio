@@ -348,6 +348,25 @@ export function createBoard(title: string): Promise<{ activeBoardId: string; boa
   })
 }
 
+export function deleteBoardFileIfExists(id: string): void {
+  try {
+    rmSync(boardFile(id), { force: true })
+  } catch {
+    // Best-effort cleanup of unpublished board files.
+  }
+}
+
+/** Ensure a board JSON file exists on disk without changing global `activeBoardId` or `index.json`. */
+export function ensureBoardFile(id: string, title = '主画板'): Promise<MossBotBoard> {
+  return withBoardLock(async () => {
+    const file = boardFile(id)
+    if (existsSync(file)) return loadBoardStrict(id, title)
+    const board = makeEmptyBoard(id, title)
+    await writeFileAtomic(file, JSON.stringify(board, null, 2))
+    return board
+  })
+}
+
 export function selectBoard(
   boardId: string,
   autoCreateTitle?: string,

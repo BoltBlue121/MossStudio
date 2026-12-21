@@ -1061,7 +1061,7 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
 
   it('persists global bookmarks with caps, dedupe, sanitization, corrupt-file preservation, and Bot permission matrix', async () => {
     // Default ENOENT returns default builtins without writing until mutated.
-    expect(listBookmarks().visibleBuiltins).toEqual(['host', 'memory', 'skills', 'templates', 'console'])
+    expect(listBookmarks().visibleBuiltins).toEqual(['library', 'host', 'memory', 'skills', 'templates', 'console'])
     expect(listBookmarks().items).toEqual([])
 
     // Control & bidi override characters are stripped cleanly.

@@ -9,6 +9,7 @@ import {
   expandDisabledToolPacks,
   normalizeToolPacks,
   resolveActionToolPack,
+  resolveEffectiveToolPacks,
   type MossBotToolPackId,
 } from '@shared/mossBotToolPacks'
 import { Events } from '@shared/channels'
@@ -121,6 +122,7 @@ const READ_ONLY_NATIVE_TOOLS = new Set<string>([
   'moss_bot_studio_settings_read',
   'moss_bot_remote_models_scan',
   'moss_bot_delegate_status',
+  'moss_pack_describe',
 ])
 
 const DEDUP_HINT =
@@ -594,6 +596,8 @@ export interface MossBotToolBridgeOptions {
   boardId?: string
   /** Optional fixed Studio project ID (prevents L2 memory scope drift inside project sessions). */
   studioProjectId?: string
+  /** Optional resolver mapping a board ID (incl. `pb-*` sheets) to its owning Studio project ID. */
+  resolveProjectId?: (boardId?: string | null) => string | undefined
   /** Optional dynamic getter so active project board switches update L2 memory scope without restarting OMP. */
   getBoardId?: () => string | undefined
   /** Optional active turn identifier so duplicate read-tool scans are deduplicated strictly within one turn. */
@@ -603,6 +607,8 @@ export interface MossBotToolBridgeOptions {
   /** Optional static or dynamic set of tool packs currently disabled at runtime (returns E_PACK_DISABLED). */
   disabledPacks?: readonly MossBotToolPackId[]
   getDisabledPacks?: () => ReadonlySet<MossBotToolPackId>
+  /** Optional dynamic getter returning currently effective packs (locked + pending.add - pending.remove) for gateway tools. */
+  getEffectivePacks?: () => ReadonlySet<MossBotToolPackId>
   /** Dynamic getter so tightening permission mode takes effect immediately on the next tool call. */
   getPermissionMode?: () => MossBotPermissionMode
   /** Dynamic getters for ephemeral session-scoped Edit Mode (never persisted or model-mutable). */
@@ -785,6 +791,32 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
     const raw = options.getDisabledPacks ? options.getDisabledPacks() : new Set<MossBotToolPackId>(options.disabledPacks ?? [])
     return expandDisabledToolPacks(raw)
   }
+  const getLiveEffectivePacks = (): ReadonlySet<MossBotToolPackId> => {
+    const disabled = getDisabledPacks()
+    const base = options.getEffectivePacks
+      ? new Set<MossBotToolPackId>(options.getEffectivePacks())
+      : new Set<MossBotToolPackId>(effectivePacks)
+    base.add('core')
+    for (const id of disabled) {
+      if (id !== 'core') base.delete(id)
+    }
+    if (base.has('manga') && !base.has('studio')) base.delete('manga')
+    return base
+  }
+  const nativePackDescribeSchema = z
+    .object({
+      packId: z.enum(['core', 'studio', 'manga', 'compute', 'review']).optional(),
+      actionId: z.string().trim().min(1).max(120).optional(),
+    })
+    .strict()
+  const nativePackInvokeSchema = z
+    .object({
+      actionId: z.string().trim().min(1).max(120),
+      args: z.record(z.string(), z.unknown()).optional(),
+    })
+    .strict()
+  // Keep unused import clean when resolveEffectiveToolPacks is referenced by gateway tests/helpers.
+  void resolveEffectiveToolPacks
   const requestApproval = options.requestApproval ?? capabilityApprovalQueue.requestApproval.bind(capabilityApprovalQueue)
   const allowed = new Set<string>(projected.actions.map((action) => action.id))
   // Strictly static head signature: permissionMode, skills, featureFlags, and boardId NEVER bust OMP prefix cache.
@@ -792,7 +824,8 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
   const capabilityDirectory = buildCapabilityDirectory(options.dispatcher, settings)
   const skillDirectory = buildSkillDirectoryPrompt(options.dispatcher)
   const getActiveBoardId = (): string | undefined => options.getBoardId?.() ?? options.boardId ?? listBoards().activeBoardId
-  const getActiveProjectId = (): string | undefined => options.studioProjectId ?? tryParseProjectIdFromBoardId(getActiveBoardId())
+  const getActiveProjectId = (): string | undefined =>
+    options.studioProjectId ?? (options.resolveProjectId ?? tryParseProjectIdFromBoardId)(getActiveBoardId())
   const resolveToolProjectScope = (
     requested?: 'global' | 'project',
   ): { scope: 'global' | 'project'; projectId?: string } | { error: string } => {
@@ -1095,6 +1128,153 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
   }))
 
   const nativeTools: OmpHostToolDef[] = [
+    {
+      name: 'moss_pack_describe',
+      label: '查询已生效工具集能力',
+      description: '查询当前项目已生效工具集（含热挂载的新增模块）下的 MossStudio 能力列表与参数 Schema。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          packId: { type: 'string', enum: ['core', 'studio', 'manga', 'compute', 'review'] },
+          actionId: { type: 'string' },
+        },
+      },
+      loadMode: 'essential',
+      execute: (args, ctx) => {
+        assertNotAborted(ctx.signal)
+        const parsed = nativePackDescribeSchema.parse(args)
+        const livePacks = getLiveEffectivePacks()
+        if (parsed.packId && !livePacks.has(parsed.packId)) {
+          return {
+            content: JSON.stringify({
+              ok: false,
+              code: 'E_PACK_DISABLED',
+              packId: parsed.packId,
+              error: `工具集「${parsed.packId}」当前未启用`,
+            }),
+            isError: true,
+          }
+        }
+        const actions = staticProjected.actions
+          .filter((a) => {
+            const owner = resolveActionToolPack(a.packId, a.id)
+            if (!owner || !livePacks.has(owner)) return false
+            if (parsed.packId && owner !== parsed.packId) return false
+            if (parsed.actionId && a.id !== parsed.actionId) return false
+            return true
+          })
+          .map((a) => ({
+            actionId: a.id,
+            packId: a.packId,
+            toolPack: resolveActionToolPack(a.packId, a.id),
+            title: a.title,
+            description: a.description,
+            input: a.input,
+          }))
+          .sort((a, b) => a.actionId.localeCompare(b.actionId))
+        if (parsed.actionId && actions.length === 0) {
+          const registered = options.dispatcher.registry.getAction(parsed.actionId)?.descriptor
+          const owner = registered ? resolveActionToolPack(registered.packId, registered.id) : null
+          return {
+            content: JSON.stringify({
+              ok: false,
+              code: owner && !livePacks.has(owner) ? 'E_PACK_DISABLED' : 'E_NOT_FOUND',
+              error:
+                owner && !livePacks.has(owner) ? `能力「${parsed.actionId}」所属工具集「${owner}」未启用` : `未找到能力 ${parsed.actionId}`,
+            }),
+            isError: true,
+          }
+        }
+        return JSON.stringify({ ok: true, effectivePacks: [...livePacks], actions })
+      },
+    },
+    {
+      name: 'moss_pack_invoke',
+      label: '调用热挂载工具集能力',
+      description: '通过统一网关调用当前项目已生效工具集（含热挂载的新增模块）下的 MossStudio 能力，沿用同一权限、确认卡与审计链路。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['actionId'],
+        properties: {
+          actionId: { type: 'string' },
+          args: { type: 'object' },
+        },
+      },
+      loadMode: 'essential',
+      execute: async (args, ctx) => {
+        assertNotAborted(ctx.signal)
+        const parsed = nativePackInvokeSchema.parse(args)
+        const registered = options.dispatcher.registry.getAction(parsed.actionId)?.descriptor
+        if (!registered || EXCLUDED_PACKS.includes(registered.packId)) {
+          return {
+            content: JSON.stringify({ ok: false, code: 'E_NOT_FOUND', error: `未找到可调用能力 ${parsed.actionId}` }),
+            isError: true,
+          }
+        }
+        const owner = resolveActionToolPack(registered.packId, registered.id)
+        const livePacks = getLiveEffectivePacks()
+        if (!owner || !livePacks.has(owner)) {
+          return {
+            content: JSON.stringify({
+              ok: false,
+              code: 'E_PACK_DISABLED',
+              packId: owner ?? undefined,
+              error: `工具集「${owner ?? registered.packId}」当前未启用，如需调用请先在项目工具集中启用`,
+            }),
+            isError: true,
+          }
+        }
+        const livePack = options.dispatcher.registry.getPack(registered.packId)
+        if (livePack?.featureFlag && (getSettings() as unknown as Record<string, unknown>)[livePack.featureFlag] !== true) {
+          const hint = FEATURE_FLAG_HINTS[livePack.featureFlag]
+          return {
+            content: JSON.stringify({
+              ok: false,
+              code: 'E_FEATURE_OFF',
+              error: `功能「${hint?.name ?? livePack.title}」当前关闭，请提示用户在「${hint?.toggle ?? '设置 › 功能'}」开启`,
+            }),
+            isError: true,
+          }
+        }
+        const perm = getPermissionMode()
+        const mutating = isMutatingEffects(registered.effects)
+        const callArgs = parsed.args ?? {}
+        if (perm === 'confirm' && mutating && registered.policyFloor === 'auto') {
+          const valid = options.dispatcher.registry.validateInput(registered.id, callArgs)
+          if (!valid.ok) return { content: JSON.stringify({ error: valid.error }), isError: true }
+          const summary = options.dispatcher.registry.summarizeAction(registered.id, valid.data)
+          const approved = await requestApproval(
+            {
+              actionId: registered.id,
+              packId: registered.packId,
+              title: registered.title,
+              summary,
+              argsPreview: JSON.stringify(valid.data).slice(0, 2000),
+              source: 'moss-bot',
+            },
+            ctx.signal,
+          )
+          if (!approved || ctx.signal.aborted) {
+            return { content: JSON.stringify({ ok: false, error: '操作未获批准', requiresApproval: true }), isError: true }
+          }
+        }
+        const result = await options.dispatcher.execute({
+          callId: ctx.toolCallId,
+          name: registered.id,
+          arguments: callArgs,
+          mode: perm === 'plan' ? 'advanced' : 'auto',
+          readOnly: perm === 'readonly',
+          source: 'moss-bot',
+          conversationId: options.threadId,
+          allowed: new Set([registered.id]),
+          signal: ctx.signal,
+          runInRenderer: options.runInRenderer,
+        })
+        return { content: result.content, isError: !result.ok }
+      },
+    },
     {
       name: 'moss_bot_board_inspect',
       label: '查看便利贴画板',
@@ -2620,7 +2800,10 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
   }
 
   const scopedNativeTools = nativeTools.filter((tool) => {
-    if (isMaintenance) return !CREATIVE_ONLY_NATIVE_NAMES.has(tool.name)
+    if (isMaintenance) {
+      if (tool.name === 'moss_pack_describe' || tool.name === 'moss_pack_invoke') return false
+      return !CREATIVE_ONLY_NATIVE_NAMES.has(tool.name)
+    }
     if (SELF_EDIT_TOOL_NAMES.has(tool.name)) return false
     if (OPS_SHARED_TOOL_NAMES.has(tool.name) && options.role !== 'concierge') return false
     if (WORKER_ALLOWED_OPS_READ_NAMES.has(tool.name) && options.role !== 'concierge' && options.role !== 'worker') return false

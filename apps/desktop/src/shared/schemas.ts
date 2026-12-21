@@ -1474,7 +1474,7 @@ export const schemas = {
 
   mossBotBookmarksSetBuiltins: z
     .object({
-      visibleBuiltins: z.array(z.enum(['host', 'model', 'memory', 'skills', 'templates', 'console'])).max(6),
+      visibleBuiltins: z.array(z.enum(['library', 'host', 'model', 'memory', 'skills', 'templates', 'console'])).max(7),
     })
     .strict(),
 
@@ -1518,14 +1518,14 @@ export const schemas = {
 
   mossBotProjectGet: z
     .object({
-      projectId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/, '项目编号无效'),
+      projectId: z.string().regex(/^[A-Za-z0-9_-]{1,75}$/, '项目编号无效'),
       title: z.string().max(120).optional(),
     })
     .strict(),
 
   mossBotProjectInit: z
     .object({
-      projectId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/, '项目编号无效'),
+      projectId: z.string().regex(/^[A-Za-z0-9_-]{1,75}$/, '项目编号无效'),
       title: z.string().max(120).optional(),
       preset: z.enum(['paint', 'manga', 'lab', 'full', 'custom']).optional(),
       packs: z
@@ -1537,7 +1537,7 @@ export const schemas = {
 
   mossBotProjectPacksSet: z
     .object({
-      projectId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/, '项目编号无效'),
+      projectId: z.string().regex(/^[A-Za-z0-9_-]{1,75}$/, '项目编号无效'),
       preset: z.enum(['paint', 'manga', 'lab', 'full', 'custom']).optional(),
       packs: z
         .array(z.enum(['core', 'studio', 'manga', 'compute', 'review']))
@@ -1545,17 +1545,20 @@ export const schemas = {
         .optional(),
       title: z.string().max(120).optional(),
     })
-    .strict(),
+    .strict()
+    .refine((value) => value.packs !== undefined || (value.preset !== undefined && value.preset !== 'custom'), {
+      message: '需要指定具体的工具集预设或模块列表',
+    }),
 
   mossBotProjectFoldNow: z
     .object({
-      projectId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/, '项目编号无效'),
+      projectId: z.string().regex(/^[A-Za-z0-9_-]{1,75}$/, '项目编号无效'),
     })
     .strict(),
 
   mossBotProjectBoardAdd: z
     .object({
-      projectId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/, '项目编号无效'),
+      projectId: z.string().regex(/^[A-Za-z0-9_-]{1,75}$/, '项目编号无效'),
       title: z.string().trim().min(1).max(60),
       projectTitle: z.string().max(120).optional(),
     })
@@ -1563,7 +1566,7 @@ export const schemas = {
 
   mossBotProjectBoardSelect: z
     .object({
-      projectId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/, '项目编号无效'),
+      projectId: z.string().regex(/^[A-Za-z0-9_-]{1,75}$/, '项目编号无效'),
       boardId: z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/, '画板编号无效'),
     })
     .strict(),

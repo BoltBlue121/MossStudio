@@ -86,14 +86,21 @@ export interface MossBotStickyTemplateField {
 }
 
 export type MossBotStickyTemplateCategory = 'studio' | 'bot' | 'custom'
-export type MossBotManagementPanel = 'memory' | 'skills' | 'templates' | 'console'
+export type MossBotManagementPanel = 'library' | 'memory' | 'skills' | 'templates' | 'console'
 export type MossBotFeatureFlag = 'externalImageEditEnabled' | 'gbcEnabled' | 'trainingEnabled' | 'remoteHostsEnabled'
 
-export type MossBotBookmarkBuiltinId = 'host' | 'model' | 'memory' | 'skills' | 'templates' | 'console'
+export type MossBotBookmarkBuiltinId = 'library' | 'host' | 'model' | 'memory' | 'skills' | 'templates' | 'console'
 export type MossBotBookmarkKind = 'reminder' | 'status' | 'note' | 'pinned-sticky'
 export type MossBotBookmarkSource = 'bot' | 'user'
 
-export const DEFAULT_VISIBLE_BOOKMARK_BUILTINS: readonly MossBotBookmarkBuiltinId[] = ['host', 'memory', 'skills', 'templates', 'console']
+export const DEFAULT_VISIBLE_BOOKMARK_BUILTINS: readonly MossBotBookmarkBuiltinId[] = [
+  'library',
+  'host',
+  'memory',
+  'skills',
+  'templates',
+  'console',
+]
 
 export const MAX_BOOKMARK_ITEMS = 16
 export const MAX_BOT_BOOKMARK_ITEMS = 8

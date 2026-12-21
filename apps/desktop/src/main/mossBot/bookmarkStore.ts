@@ -15,7 +15,7 @@ import { codedError } from '../lib/codedError'
 import { paths } from '../lib/paths'
 import { pushMossBotEvent } from './stateStore'
 
-const VALID_BUILTINS = new Set<MossBotBookmarkBuiltinId>(['host', 'model', 'memory', 'skills', 'templates', 'console'])
+const VALID_BUILTINS = new Set<MossBotBookmarkBuiltinId>(['library', 'host', 'model', 'memory', 'skills', 'templates', 'console'])
 const VALID_KINDS = new Set<MossBotBookmarkKind>(['reminder', 'status', 'note', 'pinned-sticky'])
 const VALID_TONES = new Set<MossBotStickyTone>(['surface', 'accent', 'ok', 'warn', 'danger'])
 const ID_PATTERN = /^bmk-[a-z0-9-]{1,32}$/

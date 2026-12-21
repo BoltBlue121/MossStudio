@@ -234,7 +234,7 @@ export interface BotBoardWorldProps {
   stickiesVisible?: boolean
   recentlyUpdatedIds?: ReadonlySet<string>
   /** Live reactive summaries for the 4 Bot management index cards. */
-  liveSummaries?: Partial<Record<'memory' | 'skills' | 'templates' | 'console', StickyLiveSummary>>
+  liveSummaries?: Partial<Record<'library' | 'memory' | 'skills' | 'templates' | 'console', StickyLiveSummary>>
   onSelectCard: (id: string | null) => void
   onStartOrToggleLink: (cardId: string) => void
   onUpsertCard: (card: Partial<MossBotStickyCard>) => void

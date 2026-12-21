@@ -299,4 +299,65 @@ describe('Moss Bot tool packs & cache-stable prefix head', () => {
     expect(coldEmpty.block).toContain('<memory_sync>')
     expect(coldEmpty.block).toContain('当前记忆已清空')
   })
+
+  it('supports hot-mounted packs via moss_pack_describe and moss_pack_invoke while isolating maintenance', async () => {
+    const dispatcher = createBuiltinMainDispatcher()
+    const effective = new Set<'core' | 'studio' | 'compute'>(['core', 'studio'])
+    const built = buildMossBotTools({
+      dispatcher,
+      threadId: 'thp-demo',
+      role: 'concierge',
+      packs: ['core', 'studio'],
+      getEffectivePacks: () => effective,
+      getPermissionMode: () => 'auto',
+      runInRenderer: vi.fn(async () => ({ ok: true, content: '{}' })),
+      onBoardChanged: vi.fn(),
+      onMemoryChanged: vi.fn(),
+    })
+    const ctx = () => ({ toolCallId: 'gw-1', signal: new AbortController().signal, sendUpdate: () => undefined })
+    const describeTool = built.tools.find((t) => t.name === 'moss_pack_describe')!
+    const invokeTool = built.tools.find((t) => t.name === 'moss_pack_invoke')!
+    expect(describeTool).toBeDefined()
+    expect(invokeTool).toBeDefined()
+
+    // While `compute` is NOT yet active, describe & invoke refuse with E_PACK_DISABLED.
+    const blockedDesc = (await describeTool.execute({ packId: 'compute' }, ctx())) as { content: string; isError?: boolean }
+    expect(blockedDesc.isError).toBe(true)
+    expect(JSON.parse(blockedDesc.content)).toMatchObject({ ok: false, code: 'E_PACK_DISABLED', packId: 'compute' })
+    const blockedInv = (await invokeTool.execute({ actionId: 'models.catalog.installed' }, ctx())) as { content: string; isError?: boolean }
+    expect(blockedInv.isError).toBe(true)
+    expect(JSON.parse(blockedInv.content)).toMatchObject({ ok: false, code: 'E_PACK_DISABLED', packId: 'compute' })
+
+    // Hot-mount `compute` without rebuilding tools[]: gateway immediately discovers & executes it.
+    effective.add('compute')
+    const descOk = JSON.parse(String(await describeTool.execute({ packId: 'compute' }, ctx()))) as {
+      ok: boolean
+      actions: Array<{ actionId: string }>
+    }
+    expect(descOk.ok).toBe(true)
+    expect(descOk.actions.some((a) => a.actionId === 'models.catalog.installed')).toBe(true)
+    const invOk = (await invokeTool.execute({ actionId: 'models.catalog.installed' }, ctx())) as {
+      content: string
+      isError?: boolean
+    }
+    expect(invOk.isError).toBe(false)
+    expect((JSON.parse(invOk.content) as { error?: string }).error).toBeUndefined()
+
+    // Flagged action (`remote.hosts.list`) still returns E_FEATURE_OFF while flag is off.
+    const flagBlocked = (await invokeTool.execute({ actionId: 'remote.hosts.list' }, ctx())) as { content: string; isError?: boolean }
+    expect(flagBlocked.isError).toBe(true)
+    expect(JSON.parse(flagBlocked.content)).toMatchObject({ ok: false, code: 'E_FEATURE_OFF' })
+
+    // Maintenance process never receives gateway tools.
+    const maint = buildMossBotTools({
+      dispatcher,
+      threadId: 'th_maintenance',
+      role: 'maintenance',
+      runInRenderer: vi.fn(async () => ({ ok: true, content: '{}' })),
+      onBoardChanged: vi.fn(),
+      onMemoryChanged: vi.fn(),
+    })
+    expect(maint.tools.some((t) => t.name === 'moss_pack_describe')).toBe(false)
+    expect(maint.tools.some((t) => t.name === 'moss_pack_invoke')).toBe(false)
+  })
 })

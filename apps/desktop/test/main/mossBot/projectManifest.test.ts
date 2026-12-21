@@ -77,11 +77,16 @@ describe('Moss Bot sidecar project manifest store', () => {
     expect(await markOrphanedProjects(new Set(['proj_multi']))).toBe(1)
     expect(getProjectManifest('proj_multi').status).toBe('active')
 
-    // Corrupt manifest is quarantined without crashing read.
+    // Corrupt manifest fails closed instead of silently expanding to full preset or overwriting bytes.
     const file = join(paths.mossBotProjects(), 'proj_multi', 'manifest.json')
     writeFileSync(file, '{broken-json', 'utf8')
-    const recovered = getProjectManifest('proj_multi', '主画板')
-    expect(recovered.toolPacks.preset).toBe('full')
+    expect(() => getProjectManifest('proj_multi', '主画板')).toThrow(/已损坏/)
+
+    // Over-long projectId (> 75 chars) is rejected so `proj-<id>` never exceeds 80-char board ID limit.
+    expect(() => getProjectManifest('a'.repeat(76))).toThrow(/75/)
+
+    // Ambiguous pack update (`custom` without explicit `packs`) is rejected cleanly.
+    await expect(setProjectToolPacks('proj_clean_err', { preset: 'custom' })).rejects.toMatchObject({ code: 'E_INVALID_TOOL_PACKS' })
   })
 
   it('emits authoritative <board_sync> clear on cold resume when no board is active', () => {

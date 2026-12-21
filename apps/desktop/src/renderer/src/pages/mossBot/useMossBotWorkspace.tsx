@@ -39,6 +39,7 @@ import { MossBotBookmarkItemPanel, type BookmarkDraftInput } from './MossBotBook
 import { MossBotChat } from './MossBotChat'
 import { MossBotConsolePanel } from './MossBotConsolePanel'
 import { MossBotHostPanel } from './MossBotHostPanel'
+import { MossBotLibraryPanel } from './MossBotLibraryPanel'
 import { MossBotMemoryPanel } from './MossBotMemoryPanel'
 import { MossBotModelPanel } from './MossBotModelPanel'
 import { MossBotProjectPackModal } from './MossBotProjectPackModal'
@@ -1335,6 +1336,7 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
         hostLabel={hostBookmarkLabel}
         hostStatus={hostBookmarkStatus}
         modelLabel={modelBookmarkLabel}
+        libraryCount={state.projectManifest?.boards.length ?? 1}
         memoryCount={memoryCount}
         enabledSkillCount={enabledSkillCount}
         visibleTemplateCount={visibleTemplateCount}
@@ -1465,7 +1467,79 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
       </div>
     )
   } else if (state && leftMode.kind === 'management') {
-    if (leftMode.panel === 'memory') {
+    if (leftMode.panel === 'library') {
+      leftTitle = '项目资料库'
+      leftContent = (
+        <MossBotLibraryPanel
+          projectName={project.projectName}
+          manifest={state.projectManifest ?? null}
+          activeBoardId={state.activeBoardId}
+          memory={state.memory}
+          onSelectBoard={async (boardId) => {
+            if (!project.projectId) return
+            try {
+              const res = await call<{
+                manifest: MossBotProjectManifest
+                board: MossBotState['board']
+                boards: MossBotState['boards']
+              }>(Ipc.mossBotProjectBoardSelect, { projectId: project.projectId, boardId })
+              expectedBoardIdRef.current = res.board.id
+              setSelectedCardId(null)
+              setLinkingFromId(null)
+              setState((prev) =>
+                prev ? { ...prev, projectManifest: res.manifest, activeBoardId: res.board.id, board: res.board, boards: res.boards } : prev,
+              )
+            } catch (error) {
+              toast.push(error instanceof Error ? error.message : String(error), 'error')
+            }
+          }}
+          onAddBoard={async (title) => {
+            if (!project.projectId) return
+            try {
+              const res = await call<{
+                manifest: MossBotProjectManifest
+                board: MossBotState['board']
+                boards: MossBotState['boards']
+              }>(Ipc.mossBotProjectBoardAdd, { projectId: project.projectId, title, projectTitle: project.projectName })
+              expectedBoardIdRef.current = res.board.id
+              setSelectedCardId(null)
+              setLinkingFromId(null)
+              setState((prev) =>
+                prev ? { ...prev, projectManifest: res.manifest, activeBoardId: res.board.id, board: res.board, boards: res.boards } : prev,
+              )
+              toast.push(`已新建画板「${title}」`, 'success')
+            } catch (error) {
+              toast.push(error instanceof Error ? error.message : String(error), 'error')
+            }
+          }}
+          onSetPacks={async (packs) => {
+            if (!project.projectId) return
+            try {
+              const res = await call<{ manifest: MossBotProjectManifest }>(Ipc.mossBotProjectPacksSet, {
+                projectId: project.projectId,
+                packs,
+                title: project.projectName,
+              })
+              setState((prev) => (prev ? { ...prev, projectManifest: res.manifest } : prev))
+              toast.push('已更新工具集（热挂载生效，不中断前缀缓存）', 'info')
+            } catch (error) {
+              toast.push(error instanceof Error ? error.message : String(error), 'error')
+            }
+          }}
+          onFoldNow={async () => {
+            if (!project.projectId) return
+            try {
+              const res = await call<{ manifest: MossBotProjectManifest }>(Ipc.mossBotProjectFoldNow, { projectId: project.projectId })
+              setState((prev) => (prev ? { ...prev, projectManifest: res.manifest } : prev))
+              toast.push('已固化工具集并将在下次对话重建前缀缓存', 'success')
+            } catch (error) {
+              toast.push(error instanceof Error ? error.message : String(error), 'error')
+            }
+          }}
+          onOpenMemory={() => openManagementPanel('memory')}
+        />
+      )
+    } else if (leftMode.panel === 'memory') {
       leftTitle = '分层记忆'
       leftContent = (
         <MossBotMemoryPanel
