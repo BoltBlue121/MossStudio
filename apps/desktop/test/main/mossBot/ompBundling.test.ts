@@ -98,9 +98,18 @@ describe('omp manifest and resolution', () => {
     expect(await resolveOmpLaunch(null, env, process.platform, opts)).toMatchObject({ source: 'managed', displayPath: managedPath })
     expect(findOmpBinary(null, env, process.platform, opts)).toBe(managedPath)
 
-    // Tampered LICENSE rejects managed runtime and falls through to bundled.
+    // Tampered LICENSE rejects managed runtime even when its dir is on PATH (never falls back to system execution).
     writeFileSync(join(runtimeRoot, 'omp-v19.6.0', 'LICENSE'), 'tampered')
-    expect(await resolveOmpLaunch(null, env, process.platform, opts)).toMatchObject({ source: 'bundled', displayPath: bundledPath })
+    const poisonedEnv = {
+      PATH: `${join(runtimeRoot, 'omp-v19.6.0')};${sysDir}`,
+      Path: `${join(runtimeRoot, 'omp-v19.6.0')};${sysDir}`,
+      PATHEXT: '.EXE;.CMD',
+    }
+    expect(await resolveOmpLaunch(null, poisonedEnv, process.platform, opts)).toMatchObject({ source: 'bundled', displayPath: bundledPath })
+    expect(await resolveOmpLaunch(null, poisonedEnv, process.platform, { ...opts, resourcesPath: join(root, 'no-bundle') })).toMatchObject({
+      source: 'system',
+      displayPath: sysPath,
+    })
     expect(bundledOmpCandidate(resourcesPath)).toBe(bundledPath)
 
     rmSync(runtimeRoot, { recursive: true, force: true })

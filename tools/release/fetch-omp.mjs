@@ -4,7 +4,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { chmodSync, createReadStream, createWriteStream, lstatSync, mkdirSync, renameSync, rmSync } from 'node:fs'
 import { open } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { parseArgs } from 'node:util'
@@ -51,7 +51,18 @@ async function sha256File(filePath) {
   return hash.digest('hex')
 }
 
+function assertNoSymlinkAncestors(targetPath) {
+  let cur = resolve(targetPath)
+  for (;;) {
+    if (lstatSync(cur, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`refusing symlinked path component: ${cur}`)
+    const parent = dirname(cur)
+    if (parent === cur) return
+    cur = parent
+  }
+}
+
 async function fetchToFile(url, dest, expectedSha256, localPath, executable) {
+  assertNoSymlinkAncestors(dest)
   const st = lstatSync(dest, { throwIfNoEntry: false })
   if (st && !st.isFile()) throw new Error(`refusing non-regular cached file: ${dest}`)
   if (st && (await sha256File(dest)) === expectedSha256) {
@@ -65,7 +76,10 @@ async function fetchToFile(url, dest, expectedSha256, localPath, executable) {
     const hash = createHash('sha256')
     const meter = new Transform({ transform(chunk, _enc, cb) { hash.update(chunk); cb(null, chunk) } })
     const src = localPath ? resolve(localPath) : null
-    if (src && !lstatSync(src).isFile()) throw new Error(`refusing non-regular local source: ${src}`)
+    if (src) {
+      assertNoSymlinkAncestors(src)
+      if (!lstatSync(src).isFile()) throw new Error(`refusing non-regular local source: ${src}`)
+    }
     const stream = src ? createReadStream(src) : Readable.fromWeb((await fetchGithubAsset(url)).body)
     await pipeline(stream, meter, createWriteStream('', { fd: fh.fd, autoClose: false }))
     await fh.close()
@@ -91,6 +105,7 @@ main(async () => {
   assertEntry(entry, values.platform)
   const [outRoot, verDir] = [resolve(values.out), join(resolve(values.out), manifest.version)]
   const dir = join(verDir, values.platform)
+  assertNoSymlinkAncestors(dir)
   mkdirSync(dir, { recursive: true })
   for (const seg of [outRoot, verDir, dir]) if (!lstatSync(seg).isDirectory()) throw new Error(`refusing symlinked cache dir: ${seg}`)
   const baseUrl = `https://github.com/${manifest.repo}/releases/download/${manifest.version}/`

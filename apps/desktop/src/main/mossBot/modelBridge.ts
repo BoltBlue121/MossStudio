@@ -118,19 +118,22 @@ function isWithinDir(root: string, target: string): boolean {
   return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
 }
 
-/** Reject symlinks on every path segment strictly below `anchor` (and `anchor` itself when not missing). */
+/** Reject symlinks on every path segment strictly below `anchor` (and `anchor` itself when not missing); fail closed on FS errors. */
 export function hasSymlinkUnder(anchor: string, target: string): boolean {
-  const rel = relative(anchor, target)
-  if (rel.startsWith('..') || isAbsolute(rel)) return true
-  const anchorSt = lstatSync(anchor, { throwIfNoEntry: false })
-  if (anchorSt?.isSymbolicLink()) return true
-  let cur = anchor
-  for (const part of rel ? rel.split(/[\\/]/) : []) {
-    cur = join(cur, part)
-    const st = lstatSync(cur, { throwIfNoEntry: false })
-    if (st?.isSymbolicLink()) return true
+  try {
+    if (isNetworkPath(anchor) || isNetworkPath(target)) return true
+    const rel = relative(anchor, target)
+    if (rel.startsWith('..') || isAbsolute(rel)) return true
+    if (lstatSync(anchor, { throwIfNoEntry: false })?.isSymbolicLink()) return true
+    let cur = anchor
+    for (const part of rel ? rel.split(/[\\/]/) : []) {
+      cur = join(cur, part)
+      if (lstatSync(cur, { throwIfNoEntry: false })?.isSymbolicLink()) return true
+    }
+    return false
+  } catch {
+    return true
   }
-  return false
 }
 
 function pinnedOmpManifest(manifestPath?: string): OmpManifest | null {
@@ -152,10 +155,16 @@ export function managedOmpCandidate(
   platform: NodeJS.Platform = process.platform,
   pinnedVersion: string | null = pinnedOmpManifest()?.version ?? null,
 ): string | null {
-  if (!runtimeRoot || !isAbsolute(runtimeRoot) || !pinnedVersion || !SAFE_SEGMENT_RE.test(pinnedVersion)) return null
+  if (!runtimeRoot || !isAbsolute(runtimeRoot) || isNetworkPath(runtimeRoot) || !pinnedVersion || !SAFE_SEGMENT_RE.test(pinnedVersion)) {
+    return null
+  }
   const file = join(runtimeRoot, `omp-${pinnedVersion}`, ompBinaryName(platform))
   if (hasSymlinkUnder(runtimeRoot, file)) return null
-  return lstatSync(file, { throwIfNoEntry: false })?.isFile() ? file : null
+  try {
+    return lstatSync(file, { throwIfNoEntry: false })?.isFile() ? file : null
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -219,10 +228,26 @@ interface OmpCandidate {
   path: string
   source: MossBotOmpSource
   anchorDir?: string
+  managedRoot?: string
   allowCmd: boolean
   fromPath?: boolean
   manifest?: OmpManifest
   platformKey?: string
+}
+
+function isInsideManagedTree(target: string, managedRoot: string, platform: NodeJS.Platform): boolean {
+  const norm = (p: string): string => (platform === 'win32' ? p.toLowerCase() : p)
+  const inside = (root: string, file: string): boolean => {
+    const rel = relative(norm(root), norm(file))
+    return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+  }
+  if (inside(managedRoot, target)) return true
+  if (isNetworkPath(managedRoot) || isNetworkPath(target)) return false
+  try {
+    return inside(realpathSync(managedRoot), realpathSync(target))
+  } catch {
+    return false
+  }
 }
 
 function checkOmpPathSync(candidate: string, anchorDir?: string, allowCmd = false): string | null {
@@ -243,14 +268,31 @@ function checkOmpPathSync(candidate: string, anchorDir?: string, allowCmd = fals
 }
 
 async function verifyManagedHashes(binPath: string, manifest: OmpManifest, platformKey: string, anchorDir: string): Promise<boolean> {
-  const asset = manifest.platforms[platformKey]
-  const licPath = join(dirname(binPath), 'LICENSE')
-  if (!asset || hasSymlinkUnder(anchorDir, licPath) || !lstatSync(licPath, { throwIfNoEntry: false })?.isFile()) return false
   try {
+    const asset = manifest.platforms[platformKey]
+    const licPath = join(dirname(binPath), 'LICENSE')
+    if (!asset || hasSymlinkUnder(anchorDir, licPath) || !lstatSync(licPath, { throwIfNoEntry: false })?.isFile()) return false
     return (await sha256File(binPath)) === asset.sha256 && (await sha256File(licPath)) === manifest.license.sha256
   } catch {
     return false
   }
+}
+
+function filterManagedFromPath(env: NodeJS.ProcessEnv, managedRoot: string, platform: NodeJS.Platform): NodeJS.ProcessEnv {
+  const sep = platform === 'win32' ? ';' : ':'
+  const next: NodeJS.ProcessEnv = { ...env }
+  for (const key of ['PATH', 'Path'] as const) {
+    const value = env[key]
+    if (!value) continue
+    next[key] = value
+      .split(sep)
+      .filter((entry) => {
+        const cleaned = entry.trim().replace(/^"(.*)"$/, '$1')
+        return !cleaned || !isInsideManagedTree(cleaned, managedRoot, platform)
+      })
+      .join(sep)
+  }
+  return next
 }
 
 function ompCandidates(
@@ -264,8 +306,7 @@ function ompCandidates(
   const list: OmpCandidate[] = []
   const manifest = pinnedOmpManifest(opts.manifestPath)
   const runtimeRoot = opts.runtimeRoot ?? paths.mossBotRuntime()
-  const managed = manifest ? managedOmpCandidate(runtimeRoot, platform, manifest.version) : null
-  if (managed && manifest) {
+  if (manifest && isAbsolute(runtimeRoot) && SAFE_SEGMENT_RE.test(manifest.version)) {
     const key = (() => {
       try {
         return opts.platformKey ?? resolveOmpPlatformKey(platform)
@@ -273,29 +314,44 @@ function ompCandidates(
         return undefined
       }
     })()
-    if (key)
+    if (key) {
       list.push({
-        path: managed,
+        path: join(runtimeRoot, `omp-${manifest.version}`, ompBinaryName(platform)),
         source: 'managed',
         anchorDir: opts.runtimeRoot ? runtimeRoot : paths.root(),
+        managedRoot: runtimeRoot,
         allowCmd: false,
         manifest,
         platformKey: key,
       })
+    }
   }
   const bundledBase = opts.resourcesPath ?? (app?.isPackaged ? process.resourcesPath : undefined)
   const bundled = bundledOmpCandidate(opts.resourcesPath, platform)
   if (bundled && bundledBase) list.push({ path: bundled, source: 'bundled', anchorDir: bundledBase, allowCmd: false })
-  const discovered = findCli('omp', { env, platform })
-  if (discovered.kind === 'ready') list.push({ path: discovered.path, source: 'system', allowCmd: true, fromPath: true })
-  for (const path of systemOmpFallbackPaths(env, platform)) list.push({ path, source: 'system', allowCmd: false })
+  const safeSysEnv = filterManagedFromPath(env, runtimeRoot, platform)
+  try {
+    const discovered = findCli('omp', { env: safeSysEnv, platform })
+    if (discovered.kind === 'ready' && !isInsideManagedTree(discovered.path, runtimeRoot, platform)) {
+      list.push({ path: discovered.path, source: 'system', managedRoot: runtimeRoot, allowCmd: true, fromPath: true })
+    }
+  } catch {
+    // Ignore inaccessible PATH entries and continue to fallback candidates.
+  }
+  for (const path of systemOmpFallbackPaths(env, platform)) {
+    if (!isInsideManagedTree(path, runtimeRoot, platform)) list.push({ path, source: 'system', managedRoot: runtimeRoot, allowCmd: false })
+  }
   return list
 }
 
 async function resolveCandidateSpec(c: OmpCandidate, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): Promise<OmpLaunchSpec | null> {
   if (c.fromPath) {
+    if (isNetworkPath(c.path) || (await pathLinksToNetwork(c.path))) return null
+    if (c.managedRoot && isInsideManagedTree(c.path, c.managedRoot, platform)) return null
     try {
-      const launched = cliLaunch('omp', [], { env, platform })
+      const safeEnv = c.managedRoot ? filterManagedFromPath(env, c.managedRoot, platform) : env
+      const launched = cliLaunch('omp', [], { env: safeEnv, platform })
+      if (c.managedRoot && isInsideManagedTree(launched.command, c.managedRoot, platform)) return null
       return { command: launched.command, prefixArgs: launched.args, displayPath: c.path, source: 'system' }
     } catch {
       return null
@@ -305,6 +361,7 @@ async function resolveCandidateSpec(c: OmpCandidate, env: NodeJS.ProcessEnv, pla
   if (c.anchorDir && (isNetworkPath(c.anchorDir) || (await pathLinksToNetwork(c.anchorDir)))) return null
   const real = checkOmpPathSync(c.path, c.anchorDir, c.allowCmd)
   if (!real) return null
+  if (c.source === 'system' && c.managedRoot && isInsideManagedTree(real, c.managedRoot, platform)) return null
   if (
     c.source === 'managed' &&
     (!c.manifest || !c.platformKey || !c.anchorDir || !(await verifyManagedHashes(real, c.manifest, c.platformKey, c.anchorDir)))
