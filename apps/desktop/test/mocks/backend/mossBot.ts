@@ -13,6 +13,7 @@ import {
   type MossBotMemoryOverview,
   type MossBotMessage,
   type MossBotPermissionMode,
+  type MossBotProjectManifest,
   type MossBotRuntimeInfo,
   type MossBotSendInput,
   type MossBotSessionStats,
@@ -23,6 +24,14 @@ import {
   type MossBotThinkingLevel,
   type MossBotThread,
 } from '@shared/mossBot'
+import {
+  ALL_TOOL_PACK_IDS,
+  TOOL_PACK_PRESETS,
+  inferToolPackPreset,
+  normalizeToolPacks,
+  resolveEffectiveToolPacks,
+  type MossBotToolPackId,
+} from '@shared/mossBotToolPacks'
 import { FIXTURE_NOW } from './fixtures'
 import type { MockBackendState } from './scenarios'
 
@@ -48,6 +57,7 @@ export interface MockMossBotState {
   messages: Record<string, MossBotMessage[]>
   activeBoardId: string
   boards: MossBotBoard[]
+  projectManifests: Record<string, MossBotProjectManifest>
   templates: MossBotStickyTemplate[]
   skills: MossBotSkill[]
   memory: MossBotMemoryOverview
@@ -111,6 +121,7 @@ export function mossBotStateFixture(patch: Partial<MockMossBotState> = {}): Mock
     messages: { th_main: [] },
     activeBoardId: 'board-main',
     boards: [defaultBoard],
+    projectManifests: {},
     templates: [
       {
         id: 'tpl-studio-gen',
@@ -1188,6 +1199,210 @@ export function addMossBotHandlers(
         events: state.mossBot.events.filter((e) => e.seq > seq),
         resyncRequired: false,
       }
+    }),
+  )
+
+  const ensureMockManifest = (
+    context: MockContext,
+    projectId: string,
+    title = '主画板',
+    preset?: 'paint' | 'manga' | 'lab' | 'full' | 'custom',
+    packs?: readonly MossBotToolPackId[],
+  ): MossBotProjectManifest => {
+    const existing = context.state.mossBot.projectManifests[projectId]
+    if (existing) return existing
+    const resolvedPacks = packs
+      ? normalizeToolPacks(packs)
+      : preset && preset !== 'custom'
+        ? normalizeToolPacks(TOOL_PACK_PRESETS[preset].packs)
+        : [...ALL_TOOL_PACK_IDS]
+    const primaryBoardId = `proj-${projectId}`
+    const manifest: MossBotProjectManifest = {
+      schemaVersion: 1,
+      projectId,
+      status: 'active',
+      createdAt: FIXTURE_NOW,
+      updatedAt: FIXTURE_NOW,
+      toolPacks: {
+        preset: inferToolPackPreset(resolvedPacks),
+        locked: resolvedPacks,
+        pending: { add: [], remove: [] },
+        revision: 1,
+        boundRevision: 1,
+        history: [],
+      },
+      boards: [{ id: primaryBoardId, title, kind: 'primary', createdAt: FIXTURE_NOW }],
+      primaryBoardId,
+      activeBoardId: primaryBoardId,
+      session: { threadId: `thp-${projectId.slice(0, 12)}`, ompSessionId: `sess-${projectId}` },
+      memory: { l2: `memory/projects/${projectId}` },
+    }
+    context.state.mossBot.projectManifests[projectId] = manifest
+    if (!context.state.mossBot.threads.some((t) => t.id === manifest.session.threadId)) {
+      const thread: MossBotThread = {
+        id: manifest.session.threadId,
+        title,
+        role: 'concierge',
+        studioProjectId: projectId,
+        status: 'idle',
+        sessionId: manifest.session.ompSessionId,
+        createdAt: FIXTURE_NOW,
+        updatedAt: FIXTURE_NOW,
+      }
+      context.state.mossBot.threads = [...context.state.mossBot.threads, thread]
+      context.state.mossBot.messages[thread.id] = []
+    }
+    return manifest
+  }
+
+  register(
+    Ipc.mossBotProjectGet,
+    gated((payload, context) => {
+      const { projectId, title } = schemas.mossBotProjectGet.parse(payload)
+      const manifest = ensureMockManifest(context, projectId, title)
+      const thread = context.state.mossBot.threads.find((t) => t.id === manifest.session.threadId)!
+      return { manifest, thread }
+    }),
+  )
+
+  register(
+    Ipc.mossBotProjectInit,
+    gated((payload, context) => {
+      const { projectId, title, preset, packs } = schemas.mossBotProjectInit.parse(payload)
+      const manifest = ensureMockManifest(context, projectId, title, preset, packs)
+      const thread = context.state.mossBot.threads.find((t) => t.id === manifest.session.threadId)!
+      push(context, { kind: 'project-updated', manifest })
+      return { manifest, thread }
+    }),
+  )
+
+  register(
+    Ipc.mossBotProjectPacksSet,
+    gated((payload, context) => {
+      const { projectId, preset, packs, title } = schemas.mossBotProjectPacksSet.parse(payload)
+      const current = ensureMockManifest(context, projectId, title)
+      const target = normalizeToolPacks(
+        packs ?? (preset && preset !== 'custom' ? TOOL_PACK_PRESETS[preset].packs : current.toolPacks.locked),
+      )
+      const lockedSet = new Set(current.toolPacks.locked)
+      const targetSet = new Set(target)
+      const add = target.filter((id) => id !== 'core' && !lockedSet.has(id))
+      const remove = [...lockedSet].filter((id) => id !== 'core' && !targetSet.has(id))
+      const rev = current.toolPacks.revision + 1
+      const manifest: MossBotProjectManifest = {
+        ...current,
+        updatedAt: FIXTURE_NOW,
+        toolPacks: {
+          ...current.toolPacks,
+          preset: inferToolPackPreset(target),
+          pending: { add, remove },
+          revision: rev,
+          history: [...current.toolPacks.history, { rev, at: FIXTURE_NOW, add, remove, folded: add.length === 0 && remove.length === 0 }],
+        },
+      }
+      context.state.mossBot.projectManifests[projectId] = manifest
+      push(context, { kind: 'project-updated', manifest })
+      return { manifest }
+    }),
+  )
+
+  register(
+    Ipc.mossBotProjectFoldNow,
+    gated((payload, context) => {
+      const { projectId } = schemas.mossBotProjectFoldNow.parse(payload)
+      const current = ensureMockManifest(context, projectId)
+      const effective = resolveEffectiveToolPacks({
+        locked: current.toolPacks.locked,
+        pendingAdd: current.toolPacks.pending.add,
+        pendingRemove: current.toolPacks.pending.remove,
+      })
+      const manifest: MossBotProjectManifest = {
+        ...current,
+        updatedAt: FIXTURE_NOW,
+        toolPacks: {
+          ...current.toolPacks,
+          preset: inferToolPackPreset(effective),
+          locked: effective,
+          pending: { add: [], remove: [] },
+          boundRevision: current.toolPacks.revision,
+          history: current.toolPacks.history.map((h) => ({ ...h, folded: true })),
+        },
+        session: { ...current.session, lastFoldAt: FIXTURE_NOW },
+      }
+      context.state.mossBot.projectManifests[projectId] = manifest
+      push(context, { kind: 'project-updated', manifest })
+      return { manifest }
+    }),
+  )
+
+  register(
+    Ipc.mossBotProjectBoardAdd,
+    gated((payload, context) => {
+      const { projectId, title, projectTitle } = schemas.mossBotProjectBoardAdd.parse(payload)
+      const current = ensureMockManifest(context, projectId, projectTitle)
+      const id = `pb-${current.boards.length + 1}`
+      const board: MossBotBoard = {
+        schemaVersion: 1,
+        id,
+        title,
+        revision: 1,
+        cards: [],
+        links: [],
+        createdAt: FIXTURE_NOW,
+        updatedAt: FIXTURE_NOW,
+      }
+      context.state.mossBot.boards = [...context.state.mossBot.boards, board]
+      context.state.mossBot.activeBoardId = id
+      const manifest: MossBotProjectManifest = {
+        ...current,
+        boards: [...current.boards, { id, title, kind: 'sheet', createdAt: FIXTURE_NOW }],
+        activeBoardId: id,
+        updatedAt: FIXTURE_NOW,
+      }
+      context.state.mossBot.projectManifests[projectId] = manifest
+      const summaries = context.state.mossBot.boards.map((b) => ({
+        id: b.id,
+        title: b.title,
+        cardCount: b.cards.length,
+        updatedAt: b.updatedAt,
+      }))
+      push(context, { kind: 'project-updated', manifest })
+      push(context, { kind: 'board-updated', board, boards: summaries, switchActive: true })
+      return { manifest, board, boards: summaries }
+    }),
+  )
+
+  register(
+    Ipc.mossBotProjectBoardSelect,
+    gated((payload, context) => {
+      const { projectId, boardId } = schemas.mossBotProjectBoardSelect.parse(payload)
+      const current = ensureMockManifest(context, projectId)
+      const manifest: MossBotProjectManifest = { ...current, activeBoardId: boardId, updatedAt: FIXTURE_NOW }
+      context.state.mossBot.projectManifests[projectId] = manifest
+      let board = context.state.mossBot.boards.find((b) => b.id === boardId)
+      if (!board) {
+        board = {
+          schemaVersion: 1,
+          id: boardId,
+          title: current.boards.find((b) => b.id === boardId)?.title ?? '画板',
+          revision: 1,
+          cards: [],
+          links: [],
+          createdAt: FIXTURE_NOW,
+          updatedAt: FIXTURE_NOW,
+        }
+        context.state.mossBot.boards = [...context.state.mossBot.boards, board]
+      }
+      context.state.mossBot.activeBoardId = boardId
+      const summaries = context.state.mossBot.boards.map((b) => ({
+        id: b.id,
+        title: b.title,
+        cardCount: b.cards.length,
+        updatedAt: b.updatedAt,
+      }))
+      push(context, { kind: 'project-updated', manifest })
+      push(context, { kind: 'board-updated', board, boards: summaries, switchActive: true })
+      return { manifest, board, boards: summaries }
     }),
   )
 }

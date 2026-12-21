@@ -306,6 +306,42 @@ export function getMossBotMaintenanceStatus(): 'off' | 'starting' | 'active' | '
   return maintenanceStatus
 }
 
+export function ensureProjectThread(projectId: string, threadId: string, ompSessionId: string, title?: string): MossBotThread {
+  const state = loadMossBotState()
+  const existing = state.threads.find((t) => t.id === threadId)
+  if (existing) {
+    if (existing.studioProjectId !== projectId || (title && existing.title !== title)) {
+      const updated: MossBotThread = {
+        ...existing,
+        studioProjectId: projectId,
+        ...(title ? { title: title.trim().slice(0, 80) || existing.title } : {}),
+        updatedAt: new Date().toISOString(),
+      }
+      state.threads = state.threads.map((t) => (t.id === threadId ? updated : t))
+      persistMossBotState()
+      pushMossBotEvent({ kind: 'thread-updated', thread: updated })
+      return updated
+    }
+    return existing
+  }
+  const now = new Date().toISOString()
+  const thread: MossBotThread = {
+    id: threadId,
+    title: title?.trim().slice(0, 80) || '项目对话',
+    role: 'concierge',
+    studioProjectId: projectId,
+    status: 'idle',
+    sessionId: ompSessionId,
+    createdAt: now,
+    updatedAt: now,
+  }
+  state.threads = [...state.threads, thread]
+  state.messages[threadId] = state.messages[threadId] ?? []
+  persistMossBotState()
+  pushMossBotEvent({ kind: 'thread-updated', thread })
+  return thread
+}
+
 export function ensureMaintenanceThread(): MossBotThread {
   const state = loadMossBotState()
   const existing = state.threads.find((t) => t.id === MAINTENANCE_THREAD_ID)

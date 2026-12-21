@@ -1515,6 +1515,58 @@ export const schemas = {
       seq: z.number().int().min(0).default(0),
     })
     .strict(),
+
+  mossBotProjectGet: z
+    .object({
+      projectId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/, '项目编号无效'),
+      title: z.string().max(120).optional(),
+    })
+    .strict(),
+
+  mossBotProjectInit: z
+    .object({
+      projectId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/, '项目编号无效'),
+      title: z.string().max(120).optional(),
+      preset: z.enum(['paint', 'manga', 'lab', 'full', 'custom']).optional(),
+      packs: z
+        .array(z.enum(['core', 'studio', 'manga', 'compute', 'review']))
+        .max(5)
+        .optional(),
+    })
+    .strict(),
+
+  mossBotProjectPacksSet: z
+    .object({
+      projectId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/, '项目编号无效'),
+      preset: z.enum(['paint', 'manga', 'lab', 'full', 'custom']).optional(),
+      packs: z
+        .array(z.enum(['core', 'studio', 'manga', 'compute', 'review']))
+        .max(5)
+        .optional(),
+      title: z.string().max(120).optional(),
+    })
+    .strict(),
+
+  mossBotProjectFoldNow: z
+    .object({
+      projectId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/, '项目编号无效'),
+    })
+    .strict(),
+
+  mossBotProjectBoardAdd: z
+    .object({
+      projectId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/, '项目编号无效'),
+      title: z.string().trim().min(1).max(60),
+      projectTitle: z.string().max(120).optional(),
+    })
+    .strict(),
+
+  mossBotProjectBoardSelect: z
+    .object({
+      projectId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/, '项目编号无效'),
+      boardId: z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/, '画板编号无效'),
+    })
+    .strict(),
 }
 
 export type Schemas = typeof schemas

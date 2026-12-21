@@ -592,6 +592,8 @@ export interface MossBotToolBridgeOptions {
   role: 'concierge' | 'worker' | 'maintenance'
   /** Stable board captured at turn/dispatch start so background mutations never land on the wrong board. */
   boardId?: string
+  /** Optional fixed Studio project ID (prevents L2 memory scope drift inside project sessions). */
+  studioProjectId?: string
   /** Optional dynamic getter so active project board switches update L2 memory scope without restarting OMP. */
   getBoardId?: () => string | undefined
   /** Optional active turn identifier so duplicate read-tool scans are deduplicated strictly within one turn. */
@@ -790,7 +792,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
   const capabilityDirectory = buildCapabilityDirectory(options.dispatcher, settings)
   const skillDirectory = buildSkillDirectoryPrompt(options.dispatcher)
   const getActiveBoardId = (): string | undefined => options.getBoardId?.() ?? options.boardId ?? listBoards().activeBoardId
-  const getActiveProjectId = (): string | undefined => tryParseProjectIdFromBoardId(getActiveBoardId())
+  const getActiveProjectId = (): string | undefined => options.studioProjectId ?? tryParseProjectIdFromBoardId(getActiveBoardId())
   const resolveToolProjectScope = (
     requested?: 'global' | 'project',
   ): { scope: 'global' | 'project'; projectId?: string } | { error: string } => {

@@ -109,6 +109,7 @@ export const paths = {
   mossBotMemory: () => join(root(), 'moss-bot', 'memory'),
   mossBotSkills: () => join(root(), 'moss-bot', 'skills'),
   mossBotBoards: () => join(root(), 'moss-bot', 'boards'),
+  mossBotProjects: () => join(root(), 'moss-bot', 'projects'),
   mossBotAssets: () => join(root(), 'moss-bot', 'assets'),
   mossBotTemplates: () => join(root(), 'moss-bot', 'templates.json'),
   mossBotBookmarks: () => join(root(), 'moss-bot', 'bookmarks.json'),

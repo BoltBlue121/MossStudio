@@ -1358,7 +1358,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
       />
       {shown && project.loaded ? (
         <TitlebarPortal>
-          <ProjectSwitcher project={project} />
+          <ProjectSwitcher project={project} onNewProject={botActive && botWorkspace ? botWorkspace.openNewProjectModal : undefined} />
           {botActive && botWorkspace ? (
             <>
               <span

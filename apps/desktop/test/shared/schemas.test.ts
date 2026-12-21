@@ -1530,6 +1530,40 @@ const cases = {
     accepts: { positive: { seq: 42 } },
     rejects: { negative: { seq: -1 }, extra: { seq: 1, limit: 10 } },
   },
+
+  mossBotProjectGet: {
+    valid: { projectId: 'proj_1' },
+    accepts: { withTitle: { projectId: 'proj_1', title: '海边夏夜' } },
+    rejects: { traversal: { projectId: '../x' }, extra: { projectId: 'proj_1', extra: true } },
+  },
+
+  mossBotProjectInit: {
+    valid: { projectId: 'proj_1' },
+    accepts: { preset: { projectId: 'proj_1', title: '新项目', preset: 'paint', packs: ['core', 'studio'] } },
+    rejects: { badPreset: { projectId: 'proj_1', preset: 'unknown' }, extra: { projectId: 'proj_1', extra: true } },
+  },
+
+  mossBotProjectPacksSet: {
+    valid: { projectId: 'proj_1', preset: 'lab' },
+    accepts: { packs: { projectId: 'proj_1', packs: ['core', 'studio', 'compute'] } },
+    rejects: { badPack: { projectId: 'proj_1', packs: ['evil'] }, extra: { projectId: 'proj_1', extra: true } },
+  },
+
+  mossBotProjectFoldNow: {
+    valid: { projectId: 'proj_1' },
+    rejects: { empty: { projectId: '' }, extra: { projectId: 'proj_1', force: true } },
+  },
+
+  mossBotProjectBoardAdd: {
+    valid: { projectId: 'proj_1', title: '分镜草稿' },
+    accepts: { withProjectTitle: { projectId: 'proj_1', title: '分镜草稿', projectTitle: '海边' } },
+    rejects: { emptyTitle: { projectId: 'proj_1', title: '' }, extra: { projectId: 'proj_1', title: 'a', extra: 1 } },
+  },
+
+  mossBotProjectBoardSelect: {
+    valid: { projectId: 'proj_1', boardId: 'pb-12345678' },
+    rejects: { badBoard: { projectId: 'proj_1', boardId: '../evil' }, extra: { projectId: 'proj_1', boardId: 'pb-1', extra: 1 } },
+  },
 } satisfies Record<keyof Schemas, SchemaCase>
 
 const schemaFor = (name: keyof Schemas) => schemas[name] as unknown as z.ZodType
@@ -1595,6 +1629,12 @@ const STRICT = new Set<keyof Schemas>([
   'mossBotBookmarkRemove',
   'mossBotResolveApproval',
   'mossBotEventsSince',
+  'mossBotProjectGet',
+  'mossBotProjectInit',
+  'mossBotProjectPacksSet',
+  'mossBotProjectFoldNow',
+  'mossBotProjectBoardAdd',
+  'mossBotProjectBoardSelect',
 ])
 
 describe('schemas table', () => {

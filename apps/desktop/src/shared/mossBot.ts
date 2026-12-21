@@ -1,4 +1,5 @@
 /** Shared contracts for Moss Bot standalone mode (ADR-0018). */
+import type { MossBotToolPackId, MossBotToolPackPreset } from './mossBotToolPacks'
 
 export type MossBotStickyKind = 'note' | 'prompt' | 'image' | 'checklist' | 'task' | 'custom'
 
@@ -254,12 +255,61 @@ export interface MossBotThread {
   id: string
   title: string
   role: 'concierge' | 'worker' | 'maintenance'
+  /** Bound Studio project ID for per-project concierge threads (`thp-*`). */
+  studioProjectId?: string
+  /** Worker topic key chosen by the concierge (scoped under `studioProjectId` when present). */
   projectKey?: string
   status: 'idle' | 'running' | 'error'
   sessionId: string
   createdAt: string
   updatedAt: string
   lastError?: string
+}
+
+export interface MossBotProjectBoardEntry {
+  id: string
+  title: string
+  kind: 'primary' | 'sheet'
+  createdAt: string
+}
+
+export interface MossBotProjectToolPackHistoryEntry {
+  rev: number
+  at: string
+  add: MossBotToolPackId[]
+  remove: MossBotToolPackId[]
+  folded?: boolean
+}
+
+export interface MossBotProjectManifest {
+  schemaVersion: 1
+  projectId: string
+  status: 'active' | 'orphaned'
+  createdAt: string
+  updatedAt: string
+  toolPacks: {
+    preset: MossBotToolPackPreset
+    locked: MossBotToolPackId[]
+    pending: {
+      add: MossBotToolPackId[]
+      remove: MossBotToolPackId[]
+    }
+    revision: number
+    boundRevision: number
+    history: MossBotProjectToolPackHistoryEntry[]
+  }
+  boards: MossBotProjectBoardEntry[]
+  primaryBoardId: string
+  activeBoardId: string
+  session: {
+    threadId: string
+    ompSessionId: string
+    headHash?: string
+    lastFoldAt?: string
+  }
+  memory: {
+    l2: string
+  }
 }
 
 export type MossBotMemoryScope = 'global' | 'project'
@@ -326,6 +376,7 @@ export interface MossBotState {
   activeBoardId: string
   boards: MossBotBoardSummary[]
   board: MossBotBoard
+  projectManifest?: MossBotProjectManifest | null
   templates: MossBotStickyTemplate[]
   skills: MossBotSkill[]
   memory: MossBotMemoryOverview
@@ -339,6 +390,7 @@ export type MossBotEventPayload =
   | { kind: 'message-done'; threadId: string; message: MossBotMessage }
   | { kind: 'thread-updated'; thread: MossBotThread }
   | { kind: 'board-updated'; board: MossBotBoard; boards: MossBotBoardSummary[]; switchActive?: boolean }
+  | { kind: 'project-updated'; manifest: MossBotProjectManifest }
   | { kind: 'templates-updated'; templates: MossBotStickyTemplate[] }
   | { kind: 'skills-updated'; skills: MossBotSkill[] }
   | { kind: 'permission-updated'; permissionMode: MossBotPermissionMode }

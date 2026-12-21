@@ -1,7 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ALL_CAPABILITY_PACKS } from '@shared/capabilities'
 import {
   ALL_TOOL_PACK_IDS,
@@ -29,12 +26,11 @@ import { buildProjectSyncBlock, resolveSessionBoardId } from '@main/mossBot/serv
 import { saveMossBotSkill } from '@main/mossBot/skillStore'
 import { conciergePrompt, maintenancePrompt } from '@main/mossBot/stateStore'
 import { getSettings, updateSettings } from '@main/services/settings'
+import { useTempDataRoot } from '../../helpers/tempDir'
 
-let dataRoot = ''
+useTempDataRoot()
 
 beforeEach(() => {
-  dataRoot = mkdtempSync(join(tmpdir(), 'mossstudio-packs-'))
-  process.env.MOSSSTUDIO_DATA_DIR = dataRoot
   updateSettings({
     mossBotEnabled: true,
     externalAgentsEnabled: false,
@@ -44,11 +40,6 @@ beforeEach(() => {
     trainingEnabled: false,
     externalImageEditEnabled: false,
   })
-})
-
-afterEach(() => {
-  delete process.env.MOSSSTUDIO_DATA_DIR
-  rmSync(dataRoot, { recursive: true, force: true })
 })
 
 describe('Moss Bot tool packs & cache-stable prefix head', () => {

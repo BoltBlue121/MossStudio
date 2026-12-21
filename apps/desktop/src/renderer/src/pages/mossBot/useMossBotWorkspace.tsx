@@ -11,12 +11,14 @@ import type {
   MossBotEventEnvelope,
   MossBotManagementPanel,
   MossBotPermissionMode,
+  MossBotProjectManifest,
   MossBotSessionStats,
   MossBotState,
   MossBotStickyCard,
   MossBotStickyKind,
   MossBotStickyTemplate,
   MossBotThinkingLevel,
+  MossBotThread,
 } from '@shared/mossBot'
 import { DEFAULT_VISIBLE_BOOKMARK_BUILTINS } from '@shared/mossBot'
 import type { GpuInventorySnapshot, ManagedHost, ModelBundle, ProjectCanvas, Settings } from '@shared/types'
@@ -39,6 +41,7 @@ import { MossBotConsolePanel } from './MossBotConsolePanel'
 import { MossBotHostPanel } from './MossBotHostPanel'
 import { MossBotMemoryPanel } from './MossBotMemoryPanel'
 import { MossBotModelPanel } from './MossBotModelPanel'
+import { MossBotProjectPackModal } from './MossBotProjectPackModal'
 import { MossBotSkillPanel } from './MossBotSkillPanel'
 import { MossBotStickyInspector } from './MossBotStickyInspector'
 import { MossBotTemplatePanel, type TemplateOverrideInput, type TemplateSaveInput } from './MossBotTemplatePanel'
@@ -111,6 +114,8 @@ export interface UseMossBotWorkspaceOptions {
     projectName: string
     canvases: readonly ProjectCanvas[]
     select: (id: string) => void
+    createProject?: (name: string) => Promise<string | null>
+    openProject?: (id: string) => Promise<unknown>
   }
 }
 
@@ -126,6 +131,7 @@ export interface MossBotWorkspaceBinding {
   onInterceptCardSelect: (canvasId: string) => boolean
   extraFitBounds: readonly Rect[]
   onBoardBackgroundClick: () => void
+  openNewProjectModal: () => void
   statusDot: 'ok' | 'warn' | 'error'
   permissionShortLabel: string
   isLinking: boolean
@@ -167,6 +173,8 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
   const [contextRefsByThread, setContextRefsByThread] = useState<Record<string, MossBotContextRef[]>>({})
   const [pendingImportsByThread, setPendingImportsByThread] = useState<Record<string, number>>({})
   const [providerDialogOpen, setProviderDialogOpen] = useState(false)
+  const [newProjectModalOpen, setNewProjectModalOpen] = useState(false)
+  const lastProjectThreadIdRef = useRef<string | null>(null)
   const [approvals, setApprovals] = useState<PendingApproval[]>([])
   const [resolvingApprovals, setResolvingApprovals] = useState<ReadonlySet<string>>(new Set())
   const [stickiesVisible, setStickiesVisible] = useState(true)
@@ -325,35 +333,60 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
   const hasState = state !== null
   const currentActiveBoardId = state?.activeBoardId
 
-  // Sync the active Bot sticky-note board to the currently open Studio project.
+  // Sync the active Bot project manifest, durable `thp-*` thread, and active sticky-note board to the Studio project.
   useEffect(() => {
     if (!enabled || !botMode || !project.loaded || !project.projectId || !hasState) {
       expectedBoardIdRef.current = null
       boardSyncTokenRef.current += 1
+      lastProjectThreadIdRef.current = null
       return
     }
-    const targetBoardId = projectBoardIdOf(project.projectId)
-    expectedBoardIdRef.current = targetBoardId
-    // Always bump token before returning early so an in-flight A->B->A switch cannot overwrite A.
+    const projectId = project.projectId
+    const fallbackBoardId = projectBoardIdOf(projectId)
+    expectedBoardIdRef.current = fallbackBoardId
     const syncToken = ++boardSyncTokenRef.current
-    // Re-select even when renderer still shows A if another board selection IPC is still in flight.
-    if (currentActiveBoardId === targetBoardId && !boardSelectInFlightRef.current) return
     boardSelectInFlightRef.current = true
-    void call<{ activeBoardId: string; boards: MossBotState['boards']; board: MossBotState['board'] }>(Ipc.mossBotBoardSelect, {
-      boardId: targetBoardId,
+    void call<{ manifest: MossBotProjectManifest; thread: MossBotThread }>(Ipc.mossBotProjectGet, {
+      projectId,
       title: project.projectName || '项目便利贴',
     })
-      .then((res) => {
+      .then(async (projRes) => {
+        if (syncToken !== boardSyncTokenRef.current) return
+        const targetBoardId = projRes.manifest.activeBoardId || fallbackBoardId
+        expectedBoardIdRef.current = targetBoardId
+        lastProjectThreadIdRef.current = projRes.thread.id
+        setState((prev) => {
+          if (!prev) return prev
+          const exists = prev.threads.some((t) => t.id === projRes.thread.id)
+          const threads = exists
+            ? prev.threads.map((t) => (t.id === projRes.thread.id ? projRes.thread : t))
+            : [...prev.threads, projRes.thread]
+          return {
+            ...prev,
+            projectManifest: projRes.manifest,
+            threads,
+            messages: prev.messages[projRes.thread.id] ? prev.messages : { ...prev.messages, [projRes.thread.id]: [] },
+          }
+        })
+        setActiveThreadId((curr) => (curr === 'th_maintenance' ? curr : projRes.thread.id))
+        if (currentActiveBoardId === targetBoardId && !boardSelectInFlightRef.current) return
+        const boardRes = await call<{ activeBoardId: string; boards: MossBotState['boards']; board: MossBotState['board'] }>(
+          Ipc.mossBotBoardSelect,
+          {
+            boardId: targetBoardId,
+            title: projRes.manifest.boards.find((b) => b.id === targetBoardId)?.title ?? (project.projectName || '项目便利贴'),
+          },
+        )
         if (syncToken !== boardSyncTokenRef.current) return
         boardSelectInFlightRef.current = false
         setSelectedCardId(null)
         setLinkingFromId(null)
         setState((prev) => {
           if (!prev) return prev
-          if (prev.activeBoardId === res.board.id && prev.board.revision > res.board.revision) {
-            return { ...prev, boards: res.boards }
+          if (prev.activeBoardId === boardRes.board.id && prev.board.revision > boardRes.board.revision) {
+            return { ...prev, boards: boardRes.boards }
           }
-          return { ...prev, activeBoardId: res.activeBoardId, boards: res.boards, board: res.board }
+          return { ...prev, activeBoardId: boardRes.activeBoardId, boards: boardRes.boards, board: boardRes.board }
         })
       })
       .catch((error: unknown) => {
@@ -361,7 +394,8 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
         boardSelectInFlightRef.current = false
         toast.push(error instanceof Error ? error.message : String(error), 'error')
       })
-  }, [enabled, botMode, project.loaded, project.projectId, project.projectName, currentActiveBoardId, hasState, toast])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled, botMode, project.loaded, project.projectId, project.projectName, hasState, toast])
 
   // Subscribe to monotonic Moss Bot event stream with subscription-scoped single-flight gap recovery.
   useEffect(() => {
@@ -1225,6 +1259,11 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
       resolvingApprovals={resolvingApprovals}
       onDraftChange={setDraft}
       onSelectThread={setActiveThreadId}
+      projectThreadId={lastProjectThreadIdRef.current}
+      onSwitchToLobby={() => setActiveThreadId('th_main')}
+      onReturnToProject={() => {
+        if (lastProjectThreadIdRef.current) setActiveThreadId(lastProjectThreadIdRef.current)
+      }}
       onBackFromWorker={() => {
         const target = workerOriginThreadRef.current
         setActiveThreadId(target === 'th_maintenance' && !state.selfEditEnabled ? 'th_main' : target)
@@ -1615,13 +1654,31 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
   }
 
   const dialogs = state ? (
-    <ProviderDialog
-      open={providerDialogOpen}
-      providers={providers}
-      onClose={() => setProviderDialogOpen(false)}
-      onChanged={reloadState}
-      onConnected={() => void reloadState()}
-    />
+    <>
+      <ProviderDialog
+        open={providerDialogOpen}
+        providers={providers}
+        onClose={() => setProviderDialogOpen(false)}
+        onChanged={reloadState}
+        onConnected={() => void reloadState()}
+      />
+      <MossBotProjectPackModal
+        open={newProjectModalOpen}
+        onClose={() => setNewProjectModalOpen(false)}
+        onConfirm={({ name, preset, packs }) => {
+          if (!project.createProject) return
+          void project
+            .createProject(name)
+            .then(async (id) => {
+              if (!id) return
+              await call(Ipc.mossBotProjectInit, { projectId: id, title: name, preset, packs })
+              await project.openProject?.(id)
+              toast.push(`已创建项目「${name}」`, 'success')
+            })
+            .catch((error: unknown) => toast.push(error instanceof Error ? error.message : String(error), 'error'))
+        }}
+      />
+    </>
   ) : null
 
   const statusDot: 'ok' | 'warn' | 'error' = !state
@@ -1644,6 +1701,7 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
     onInterceptCardSelect,
     extraFitBounds,
     onBoardBackgroundClick,
+    openNewProjectModal: () => setNewProjectModalOpen(true),
     statusDot,
     permissionShortLabel,
     isLinking: linkingFromId !== null,

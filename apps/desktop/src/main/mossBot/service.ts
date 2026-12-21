@@ -23,10 +23,20 @@ import type { MainCapabilityDispatcher } from '../capabilities/dispatcher'
 import { codedError } from '../lib/codedError'
 import { getSettings } from '../services/settings'
 import { listBookmarks } from './bookmarkStore'
-import { listBoards, upsertStickyCard } from './boardStore'
-import { buildStaticToolPackDirectory } from '@shared/mossBotToolPacks'
+import { listBoards, selectBoard, upsertStickyCard } from './boardStore'
+import { buildStaticToolPackDirectory, type MossBotToolPackId, type MossBotToolPackPreset } from '@shared/mossBotToolPacks'
 import { buildDynamicPolicyDigest, buildMossBotTools, computeOmpHeadHash } from './capabilityBridge'
-import { formatMemoryDigest, getMemoryOverview, getMemoryRevisionKey, tryParseProjectIdFromBoardId } from './memoryStore'
+import { formatMemoryDigest, getMemoryOverview, getMemoryRevisionKey } from './memoryStore'
+import {
+  addProjectBoard,
+  buildProjectToolPackDelta,
+  foldProjectToolPacks,
+  getProjectManifest,
+  initProjectManifest,
+  resolveProjectIdForBoard,
+  selectProjectBoard,
+  setProjectToolPacks,
+} from './projectManifestStore'
 import { listMossBotSkills } from './skillStore'
 import { listStickyTemplates } from './templateStore'
 import {
@@ -44,6 +54,7 @@ import {
   appendMossBotMessage,
   conciergePrompt,
   ensureMaintenanceThread,
+  ensureProjectThread,
   flushMossBotPersistence,
   getMossBotMaintenanceStatus,
   getMossBotPermissionMode,
@@ -68,7 +79,7 @@ import {
 
 export { listMossBotEventsSince }
 
-const MAX_WARM_SESSIONS = 3
+const MAX_WARM_SESSIONS = 4
 const MAX_ACTIVE_WORKERS = 2
 const IDLE_EVICT_MS = 5 * 60_000
 const TURN_TIMEOUT_MS = 180_000
@@ -352,7 +363,7 @@ export function buildProjectSyncBlock(input: {
     if (input.boardId) {
       const label = sanitizeContextTag(`${input.boardId}${input.boardTitle ? ` · ${input.boardTitle}` : ''}`)
       parts.push(`<board_sync>\n当前活动画板：${label}\n</board_sync>`)
-    } else if (input.prev.boardKey) {
+    } else {
       parts.push('<board_sync>\n（当前无活动画板，请忽略先前的画板信息。）\n</board_sync>')
     }
   }
@@ -499,8 +510,9 @@ export async function getMossBotState(): Promise<MossBotState> {
   const cursor = getMossBotStreamCursor()
   const state = loadMossBotState()
   const boardInfo = listBoards()
-  const activeProjectId = tryParseProjectIdFromBoardId(boardInfo.activeBoardId)
+  const activeProjectId = resolveProjectIdForBoard(boardInfo.activeBoardId)
   const memory = getMemoryOverview(activeProjectId)
+  const projectManifest = activeProjectId ? getProjectManifest(activeProjectId) : null
   const mergedMessages: Record<string, MossBotMessage[]> = {}
   for (const [tid, list] of Object.entries(state.messages)) {
     const activeTurn = sessions.get(tid)?.activeTurn
@@ -530,6 +542,7 @@ export async function getMossBotState(): Promise<MossBotState> {
     activeBoardId: boardInfo.activeBoardId,
     boards: boardInfo.boards,
     board: boardInfo.board,
+    projectManifest,
     templates: listStickyTemplates(),
     skills: listMossBotSkills(boundDispatcher),
     memory,
@@ -692,11 +705,16 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
       throw codedError('E_MOSS_BOT_NO_MODEL', '请先在 设置 › 语言模型 中连接至少一个语言模型')
     }
 
+    const ownerProjectId = thread.studioProjectId
+    const ownerManifest = ownerProjectId ? getProjectManifest(ownerProjectId) : null
     const toolBundle = buildMossBotTools({
       dispatcher: boundDispatcher,
       threadId: thread.id,
       role: thread.role,
       boardId,
+      studioProjectId: ownerProjectId,
+      packs: ownerManifest ? ownerManifest.toolPacks.locked : undefined,
+      getDisabledPacks: ownerProjectId ? () => new Set(getProjectManifest(ownerProjectId).toolPacks.pending.remove) : undefined,
       getBoardId: () => {
         const current = sessions.get(thread.id)
         return resolveSessionBoardId({
@@ -736,7 +754,7 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
         step.summary = `命中 ${titles.length} 条：${preview}${titles.length > 2 ? ' 等' : ''}`
         pushMossBotEvent({ kind: 'tool-step', threadId: thread.id, messageId: turn!.messageId, step: { ...step } })
       },
-      dispatchWorker: thread.role === 'concierge' ? dispatchWorkerTask : undefined,
+      dispatchWorker: thread.role === 'concierge' ? (input) => dispatchWorkerTask(input, thread.studioProjectId) : undefined,
       readWorkerStatus: thread.role === 'concierge' ? readWorkersSummary : undefined,
     })
 
@@ -902,11 +920,15 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
   }
 }
 
-async function dispatchWorkerTask(input: { projectKey: string; title: string; prompt: string }): Promise<Record<string, unknown>> {
+async function dispatchWorkerTask(
+  input: { projectKey: string; title: string; prompt: string },
+  studioProjectId?: string,
+): Promise<Record<string, unknown>> {
   if (getSettings().mossBotEnabled !== true) throw codedError('E_FEATURE_OFF', 'Moss Bot 已关闭')
-  const key = input.projectKey.trim().toLowerCase().slice(0, 64) || 'default'
+  const rawKey = input.projectKey.trim().toLowerCase().slice(0, 64) || 'default'
+  const key = `${studioProjectId || 'lobby'}:${rawKey}`
   if (pendingWorkerKeys.has(key)) {
-    return { dispatched: false, busy: true, projectKey: key, error: `课题「${input.title || key}」正在派发中，请稍候` }
+    return { dispatched: false, busy: true, projectKey: key, error: `课题「${input.title || rawKey}」正在派发中，请稍候` }
   }
   const activeWorkers =
     pendingWorkerKeys.size + [...sessions.values()].filter((s) => s.role === 'worker' && (s.activeTurn !== null || !s.client)).length
@@ -929,6 +951,7 @@ async function dispatchWorkerTask(input: { projectKey: string; title: string; pr
         id: `th_${randomUUID().slice(0, 8)}`,
         title: input.title.trim().slice(0, 80) || '后台创作任务',
         role: 'worker',
+        ...(studioProjectId ? { studioProjectId } : {}),
         projectKey: key,
         status: 'idle',
         sessionId: randomUUID(),
@@ -1138,7 +1161,9 @@ async function startTurn(
   slot.activeTurn = turn
 
   try {
-    const turnProjectId = tryParseProjectIdFromBoardId(turnBoardId)
+    const turnProjectId = thread.studioProjectId ?? resolveProjectIdForBoard(turnBoardId)
+    const turnManifest = turnProjectId ? getProjectManifest(turnProjectId) : null
+    const packDelta = turnManifest ? buildProjectToolPackDelta(turnManifest) : null
     // Drain all queued thinking-level updates regardless of earlier failures; bound retries per failed target.
     const failedThinkingTargets = new Set<MossBotThinkingLevel>()
     while (!turn.finished && !turn.stopRequested && slot.activeTurn === turn) {
@@ -1186,6 +1211,7 @@ async function startTurn(
       boardTitle: boardMeta?.title,
       policyText: policy.text,
       policySig: policy.signature,
+      ...(packDelta ? { toolPackDelta: packDelta.text, toolPackSig: packDelta.sig } : {}),
     })
     if (syncRes.changed && syncRes.block) {
       ompPrompt = `${syncRes.block}\n\n${ompPrompt}`
@@ -1349,4 +1375,78 @@ export async function resetMossBotConversation(): Promise<MossBotState> {
   statsByThread.clear()
   await resetMossBotStateStore()
   return getMossBotState()
+}
+
+export function getMossBotProject(
+  projectId: string,
+  title?: string,
+): { manifest: ReturnType<typeof getProjectManifest>; thread: MossBotThread } {
+  const manifest = getProjectManifest(projectId, title)
+  const thread = ensureProjectThread(manifest.projectId, manifest.session.threadId, manifest.session.ompSessionId, title)
+  return { manifest, thread }
+}
+
+export async function initMossBotProject(
+  projectId: string,
+  options: { title?: string; preset?: MossBotToolPackPreset; packs?: readonly MossBotToolPackId[] } = {},
+): Promise<{ manifest: ReturnType<typeof getProjectManifest>; thread: MossBotThread }> {
+  const manifest = await initProjectManifest(projectId, options)
+  const thread = ensureProjectThread(manifest.projectId, manifest.session.threadId, manifest.session.ompSessionId, options.title)
+  pushMossBotEvent({ kind: 'project-updated', manifest })
+  return { manifest, thread }
+}
+
+export async function setMossBotProjectPacks(
+  projectId: string,
+  options: { preset?: MossBotToolPackPreset; packs?: readonly MossBotToolPackId[]; title?: string },
+): Promise<{ manifest: ReturnType<typeof getProjectManifest> }> {
+  const { manifest } = await setProjectToolPacks(projectId, options)
+  pushMossBotEvent({ kind: 'project-updated', manifest })
+  return { manifest }
+}
+
+export async function foldMossBotProjectNow(projectId: string): Promise<{ manifest: ReturnType<typeof getProjectManifest> }> {
+  const current = getProjectManifest(projectId)
+  const slot = sessions.get(current.session.threadId)
+  const headHash = slot?.headHash
+  if (slot && !slot.activeTurn) {
+    await releaseSlot(slot, '已应用新的工具集前缀并准备重建缓存。')
+  }
+  const manifest = await foldProjectToolPacks(projectId, { headHash })
+  pushMossBotEvent({ kind: 'project-updated', manifest })
+  return { manifest }
+}
+
+export async function addMossBotProjectBoard(
+  projectId: string,
+  title: string,
+  projectTitle?: string,
+): Promise<{
+  manifest: ReturnType<typeof getProjectManifest>
+  board: Awaited<ReturnType<typeof selectBoard>>['board']
+  boards: Awaited<ReturnType<typeof selectBoard>>['boards']
+}> {
+  const boardId = `pb-${randomUUID().slice(0, 8)}`
+  // Write the board file first before publishing its ID in the project manifest.
+  const created = await selectBoard(boardId, title)
+  const { manifest } = await addProjectBoard(projectId, title, projectTitle, boardId)
+  pushMossBotEvent({ kind: 'project-updated', manifest })
+  pushMossBotEvent({ kind: 'board-updated', board: created.board, boards: created.boards, switchActive: true })
+  return { manifest, board: created.board, boards: created.boards }
+}
+
+export async function selectMossBotProjectBoard(
+  projectId: string,
+  boardId: string,
+): Promise<{
+  manifest: ReturnType<typeof getProjectManifest>
+  board: Awaited<ReturnType<typeof selectBoard>>['board']
+  boards: Awaited<ReturnType<typeof selectBoard>>['boards']
+}> {
+  const manifest = await selectProjectBoard(projectId, boardId)
+  const entry = manifest.boards.find((b) => b.id === boardId)
+  const selected = await selectBoard(boardId, entry?.title)
+  pushMossBotEvent({ kind: 'project-updated', manifest })
+  pushMossBotEvent({ kind: 'board-updated', board: selected.board, boards: selected.boards, switchActive: true })
+  return { manifest, board: selected.board, boards: selected.boards }
 }

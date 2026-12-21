@@ -8,7 +8,14 @@ import type { StudioProject } from './useStudioProject'
 const STATUS_TEXT = { idle: '', saving: '保存中…', saved: '已保存', error: '保存失败' } as const
 
 /** Project name with its menu, plus the quiet autosave status, shown in the title bar. */
-export function ProjectSwitcher({ project }: { project: StudioProject }): React.JSX.Element {
+export function ProjectSwitcher({
+  project,
+  onNewProject,
+}: {
+  project: StudioProject
+  /** Optional override (used in Moss Bot mode to open the Tool Pack preset picker before creating). */
+  onNewProject?: () => void
+}): React.JSX.Element {
   const [renaming, setRenaming] = useState(false)
   const [renameDraft, setRenameDraft] = useState('')
   const [deleting, setDeleting] = useState(false)
@@ -41,7 +48,8 @@ export function ProjectSwitcher({ project }: { project: StudioProject }): React.
             <MenuItem
               onSelect={() => {
                 close()
-                void project.newProject()
+                if (onNewProject) onNewProject()
+                else void project.newProject()
               }}
             >
               新建项目

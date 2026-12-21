@@ -29,9 +29,13 @@ import { isNetworkPath, pathLinksToNetwork } from './lib/localPath'
 import { agentHub, attachCapabilityApproval, capabilityApprovalQueue, stopAgentHub } from './agentHub'
 import { assertExternalAgentsOn, externalAgentsOn } from './externalAgents'
 import {
+  addMossBotProjectBoard,
   compactMossBotThread,
   configureMossBotHost,
+  foldMossBotProjectNow,
+  getMossBotProject,
   getMossBotState,
+  initMossBotProject,
   invalidateMossBotSessions,
   listMossBotEventsSince,
   mossBotBoards,
@@ -41,9 +45,11 @@ import {
   mossBotTemplates,
   refreshMossBotStats,
   resetMossBotConversation,
+  selectMossBotProjectBoard,
   sendMossBotMessage,
   setMossBotMaintenanceMode,
   setMossBotPermissionMode,
+  setMossBotProjectPacks,
   setMossBotThinkingLevel,
   stopMossBot,
   stopMossBotThread,
@@ -460,6 +466,20 @@ export function registerIpc(): void {
   handleMossBot(Ipc.mossBotBoardCreate, schemas.mossBotBoardCreate, ({ title }) => mossBotBoards.create(title))
   handleMossBot(Ipc.mossBotBoardSelect, schemas.mossBotBoardId, ({ boardId, title }) => mossBotBoards.select(boardId, title))
   handleMossBot(Ipc.mossBotBoardDelete, schemas.mossBotBoardId, ({ boardId }) => mossBotBoards.remove(boardId))
+  handleMossBot(Ipc.mossBotProjectGet, schemas.mossBotProjectGet, ({ projectId, title }) => getMossBotProject(projectId, title))
+  handleMossBot(Ipc.mossBotProjectInit, schemas.mossBotProjectInit, ({ projectId, title, preset, packs }) =>
+    initMossBotProject(projectId, { title, preset, packs }),
+  )
+  handleMossBot(Ipc.mossBotProjectPacksSet, schemas.mossBotProjectPacksSet, ({ projectId, preset, packs, title }) =>
+    setMossBotProjectPacks(projectId, { preset, packs, title }),
+  )
+  handleMossBot(Ipc.mossBotProjectFoldNow, schemas.mossBotProjectFoldNow, ({ projectId }) => foldMossBotProjectNow(projectId))
+  handleMossBot(Ipc.mossBotProjectBoardAdd, schemas.mossBotProjectBoardAdd, ({ projectId, title, projectTitle }) =>
+    addMossBotProjectBoard(projectId, title, projectTitle),
+  )
+  handleMossBot(Ipc.mossBotProjectBoardSelect, schemas.mossBotProjectBoardSelect, ({ projectId, boardId }) =>
+    selectMossBotProjectBoard(projectId, boardId),
+  )
   handleMossBot(Ipc.mossBotCardUpsert, schemas.mossBotCardUpsert, ({ card, boardId }) => mossBotBoards.upsertCard(card, boardId))
   handleMossBot(Ipc.mossBotCardDelete, schemas.mossBotCardDelete, ({ cardId, boardId }) => mossBotBoards.deleteCard(cardId, boardId))
   handleMossBot(Ipc.mossBotLinkToggle, schemas.mossBotLinkToggle, ({ fromId, toId, label, boardId }) =>

@@ -178,6 +178,9 @@ export interface MossBotChatProps {
   resolvingApprovals: ReadonlySet<string>
   onDraftChange: (value: string) => void
   onSelectThread: (threadId: string) => void
+  onSwitchToLobby?: () => void
+  onReturnToProject?: () => void
+  projectThreadId?: string | null
   onBackFromWorker?: () => void
   onSend: (options: {
     message: string
@@ -226,6 +229,9 @@ export function MossBotChat({
   resolvingApprovals,
   onDraftChange,
   onSelectThread,
+  onSwitchToLobby,
+  onReturnToProject,
+  projectThreadId,
   onBackFromWorker,
   onSend,
   onStop,
@@ -359,6 +365,17 @@ export function MossBotChat({
               </span>
             </div>
             <div className="flex-1" />
+
+            {!isMaintenance && projectThreadId && onSwitchToLobby && onReturnToProject ? (
+              <button
+                type="button"
+                data-moss-bot-lobby-toggle
+                onClick={() => (activeThreadId === 'th_main' ? onReturnToProject() : onSwitchToLobby())}
+                className="flex h-7 shrink-0 items-center rounded-md bg-surface px-2 text-micro font-medium text-ink-2 transition-colors hover:bg-raised hover:text-ink"
+              >
+                {activeThreadId === 'th_main' ? '回项目' : '大厅'}
+              </button>
+            ) : null}
 
             {workers.length > 0 ? (
               <Popover

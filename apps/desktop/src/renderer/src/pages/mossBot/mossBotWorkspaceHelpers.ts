@@ -127,6 +127,8 @@ export function applyBotEvent(state: MossBotState, envelope: MossBotEventEnvelop
         ...(shouldReplaceBoard ? { activeBoardId: payload.board.id, board: payload.board } : {}),
       }
     }
+    case 'project-updated':
+      return { ...state, seq: envelope.seq, projectManifest: payload.manifest }
     case 'templates-updated':
       return { ...state, seq: envelope.seq, templates: payload.templates }
     case 'skills-updated':
