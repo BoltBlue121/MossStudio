@@ -1,21 +1,25 @@
 import { languageProvider } from '@shared/ai'
 import { Events, Ipc } from '@shared/channels'
 import { schemas } from '@shared/schemas'
-import type {
-  MossBotBoard,
-  MossBotBoardSummary,
-  MossBotEventEnvelope,
-  MossBotEventPayload,
-  MossBotMemoryOverview,
-  MossBotMessage,
-  MossBotPermissionMode,
-  MossBotRuntimeInfo,
-  MossBotSendInput,
-  MossBotSkill,
-  MossBotState,
-  MossBotStickyCard,
-  MossBotStickyTemplate,
-  MossBotThread,
+import {
+  DEFAULT_VISIBLE_BOOKMARK_BUILTINS,
+  MAX_BOOKMARK_ITEMS,
+  type MossBotBoard,
+  type MossBotBoardSummary,
+  type MossBotBookmarkItem,
+  type MossBotBookmarksState,
+  type MossBotEventEnvelope,
+  type MossBotEventPayload,
+  type MossBotMemoryOverview,
+  type MossBotMessage,
+  type MossBotPermissionMode,
+  type MossBotRuntimeInfo,
+  type MossBotSendInput,
+  type MossBotSkill,
+  type MossBotState,
+  type MossBotStickyCard,
+  type MossBotStickyTemplate,
+  type MossBotThread,
 } from '@shared/mossBot'
 import { FIXTURE_NOW } from './fixtures'
 import type { MockBackendState } from './scenarios'
@@ -43,6 +47,7 @@ export interface MockMossBotState {
   templates: MossBotStickyTemplate[]
   skills: MossBotSkill[]
   memory: MossBotMemoryOverview
+  bookmarks: MossBotBookmarksState
   events: MossBotEventEnvelope[]
   /** Optional canned assistant reply when the UI invokes `moss-bot:send`. */
   nextReply?: { text: string; createCard?: Partial<MossBotStickyCard> }
@@ -320,6 +325,10 @@ export function mossBotStateFixture(patch: Partial<MockMossBotState> = {}): Mock
       },
     ],
     memory: { profile: '', topics: [] },
+    bookmarks: {
+      visibleBuiltins: [...DEFAULT_VISIBLE_BOOKMARK_BUILTINS],
+      items: [],
+    },
     events: [],
     ...patch,
   }
@@ -372,6 +381,7 @@ function snapshotOf(state: MockBackendState): MossBotState {
     templates: mb.templates,
     skills: mb.skills,
     memory: mb.memory,
+    bookmarks: mb.bookmarks,
   }
 }
 
@@ -914,6 +924,88 @@ export function addMossBotHandlers(
       }
       push(context, { kind: 'memory-updated', memory: context.state.mossBot.memory })
       return context.state.mossBot.memory
+    }),
+  )
+
+  register(
+    Ipc.mossBotBookmarksGet,
+    gated((_, { state }) => state.mossBot.bookmarks),
+  )
+
+  register(
+    Ipc.mossBotBookmarksSetBuiltins,
+    gated((payload, context) => {
+      const { visibleBuiltins } = schemas.mossBotBookmarksSetBuiltins.parse(payload)
+      const deduped = [...new Set(visibleBuiltins)]
+      context.state.mossBot.bookmarks = {
+        ...context.state.mossBot.bookmarks,
+        visibleBuiltins: deduped,
+      }
+      push(context, { kind: 'bookmarks-updated', bookmarks: context.state.mossBot.bookmarks })
+      return context.state.mossBot.bookmarks
+    }),
+  )
+
+  register(
+    Ipc.mossBotBookmarkUpsert,
+    gated((payload, context) => {
+      const input = schemas.mossBotBookmarkUpsert.parse(payload)
+      const current = context.state.mossBot.bookmarks
+      const now = new Date().toISOString()
+      let idx = input.id ? current.items.findIndex((it) => it.id === input.id) : -1
+      if (idx < 0 && input.kind === 'pinned-sticky' && input.stickyId && input.boardId) {
+        idx = current.items.findIndex((it) => it.kind === 'pinned-sticky' && it.boardId === input.boardId && it.stickyId === input.stickyId)
+      }
+      let item: MossBotBookmarkItem
+      let created = false
+      let items: MossBotBookmarkItem[]
+      if (idx >= 0) {
+        const existing = current.items[idx]!
+        item = {
+          ...existing,
+          kind: input.kind,
+          title: input.title,
+          detail: input.detail,
+          tone: input.tone,
+          ...(input.dueHint ? { dueHint: input.dueHint } : {}),
+          ...(input.kind === 'pinned-sticky' ? { stickyId: input.stickyId, boardId: input.boardId } : {}),
+          updatedAt: now,
+        }
+        if (!input.dueHint) delete item.dueHint
+        items = current.items.map((it, i) => (i === idx ? item : it))
+      } else {
+        if (current.items.length >= MAX_BOOKMARK_ITEMS) throw fail('BOOKMARK_LIMIT', '顶端书签已达上限')
+        created = true
+        item = {
+          id: `bmk-${current.items.length + 1}`,
+          kind: input.kind,
+          title: input.title,
+          detail: input.detail,
+          tone: input.tone,
+          source: 'user',
+          ...(input.dueHint ? { dueHint: input.dueHint } : {}),
+          ...(input.kind === 'pinned-sticky' ? { stickyId: input.stickyId, boardId: input.boardId } : {}),
+          createdAt: now,
+          updatedAt: now,
+        }
+        items = [...current.items, item]
+      }
+      context.state.mossBot.bookmarks = { ...current, items }
+      push(context, { kind: 'bookmarks-updated', bookmarks: context.state.mossBot.bookmarks })
+      return { item, bookmarks: context.state.mossBot.bookmarks, created }
+    }),
+  )
+
+  register(
+    Ipc.mossBotBookmarkRemove,
+    gated((payload, context) => {
+      const { id } = schemas.mossBotBookmarkRemove.parse(payload)
+      const current = context.state.mossBot.bookmarks
+      const before = current.items.length
+      const items = current.items.filter((it) => it.id !== id)
+      context.state.mossBot.bookmarks = { ...current, items }
+      if (items.length !== before) push(context, { kind: 'bookmarks-updated', bookmarks: context.state.mossBot.bookmarks })
+      return { removed: items.length !== before, bookmarks: context.state.mossBot.bookmarks }
     }),
   )
 

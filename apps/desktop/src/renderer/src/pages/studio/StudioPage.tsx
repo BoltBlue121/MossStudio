@@ -47,7 +47,7 @@ import { StudioPanels, type PanelId } from './StudioPanels'
 import { GbcPanel } from './GbcPanel'
 import { sizeLike, withParsedRegions } from './pictureRegions'
 import type { GbcPicture } from '@shared/gbc'
-import { deriveReadiness, isWorkerRun, resolveBundle, type Blocker } from './readiness'
+import { deriveReadiness, installedBundles, isWorkerRun, resolveBundle, type Blocker } from './readiness'
 import {
   canvasModelForWorkerPick,
   isWorkerDaemonHost,
@@ -226,6 +226,53 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
     if (botActive) setLeftMode({ kind: 'closed' })
   }
   const botDetailsCollapsed = botActive && leftMode.kind === 'closed'
+  /** 助手 is the built-in chat or the 协同 panel for external Agents; the choice is remembered. */
+  const [assistantMode, setAssistantMode] = useState<'builtin' | 'collab'>(() =>
+    readStorage(ASSISTANT_MODE_KEY) === 'collab' ? 'collab' : 'builtin',
+  )
+  const chooseAssistantMode = (mode: 'builtin' | 'collab'): void => {
+    setAssistantMode(mode)
+    writeStorage(ASSISTANT_MODE_KEY, mode)
+  }
+  const [widths, setWidths] = useState(initialWidths)
+  const animationsOn = useUiAnimationEnabled()
+  const [viewer, setViewer] = useState<{ canvasId: string; index: number } | null>(null)
+  const [adapterPickerOpen, setAdapterPickerOpen] = useState(false)
+  // 从作品选择: the input a picture from 作品 goes into.
+  // 从作品选择: the input a picture from 作品 goes into, or (right-click on the board) where it goes on the board.
+  const [galleryTarget, setGalleryTarget] = useState<PickTarget | { at: { x: number; y: number } } | { underlayOf: string } | null>(null)
+
+  const remoteEnabled = settings?.remoteHostsEnabled === true
+  /** 设置 › 功能 › 外部 Agent: the 协同 panel beside the 助手. */
+  const externalAgents = settings?.externalAgentsEnabled === true
+  /** 运行位置: local (or empty) for this computer, else an SSH host id. */
+  const selectRemoteHost = useCallback((id: string) => {
+    const next = id === LOCAL_HOST_ID ? '' : id
+    setRemoteHostId(next)
+    writeStorage(HOST_KEY, next || null)
+  }, [])
+  const remoteHost = remoteEnabled ? (hosts.find((host) => host.id === remoteHostId) ?? null) : null
+  // A Worker daemon picked as 运行位置 reports its own detected models and registered LoRAs.
+  const workerHost = isWorkerDaemonHost(remoteHost) ? remoteHost : null
+  const workerModels = useWorkerModels(workerHost?.id ?? null)
+  const workerModelPick = workerHost ? (workerPicks.get(workerHost.id) ?? null) : null
+  const workerLoras = useWorkerLoras(workerHost?.id ?? null)
+  const workerAdapters = useMemo(() => (workerLoras.items ? workerAdapterEntries(workerLoras.items) : null), [workerLoras.items])
+  const bundle = workerHost
+    ? resolveWorkerBundle(
+        workerHost,
+        workerModels.inventory,
+        workerModelOrder(workerModelPick, selected?.modelBundleId, preferredBundleId),
+        catalog,
+      )
+    : resolveBundle(catalog, selected?.modelBundleId, preferredBundleId)
+  const worker = isWorkerRun(bundle.bundle, remoteHost)
+  const localInstalledBundles = useMemo(() => installedBundles(catalog), [catalog])
+  const workerAvailableBundles = useMemo(
+    () => (workerHost && workerModels.inventory ? workerModelBundles(workerModels.inventory.models) : []),
+    [workerHost, workerModels.inventory],
+  )
+  const localInstalledLoraCount = useMemo(() => catalog?.adapters.filter((a) => a.installed).length ?? 0, [catalog])
   const botWorkspace = useMossBotWorkspace({
     enabled: mossBotEnabled,
     botMode,
@@ -275,49 +322,45 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
       toast.push(`已新建放大卡「${made.created.title}」`, 'success')
     },
     onOpenGbc: () => setActivePanelId('gbc'),
+    globalStatus: {
+      remoteEnabled,
+      gpuInventory,
+      hosts,
+      activeHostId: remoteHost?.id ?? '',
+      workerLoraCount: workerHost ? (workerAdapters?.length ?? null) : null,
+      activeBundle: bundle.bundle,
+      bundles: workerHost ? workerAvailableBundles : localInstalledBundles,
+      isWorker: Boolean(workerHost),
+      loraCount: workerHost ? (workerAdapters?.length ?? 0) : localInstalledLoraCount,
+      onSelectHost: selectRemoteHost,
+      onTestHost: async (id) => {
+        try {
+          const tested = await call<ManagedHost>(Ipc.hostsTest, { id })
+          toast.push(
+            tested.status === 'ok' ? `「${tested.name}」连接正常` : tested.error || `「${tested.name}」连接异常`,
+            tested.status === 'ok' ? 'success' : 'error',
+          )
+        } catch (error) {
+          toast.push(error instanceof Error ? error.message : String(error), 'error')
+        }
+      },
+      onSelectBundle: (id) => {
+        if (workerHost) {
+          const item = workerModels.inventory?.models.find((model) => model.id === id)
+          const over = canvasModelForWorkerPick(item, catalog, selected?.modelBundleId)
+          const picks = new Map(workerPicks)
+          if (id) picks.set(workerHost.id, { id, over })
+          else picks.delete(workerHost.id)
+          setWorkerPicks(picks)
+          writeStorage(WORKER_MODEL_KEY, JSON.stringify(Object.fromEntries(picks)))
+          return
+        }
+        setPreferredBundleId(id)
+        writeStorage(BUNDLE_KEY, id || null)
+      },
+    },
     project,
   })
-  /** 助手 is the built-in chat or the 协同 panel for external Agents; the choice is remembered. */
-  const [assistantMode, setAssistantMode] = useState<'builtin' | 'collab'>(() =>
-    readStorage(ASSISTANT_MODE_KEY) === 'collab' ? 'collab' : 'builtin',
-  )
-  const chooseAssistantMode = (mode: 'builtin' | 'collab'): void => {
-    setAssistantMode(mode)
-    writeStorage(ASSISTANT_MODE_KEY, mode)
-  }
-  const [widths, setWidths] = useState(initialWidths)
-  const animationsOn = useUiAnimationEnabled()
-  const [viewer, setViewer] = useState<{ canvasId: string; index: number } | null>(null)
-  const [adapterPickerOpen, setAdapterPickerOpen] = useState(false)
-  // 从作品选择: the input a picture from 作品 goes into.
-  // 从作品选择: the input a picture from 作品 goes into, or (right-click on the board) where it goes on the board.
-  const [galleryTarget, setGalleryTarget] = useState<PickTarget | { at: { x: number; y: number } } | { underlayOf: string } | null>(null)
-
-  const remoteEnabled = settings?.remoteHostsEnabled === true
-  /** 设置 › 功能 › 外部 Agent: the 协同 panel beside the 助手. */
-  const externalAgents = settings?.externalAgentsEnabled === true
-  /** 运行位置: local (or empty) for this computer, else an SSH host id. */
-  const selectRemoteHost = useCallback((id: string) => {
-    const next = id === LOCAL_HOST_ID ? '' : id
-    setRemoteHostId(next)
-    writeStorage(HOST_KEY, next || null)
-  }, [])
-  const remoteHost = remoteEnabled ? (hosts.find((host) => host.id === remoteHostId) ?? null) : null
-  // A Worker daemon picked as 运行位置 reports its own detected models and registered LoRAs.
-  const workerHost = isWorkerDaemonHost(remoteHost) ? remoteHost : null
-  const workerModels = useWorkerModels(workerHost?.id ?? null)
-  const workerModelPick = workerHost ? (workerPicks.get(workerHost.id) ?? null) : null
-  const workerLoras = useWorkerLoras(workerHost?.id ?? null)
-  const workerAdapters = useMemo(() => (workerLoras.items ? workerAdapterEntries(workerLoras.items) : null), [workerLoras.items])
-  const bundle = workerHost
-    ? resolveWorkerBundle(
-        workerHost,
-        workerModels.inventory,
-        workerModelOrder(workerModelPick, selected?.modelBundleId, preferredBundleId),
-        catalog,
-      )
-    : resolveBundle(catalog, selected?.modelBundleId, preferredBundleId)
-  const worker = isWorkerRun(bundle.bundle, remoteHost)
   // A legacy Worker binding without a selected Worker cannot use this computer's capabilities.
   const boardFeatures = useEngineFeatures(worker && !workerHost ? null : { deviceUuid: selected?.deviceUuid, hostId: remoteHost?.id })
   const { adapters: controlAdapters, loaded: controlAdaptersLoaded } = useControlAdapters()

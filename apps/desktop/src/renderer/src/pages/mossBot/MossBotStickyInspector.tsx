@@ -1,4 +1,4 @@
-import { BookmarkPlus, CheckSquare, ExternalLink, Link2, Plus, Send, Settings2, Square, Trash2, Unlink, X } from 'lucide-react'
+import { BookmarkPlus, CheckSquare, ExternalLink, Link2, Pin, Plus, Send, Settings2, Square, Trash2, Unlink, X } from 'lucide-react'
 import { useState } from 'react'
 import type { MossBotChecklistItem, MossBotStickyCard, MossBotStickyField, MossBotStickyLink, MossBotStickyTemplate } from '@shared/mossBot'
 import type { ProjectCanvas, Settings } from '@shared/types'
@@ -16,6 +16,7 @@ export interface StickyInspectorActions {
   onSendToBot: (card: MossBotStickyCard, instruction?: string) => void
   onOpenTemplateEditor: (templateId?: string) => void
   onSaveAsCustomTemplate: (card: MossBotStickyCard) => void
+  onTogglePinBookmark?: (card: MossBotStickyCard) => void
   onStartLink: (cardId: string) => void
   onUnlink: (fromId: string, toId: string) => void
   onDelete: (cardId: string) => void
@@ -29,6 +30,7 @@ export interface MossBotStickyInspectorProps {
   templates: readonly MossBotStickyTemplate[]
   settings: Settings | null
   linkingFromId: string | null
+  pinnedToTop?: boolean
   onUpdate: (patch: Partial<MossBotStickyCard>) => void
   actions: StickyInspectorActions
 }
@@ -42,6 +44,7 @@ export function MossBotStickyInspector({
   templates,
   settings,
   linkingFromId,
+  pinnedToTop = false,
   onUpdate,
   actions,
 }: MossBotStickyInspectorProps): React.JSX.Element {
@@ -483,6 +486,18 @@ export function MossBotStickyInspector({
 
       {/* Secondary management actions */}
       <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+        {actions.onTogglePinBookmark ? (
+          <Button
+            size="xs"
+            tone={pinnedToTop ? 'secondary' : 'ghost'}
+            aria-pressed={pinnedToTop}
+            data-sticky-pin-bookmark
+            onClick={() => actions.onTogglePinBookmark?.(card)}
+          >
+            <Pin className="size-3.5" strokeWidth={1.6} />
+            {pinnedToTop ? '取消顶端钉选' : '钉到顶端书签'}
+          </Button>
+        ) : null}
         <Button size="xs" tone="ghost" onClick={() => actions.onOpenTemplateEditor(canonicalId ?? card.templateId)}>
           <Settings2 className="size-3.5" strokeWidth={1.6} />
           管理 / 编辑此种类

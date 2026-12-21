@@ -4,6 +4,8 @@ import { Events, Ipc } from '@shared/channels'
 import type { AiProviderInfo } from '@shared/ai'
 import type {
   MossBotAttachment,
+  MossBotBookmarkBuiltinId,
+  MossBotBookmarkItem,
   MossBotCardRef,
   MossBotEventEnvelope,
   MossBotManagementPanel,
@@ -13,7 +15,8 @@ import type {
   MossBotStickyKind,
   MossBotStickyTemplate,
 } from '@shared/mossBot'
-import type { ProjectCanvas, Settings } from '@shared/types'
+import { DEFAULT_VISIBLE_BOOKMARK_BUILTINS } from '@shared/mossBot'
+import type { GpuInventorySnapshot, ManagedHost, ModelBundle, ProjectCanvas, Settings } from '@shared/types'
 import { Notice } from '../../components/common/Notice'
 import { ProviderDialog } from '../../components/common/ProviderDialog'
 import { Button, LoadingRow, useToast } from '../../components/ui'
@@ -27,9 +30,12 @@ import type { BoardMenuEntry } from '../studio/BoardMenu'
 import type { Point } from '../studio/wires'
 import { stickyDimensions } from './boardMath'
 import { BotBoardToolbar, BotBoardWorld } from './MossBotBoardLayer'
+import { MossBotBookmarkItemPanel, type BookmarkDraftInput } from './MossBotBookmarkItemPanel'
 import { MossBotChat } from './MossBotChat'
 import { MossBotConsolePanel } from './MossBotConsolePanel'
+import { MossBotHostPanel } from './MossBotHostPanel'
 import { MossBotMemoryPanel } from './MossBotMemoryPanel'
+import { MossBotModelPanel } from './MossBotModelPanel'
 import { MossBotSkillPanel } from './MossBotSkillPanel'
 import { MossBotStickyInspector } from './MossBotStickyInspector'
 import { MossBotTemplatePanel, type TemplateOverrideInput, type TemplateSaveInput } from './MossBotTemplatePanel'
@@ -55,6 +61,25 @@ export type LeftPanelMode =
   | { kind: 'frame'; frameId: string; pinned: boolean }
   | { kind: 'sticky'; stickyId: string; pinned: boolean }
   | { kind: 'management'; panel: MossBotManagementPanel; cardId: string | null; pinned: boolean; editTemplateId?: string | null }
+  | { kind: 'host'; pinned: boolean }
+  | { kind: 'model'; pinned: boolean }
+  | { kind: 'bookmark'; bookmarkId: string; pinned: boolean }
+  | { kind: 'bookmark-create'; pinned: boolean }
+
+export interface MossBotGlobalStatusOptions {
+  remoteEnabled: boolean
+  gpuInventory: GpuInventorySnapshot | null
+  hosts: readonly ManagedHost[]
+  activeHostId: string
+  workerLoraCount: number | null
+  activeBundle: ModelBundle | null
+  bundles: readonly ModelBundle[]
+  isWorker: boolean
+  loraCount: number
+  onSelectHost: (hostId: string) => void
+  onTestHost: (hostId: string) => Promise<void>
+  onSelectBundle: (bundleId: string) => void
+}
 
 export interface UseMossBotWorkspaceOptions {
   enabled: boolean
@@ -72,6 +97,7 @@ export interface UseMossBotWorkspaceOptions {
   onCreateStyleFromSticky: (card: MossBotStickyCard) => void
   onCreateUpscaleFromSticky: (card: MossBotStickyCard) => void
   onOpenGbc: () => void
+  globalStatus?: MossBotGlobalStatusOptions
   project: {
     loaded: boolean
     projectId: string | null
@@ -115,6 +141,7 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
     onCreateStyleFromSticky,
     onCreateUpscaleFromSticky,
     onOpenGbc,
+    globalStatus,
     project,
   } = options
   const toast = useToast()
@@ -588,6 +615,105 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
     [leftMode, onLeftModeChange, openManagementPanel],
   )
 
+  const toggleBuiltinBookmark = useCallback(
+    (id: MossBotBookmarkBuiltinId) => {
+      if (id === 'host') {
+        if (leftMode.kind === 'host') {
+          onLeftModeChange({ kind: 'closed' })
+          return
+        }
+        setSelectedCardId(null)
+        onLeftModeChange((prev) => ({ kind: 'host', pinned: prev.kind === 'closed' ? false : prev.pinned }))
+        return
+      }
+      if (id === 'model') {
+        if (leftMode.kind === 'model') {
+          onLeftModeChange({ kind: 'closed' })
+          return
+        }
+        setSelectedCardId(null)
+        onLeftModeChange((prev) => ({ kind: 'model', pinned: prev.kind === 'closed' ? false : prev.pinned }))
+        return
+      }
+      toggleManagementPanel(id)
+    },
+    [leftMode.kind, onLeftModeChange, toggleManagementPanel],
+  )
+
+  const handleSetBuiltinVisible = useCallback(
+    (id: MossBotBookmarkBuiltinId, visible: boolean) => {
+      const current = state?.bookmarks?.visibleBuiltins ?? [...DEFAULT_VISIBLE_BOOKMARK_BUILTINS]
+      const next = visible ? (current.includes(id) ? current : [...current, id]) : current.filter((item) => item !== id)
+      void call(Ipc.mossBotBookmarksSetBuiltins, { visibleBuiltins: next }).catch((error: unknown) =>
+        toast.push(error instanceof Error ? error.message : String(error), 'error'),
+      )
+    },
+    [state?.bookmarks?.visibleBuiltins, toast],
+  )
+
+  const toggleBookmarkItem = useCallback(
+    (bookmarkId: string) => {
+      if (leftMode.kind === 'bookmark' && leftMode.bookmarkId === bookmarkId) {
+        onLeftModeChange({ kind: 'closed' })
+        return
+      }
+      setSelectedCardId(null)
+      onLeftModeChange((prev) => ({ kind: 'bookmark', bookmarkId, pinned: prev.kind === 'closed' ? false : prev.pinned }))
+    },
+    [leftMode, onLeftModeChange],
+  )
+
+  const handleSaveBookmark = useCallback(
+    async (input: BookmarkDraftInput) => {
+      try {
+        const res = await call<{ item: MossBotBookmarkItem }>(Ipc.mossBotBookmarkUpsert, input)
+        toast.push(input.id ? `已更新书签「${res.item.title}」` : `已添加到顶端书签「${res.item.title}」`, 'success')
+        onLeftModeChange((prev) => ({ kind: 'bookmark', bookmarkId: res.item.id, pinned: prev.kind === 'closed' ? false : prev.pinned }))
+      } catch (error) {
+        toast.push(error instanceof Error ? error.message : String(error), 'error')
+      }
+    },
+    [onLeftModeChange, toast],
+  )
+
+  const handleRemoveBookmark = useCallback(
+    async (id: string) => {
+      try {
+        await call(Ipc.mossBotBookmarkRemove, { id })
+        if (leftMode.kind === 'bookmark' && leftMode.bookmarkId === id) onLeftModeChange({ kind: 'closed' })
+        toast.push('已移除顶端书签', 'info')
+      } catch (error) {
+        toast.push(error instanceof Error ? error.message : String(error), 'error')
+      }
+    },
+    [leftMode, onLeftModeChange, toast],
+  )
+
+  const handleTogglePinStickyBookmark = useCallback(
+    (card: MossBotStickyCard) => {
+      const boardId = state?.activeBoardId
+      if (!boardId) return
+      const existing = state?.bookmarks?.items.find(
+        (item) => item.kind === 'pinned-sticky' && item.boardId === boardId && item.stickyId === card.id,
+      )
+      if (existing) {
+        void handleRemoveBookmark(existing.id)
+        return
+      }
+      void call<{ item: MossBotBookmarkItem }>(Ipc.mossBotBookmarkUpsert, {
+        kind: 'pinned-sticky',
+        title: (card.title.trim() || '便利贴').slice(0, 24),
+        detail: (card.summary || card.body || '').slice(0, 1000),
+        tone: card.tone,
+        stickyId: card.id,
+        boardId,
+      })
+        .then(() => toast.push(`已钉到顶端书签「${card.title}」`, 'success'))
+        .catch((error: unknown) => toast.push(error instanceof Error ? error.message : String(error), 'error'))
+    },
+    [handleRemoveBookmark, state?.activeBoardId, state?.bookmarks?.items, toast],
+  )
+
   const handleSelectStickyCard = useCallback(
     (cardId: string | null) => {
       setSelectedCardId(cardId)
@@ -914,7 +1040,23 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
     />
   )
 
-  const activeManagementPanel = leftMode.kind === 'management' ? leftMode.panel : null
+  const activeBuiltinBookmark: MossBotBookmarkBuiltinId | null =
+    leftMode.kind === 'host' ? 'host' : leftMode.kind === 'model' ? 'model' : leftMode.kind === 'management' ? leftMode.panel : null
+  const activeBookmarkItemId = leftMode.kind === 'bookmark' ? leftMode.bookmarkId : null
+  const bookmarksState = state?.bookmarks ?? { visibleBuiltins: [...DEFAULT_VISIBLE_BOOKMARK_BUILTINS], items: [] }
+  const activeRemoteHost =
+    globalStatus?.remoteEnabled && globalStatus.activeHostId
+      ? (globalStatus.hosts.find((h) => h.id === globalStatus.activeHostId) ?? null)
+      : null
+  const hostBookmarkLabel = activeRemoteHost ? activeRemoteHost.name : '本机'
+  const hostBookmarkStatus: 'ok' | 'warn' | 'error' = activeRemoteHost
+    ? activeRemoteHost.status === 'ok'
+      ? 'ok'
+      : activeRemoteHost.status === 'error'
+        ? 'error'
+        : 'warn'
+    : 'ok'
+  const modelBookmarkLabel = globalStatus?.activeBundle ? globalStatus.activeBundle.name.split(/\s+/)[0] || '已就绪' : '未就绪'
   const permissionShortLabel = state ? PERMISSION_SHORT_LABEL[state.permissionMode] : ''
   const memoryCount = state ? state.memory.topics.length + (state.memory.lessons?.length ?? 0) : 0
   const enabledSkillCount = state ? state.skills.filter((s) => s.enabled).length : 0
@@ -924,13 +1066,25 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
     <>
       <MossBotTopBookmarks
         open={botMode}
-        activePanel={activeManagementPanel}
+        visibleBuiltins={bookmarksState.visibleBuiltins}
+        items={bookmarksState.items}
+        activeBuiltin={activeBuiltinBookmark}
+        activeItemId={activeBookmarkItemId}
+        hostLabel={hostBookmarkLabel}
+        hostStatus={hostBookmarkStatus}
+        modelLabel={modelBookmarkLabel}
         memoryCount={memoryCount}
         enabledSkillCount={enabledSkillCount}
         visibleTemplateCount={visibleTemplateCount}
         permissionShortLabel={permissionShortLabel}
         selfEditEnabled={state.selfEditEnabled}
-        onTogglePanel={toggleManagementPanel}
+        onToggleBuiltin={toggleBuiltinBookmark}
+        onSetBuiltinVisible={handleSetBuiltinVisible}
+        onToggleItem={toggleBookmarkItem}
+        onCreateBookmark={() => {
+          setSelectedCardId(null)
+          onLeftModeChange((prev) => ({ kind: 'bookmark-create', pinned: prev.kind === 'closed' ? false : prev.pinned }))
+        }}
       />
       <BotBoardToolbar
         open={botMode}
@@ -978,7 +1132,79 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
 
   let leftContent: React.ReactNode = null
   let leftTitle = '窗口详情'
-  if (state && leftMode.kind === 'management') {
+  if (state && leftMode.kind === 'host' && globalStatus) {
+    leftTitle = '算力机器'
+    leftContent = (
+      <MossBotHostPanel
+        remoteEnabled={globalStatus.remoteEnabled}
+        gpuInventory={globalStatus.gpuInventory}
+        hosts={globalStatus.hosts}
+        activeHostId={globalStatus.activeHostId}
+        workerLoraCount={globalStatus.workerLoraCount}
+        onSelectHost={globalStatus.onSelectHost}
+        onTestHost={globalStatus.onTestHost}
+        onOpenSettings={(route) => void navigate(route)}
+      />
+    )
+  } else if (state && leftMode.kind === 'model' && globalStatus) {
+    leftTitle = '默认出图模型'
+    leftContent = (
+      <MossBotModelPanel
+        activeBundle={globalStatus.activeBundle}
+        bundles={globalStatus.bundles}
+        isWorker={globalStatus.isWorker}
+        hostLabel={hostBookmarkLabel}
+        loraCount={globalStatus.loraCount}
+        onSelectBundle={globalStatus.onSelectBundle}
+        onOpenModels={() => void navigate('/models')}
+      />
+    )
+  } else if (state && leftMode.kind === 'bookmark-create') {
+    leftTitle = '新建顶端提醒'
+    leftContent = (
+      <MossBotBookmarkItemPanel
+        item={null}
+        activeBoardId={state.activeBoardId}
+        stickyExistsOnActiveBoard={false}
+        onSave={handleSaveBookmark}
+      />
+    )
+  } else if (state && leftMode.kind === 'bookmark') {
+    const bookmarkItem = bookmarksState.items.find((it) => it.id === leftMode.bookmarkId) ?? null
+    const existsOnBoard = Boolean(
+      bookmarkItem?.kind === 'pinned-sticky' &&
+      bookmarkItem.boardId === state.activeBoardId &&
+      bookmarkItem.stickyId &&
+      state.board.cards.some((c) => c.id === bookmarkItem.stickyId),
+    )
+    leftTitle = bookmarkItem ? bookmarkItem.title : '顶端书签'
+    leftContent = bookmarkItem ? (
+      <MossBotBookmarkItemPanel
+        item={bookmarkItem}
+        activeBoardId={state.activeBoardId}
+        stickyExistsOnActiveBoard={existsOnBoard}
+        onSave={handleSaveBookmark}
+        onRemove={handleRemoveBookmark}
+        onSendToBot={(item) =>
+          appendDraft(`请协助处理顶端书签「${item.title}」${item.dueHint ? `（${item.dueHint}）` : ''}：${item.detail || item.title}`)
+        }
+        onOpenPinnedSticky={(stickyId) => {
+          handleSelectStickyCard(stickyId)
+          const card = state.board.cards.find((item) => item.id === stickyId)
+          if (card) {
+            const dim = stickyDimensions(card)
+            boardRef.current?.focusRect({ x: card.x, y: card.y, w: dim.w, h: dim.h })
+          }
+        }}
+      />
+    ) : (
+      <div className="p-3">
+        <Notice tone="info" title="该书签已移除">
+          请点击顶端其他书签继续浏览。
+        </Notice>
+      </div>
+    )
+  } else if (state && leftMode.kind === 'management') {
     if (leftMode.panel === 'memory') {
       leftTitle = '全局记忆'
       leftContent = (
@@ -1124,6 +1350,9 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
         templates={state.templates}
         settings={settings}
         linkingFromId={linkingFromId}
+        pinnedToTop={bookmarksState.items.some(
+          (item) => item.kind === 'pinned-sticky' && item.boardId === state.activeBoardId && item.stickyId === selectedSticky.id,
+        )}
         onUpdate={(patch) => handleUpsertCard({ id: selectedSticky.id, ...patch })}
         actions={{
           onCreateCanvasFromSticky,
@@ -1138,6 +1367,7 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
           onSendToBot: handleSendCardToBot,
           onOpenTemplateEditor: (templateId) => openManagementPanel('templates', null, templateId ?? null),
           onSaveAsCustomTemplate: handleSaveTemplate,
+          onTogglePinBookmark: handleTogglePinStickyBookmark,
           onStartLink: handleStartOrToggleLink,
           onUnlink: (fromId, toId) => handleToggleLink(fromId, toId),
           onDelete: (cardId) => {

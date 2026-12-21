@@ -126,6 +126,46 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     await toolbar.getByRole('button', { name: '适应窗口' }).first().click()
     await settle(page, 80)
 
+    // Open Host status panel via the new default `host` top bookmark; toggle `model` bookmark on via `+` manager.
+    const hostTab = page.locator('[data-bot-bookmark="host"]')
+    await hostTab.waitFor()
+    await hostTab.click()
+    await page.locator('[data-left-panel="host"]').waitFor()
+    expect(await page.locator('[data-left-panel="host"]').textContent()).toContain('本机')
+    await hostTab.click()
+    await expect.poll(() => page.locator('aside[aria-label="生成设置"]').getAttribute('data-collapsed')).toBe('true')
+
+    expect(await page.locator('[data-bot-bookmark="model"]').count()).toBe(0)
+    await page.locator('[data-bot-bookmarks-add]').click()
+    await page.getByRole('switch', { name: '显示顶端书签 出图模型' }).click()
+    await page.keyboard.press('Escape')
+    const modelTab = page.locator('[data-bot-bookmark="model"]')
+    await modelTab.waitFor()
+    await modelTab.click()
+    await page.locator('[data-left-panel="model"]').waitFor()
+    expect(await page.locator('[data-left-panel="model"]').textContent()).toContain('默认出图模型')
+    await modelTab.click()
+
+    // Create a persistent user reminder bookmark from `+` manager, verify it appears on top rail, then remove it.
+    await page.locator('[data-bot-bookmarks-add]').click()
+    await page.locator('[data-bot-bookmark-create-btn]').click()
+    const createBookmarkPanel = page.locator('[data-left-panel="bookmark-create"]')
+    await createBookmarkPanel.waitFor()
+    await createBookmarkPanel.getByLabel('书签标题').fill('导出定稿检查')
+    await createBookmarkPanel.getByLabel('短提示标签').fill('出图前')
+    await createBookmarkPanel.getByLabel('书签说明').fill('核对人物边缘与色彩')
+    await createBookmarkPanel.locator('[data-bookmark-save-btn]').click()
+    await page.locator('[data-left-panel="bookmark"]').waitFor()
+    const createdBookmarkTab = page.locator('[data-bot-bookmark-item]').filter({ hasText: '导出定稿检查' })
+    await createdBookmarkTab.waitFor()
+    await page.locator('[data-bookmark-remove-btn]').click()
+    await expect.poll(() => createdBookmarkTab.count()).toBe(0)
+
+    // Hide `model` bookmark again so default test layout stays compact before card interactions.
+    await page.locator('[data-bot-bookmarks-add]').click()
+    await page.getByRole('switch', { name: '显示顶端书签 出图模型' }).click()
+    await page.keyboard.press('Escape')
+
     // Clicking a top peeking bookmark opens the matching Left Sidebar panel, and clicking it again closes it.
     await consoleTab.click()
     await page.locator('[data-left-panel="console"]').waitFor()
@@ -264,6 +304,14 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     await page.locator('[data-sticky-link-banner]').waitFor()
     await nativeCard.click()
     await expect.poll(() => page.locator('[data-cross-layer="true"]').count()).toBe(1)
+
+    // Pin a sticky card to the top bookmark rail from Left Sidebar inspector, then unpin cleanly.
+    await ideaCard.click()
+    await page.locator('[data-sticky-pin-bookmark]').click()
+    const pinnedTab = page.locator('[data-bot-bookmark-item]').filter({ hasText: '海边夏夜灵感' })
+    await pinnedTab.waitFor()
+    await page.locator('[data-sticky-pin-bookmark]').click()
+    await expect.poll(() => pinnedTab.count()).toBe(0)
 
     // Delete a sticky note from the Left Sidebar inspector and undo it via toast: both card and link must be restored cleanly.
     await ideaCard.click()
@@ -476,6 +524,31 @@ describe('Moss Bot visual rules', () => {
         await settle(page, 100)
         await expectVisualRules(page, `moss-bot edit mode banner · ${theme} · ${size.width}x${size.height}`)
         await page.locator('[data-moss-bot-self-edit-exit]').click()
+
+        await page.locator('[data-bot-bookmark="host"]').click()
+        await settle(page, 140)
+        await expectVisualRules(page, `moss-bot host panel · ${theme} · ${size.width}x${size.height}`)
+
+        await page.locator('[data-bot-bookmarks-add]').click()
+        await settle(page, 80)
+        await expectVisualRules(page, `moss-bot bookmarks popover · ${theme} · ${size.width}x${size.height}`)
+        await page.getByRole('switch', { name: '显示顶端书签 出图模型' }).click()
+        await page.keyboard.press('Escape')
+        await settle(page, 80)
+        // Verify narrow 1280px viewport gracefully overflows into `+N` instead of wrapping into Toolbar.
+        const railHostBox = await page.locator('[data-bot-bookmark="host"]').boundingBox()
+        const railTbBox = await page.getByRole('toolbar', { name: '画布工具' }).boundingBox()
+        expect(railHostBox).not.toBeNull()
+        expect(railTbBox).not.toBeNull()
+        expect(railHostBox!.y + railHostBox!.height).toBeLessThanOrEqual(railTbBox!.y)
+        if (await page.locator('[data-bot-bookmark="model"]').count()) {
+          await page.locator('[data-bot-bookmark="model"]').click()
+          await settle(page, 140)
+          await expectVisualRules(page, `moss-bot model panel · ${theme} · ${size.width}x${size.height}`)
+        }
+        await page.locator('[data-bot-bookmarks-add]').click()
+        await page.getByRole('switch', { name: '显示顶端书签 出图模型' }).click()
+        await page.keyboard.press('Escape')
 
         await page.locator('[data-bot-bookmark="memory"]').click()
         await settle(page, 140)
