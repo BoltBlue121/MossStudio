@@ -6,6 +6,7 @@ import {
   sha256Text,
   projectCapabilities,
   type AppActionArgs,
+  type CapabilityCallSource,
   type CapabilityId,
 } from '@shared/capabilities'
 import { writeFileAtomic } from '../lib/atomicWrite'
@@ -60,6 +61,7 @@ import { assertDatasetEditable, getTrainingProject } from '../services/training/
 import { overrideLines } from '../services/training/commands'
 import { schemas } from '@shared/schemas'
 import { bindImageEdit, runImageEdit } from '../services/imageEdit'
+import { codedError } from '../lib/codedError'
 import { prepareAgentPaths } from './agentPaths'
 import { listCapabilityAudit, recordCapabilityAudit } from './audit'
 import { createMainCapabilityDispatcher, type MainCapabilityDispatcher, type MainCapabilityHandler } from './dispatcher'
@@ -73,14 +75,17 @@ type AppArgsMap = {
   [K in import('@shared/capabilities').AppActionId]: AppActionArgs<K>
 }
 
-function typed<Id extends keyof AppArgsMap>(fn: (args: AppArgsMap[Id]) => unknown | Promise<unknown>): MainCapabilityHandler {
-  return (args) => fn(args as AppArgsMap[Id])
+function typed<Id extends keyof AppArgsMap>(
+  fn: (args: AppArgsMap[Id], context: Parameters<MainCapabilityHandler>[1]) => unknown | Promise<unknown>,
+): MainCapabilityHandler {
+  return (args, context) => fn(args as AppArgsMap[Id], context)
 }
 
-/** The 设置 › 功能 switches capability packs are gated by. */
-export function capabilityFlags(settings: Settings): Record<string, boolean> {
+/** The 设置 › 功能 switches capability packs are gated by, scoped per caller source. */
+export function capabilityFlags(settings: Settings, source?: CapabilityCallSource): Record<string, boolean> {
+  const imageEditCallerOn = source === 'moss-bot' ? settings.mossBotEnabled === true : settings.externalAgentsEnabled === true
   return {
-    externalImageEditEnabled: settings.externalAgentsEnabled === true && settings.externalImageEditEnabled === true,
+    externalImageEditEnabled: imageEditCallerOn && settings.externalImageEditEnabled === true,
     gbcEnabled: settings.gbcEnabled === true,
     trainingEnabled: settings.trainingEnabled === true,
     remoteHostsEnabled: settings.remoteHostsEnabled === true,
@@ -115,8 +120,8 @@ async function remoteWorkerProfile(hostId: string) {
 
 export function createBuiltinMainHandlers(): Record<string, MainCapabilityHandler> {
   return {
-    'image.edit.run': ({ destination: _destination, sourceStamp, ...args }, { signal }) =>
-      runImageEdit(schemas.imageEditRun.parse(args), { sourceStamp: String(sourceStamp), signal }),
+    'image.edit.run': ({ destination: _destination, sourceStamp, ...args }, { signal, source }) =>
+      runImageEdit(schemas.imageEditRun.parse(args), { sourceStamp: String(sourceStamp), signal, source }),
     // ---- remote.hosts ----
     'remote.hosts.list': () => ({
       hosts: listManagedHosts(getSettings())
@@ -265,7 +270,7 @@ export function createBuiltinMainHandlers(): Record<string, MainCapabilityHandle
     'system.jobs.logs': typed<'system.jobs.logs'>(async ({ id }) => getJobLogs((await knownJob(id)).id)),
     'system.jobs.cancel': typed<'system.jobs.cancel'>(async ({ id }) => cancelJob((await knownJob(id)).id)),
     'system.diagnostics.list': () => ({ diagnostics: listDiagnostics() }),
-    'system.context.get': async () => {
+    'system.context.get': async (_args, { source }) => {
       const settings = getSettings()
       const [catalog, jobs, engine] = await Promise.all([getCatalog(settings), listJobs(), engineReadiness()])
       const installedModels = catalog.models.filter((model) => model.installed)
@@ -287,13 +292,18 @@ export function createBuiltinMainHandlers(): Record<string, MainCapabilityHandle
           name: adapter.name,
           controlKinds: adapter.controlKinds,
         })),
-        enabledFlags: capabilityFlags(settings),
+        enabledFlags: capabilityFlags(settings, source),
       }
     },
-    'system.window.focus': typed<'system.window.focus'>(({ route }) => {
+    'system.window.focus': (rawArgs, { source }) => {
+      const { route } = rawArgs as AppArgsMap['system.window.focus']
+      // Autonomous Moss Bot turns must never steal window focus or switch the active route.
+      if (source === 'moss-bot') {
+        throw codedError('E_WINDOW_FOCUS_BLOCKED', 'Moss Bot 不会自动切换窗口或页面，请由用户点击打开目标页面')
+      }
       openWindow('studio', route)
       return { focused: true, ...(route ? { route } : {}) }
-    }),
+    },
     'system.reviews.record': typed<'system.reviews.record'>(async ({ jobId, observations, issues, nextChange }) => {
       await knownJob(jobId)
       const review = {
@@ -313,14 +323,14 @@ export function createBuiltinMainHandlers(): Record<string, MainCapabilityHandle
       if (!existsSync(file)) return null
       return JSON.parse(readFileSync(file, 'utf8')) as unknown
     }),
-    'system.audit.recent': typed<'system.audit.recent'>(async (query) => ({
-      entries: await listCapabilityAudit({ ...query, source: 'external-agent' }),
+    'system.audit.recent': typed<'system.audit.recent'>(async (query, { source }) => ({
+      entries: await listCapabilityAudit({ ...query, source: source === 'moss-bot' ? 'moss-bot' : 'external-agent' }),
     })),
-    'system.guide.read': typed<'system.guide.read'>(({ topic, profile, enabledPacks }) => {
+    'system.guide.read': typed<'system.guide.read'>(({ topic, profile, enabledPacks }, { source }) => {
       const settings = getSettings()
       const projected = projectCapabilities(BUILTIN_CAPABILITY_REGISTRY, {
         profile: profile ?? 'atomic',
-        enabledFlags: capabilityFlags(settings),
+        enabledFlags: capabilityFlags(settings, source),
         enabledPacks: enabledPacks as CapabilityId[] | undefined,
       })
       const activeTopic = topic ?? 'all'
@@ -368,11 +378,14 @@ export function createBuiltinMainDispatcher(): MainCapabilityDispatcher {
   return createMainCapabilityDispatcher({
     mainHandlers: createBuiltinMainHandlers(),
     audit: (entry) =>
-      recordCapabilityAudit(entry, entry.packId !== 'image.edit' || capabilityFlags(getSettings()).externalImageEditEnabled === true),
-    readFlags: () => capabilityFlags(getSettings()),
-    prepareArgs: async (action, args) => {
-      const checked = await prepareAgentPaths(action, args)
-      return action.id === 'image.edit.run' ? bindImageEdit(checked) : checked
+      recordCapabilityAudit(
+        entry,
+        entry.packId !== 'image.edit' || capabilityFlags(getSettings(), entry.source).externalImageEditEnabled === true,
+      ),
+    readFlags: (source) => capabilityFlags(getSettings(), source),
+    prepareArgs: async (action, args, source) => {
+      const checked = await prepareAgentPaths(action, args, source)
+      return action.id === 'image.edit.run' ? bindImageEdit(checked, source) : checked
     },
     approvalDetail: async (action, args) =>
       action.id === 'training.runs.start' && typeof args.id === 'string' ? trainingRunDetail(args.id) : undefined,

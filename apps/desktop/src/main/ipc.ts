@@ -394,9 +394,9 @@ export function registerIpc(): void {
   handleExternal(Ipc.agentHubMessages, schemas.agentHubSession, ({ backendId, sessionId }) => agentHub.messages(backendId, sessionId))
   handleExternal(Ipc.agentHubSend, schemas.agentHubSend, (input) => agentHub.send(input))
   handleExternal(Ipc.agentHubStop, schemas.agentHubSession, ({ backendId, sessionId }) => agentHub.stop(backendId, sessionId))
-  handleExternal(Ipc.agentHubApprovals, null, () => capabilityApprovalQueue.listPending())
+  handleExternal(Ipc.agentHubApprovals, null, () => capabilityApprovalQueue.listPending('external-agent'))
   handleExternal(Ipc.agentHubResolveApproval, schemas.agentHubResolveApproval, ({ id, decision }) =>
-    capabilityApprovalQueue.resolve(id, decision),
+    capabilityApprovalQueue.resolve(id, decision, ['external-agent']),
   )
 
   handleExternal(Ipc.capabilitiesList, schemas.capabilitiesList, (input) =>

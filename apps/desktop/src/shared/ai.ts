@@ -114,8 +114,10 @@ export interface AiToolCallRequest {
   mode?: AgentMode
   /** The turn that asked (its reply's message id): the Studio makes one undo step of a turn's changes. */
   turnId?: string
-  /** Made by an external Agent over MCP, not by the 助手: it may name a capability id instead of a built-in tool. */
+  /** Made by an external Agent over MCP or Moss Bot, not by the 助手: it may name a capability id instead of a built-in tool. */
   external?: true
+  /** Mount Studio hidden in the background without navigating away from the current route (Moss Bot). */
+  silentMount?: true
 }
 
 export interface AiProviderPreset {

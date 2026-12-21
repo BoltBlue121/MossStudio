@@ -13,11 +13,12 @@ export function createCapabilityApprovalQueue(options: {
     string,
     { info: PendingCapabilityApproval; settle: (approved: boolean) => void; timer: ReturnType<typeof setTimeout>; release: () => void }
   >()
-  const listPending = (): PendingCapabilityApproval[] => [...pending.values()].map(({ info }) => ({ ...info }))
+  const listPending = (source?: PendingCapabilityApproval['source']): PendingCapabilityApproval[] =>
+    [...pending.values()].filter(({ info }) => !source || info.source === source).map(({ info }) => ({ ...info }))
   const broadcast = () => options.emit(Events.capabilityApproval, { pending: listPending() })
-  const resolve = (id: string, decision: 'approve' | 'reject'): boolean => {
+  const resolve = (id: string, decision: 'approve' | 'reject', allowedSources: readonly PendingCapabilityApproval['source'][]): boolean => {
     const item = pending.get(id)
-    if (!item) return false
+    if (!item || !allowedSources.includes(item.info.source)) return false
     pending.delete(id)
     clearTimeout(item.timer)
     item.release()
@@ -35,9 +36,9 @@ export function createCapabilityApprovalQueue(options: {
       if (waiting >= MAX_PENDING_PER_SOURCE) return Promise.resolve(false)
       const id = randomUUID()
       return new Promise<boolean>((settle) => {
-        const timer = setTimeout(() => resolve(id, 'reject'), options.timeoutMs ?? APPROVAL_WAIT_MS)
+        const timer = setTimeout(() => resolve(id, 'reject', [info.source]), options.timeoutMs ?? APPROVAL_WAIT_MS)
         timer.unref?.()
-        const abort = (): void => void resolve(id, 'reject')
+        const abort = (): void => void resolve(id, 'reject', [info.source])
         signal?.addEventListener('abort', abort, { once: true })
         pending.set(id, {
           info: { ...info, id, createdAt: new Date().toISOString() },
@@ -48,14 +49,29 @@ export function createCapabilityApprovalQueue(options: {
         broadcast()
       })
     },
-    clear(): void {
-      for (const item of pending.values()) {
+    clear(source?: PendingCapabilityApproval['source']): void {
+      let changed = false
+      for (const [id, item] of [...pending.entries()]) {
+        if (source && item.info.source !== source) continue
+        pending.delete(id)
         clearTimeout(item.timer)
         item.release()
         item.settle(false)
+        changed = true
       }
-      pending.clear()
-      broadcast()
+      if (changed || !source) broadcast()
+    },
+    clearMatching(predicate: (info: PendingCapabilityApproval) => boolean): void {
+      let changed = false
+      for (const [id, item] of [...pending.entries()]) {
+        if (!predicate(item.info)) continue
+        pending.delete(id)
+        clearTimeout(item.timer)
+        item.release()
+        item.settle(false)
+        changed = true
+      }
+      if (changed) broadcast()
     },
   }
 }

@@ -4,6 +4,7 @@ import { mkdir, open, realpath, stat as pathStat } from 'node:fs/promises'
 import { dirname, join, relative } from 'node:path'
 import { isNetworkPath, pathLinksToNetwork } from '../lib/localPath'
 import { z } from 'zod'
+import type { CapabilityCallSource } from '@shared/capabilities'
 import { editChannel, type schemas, type ImageEditChannel } from '@shared/schemas'
 import { agentPicturePath } from '../capabilities/agentPaths'
 import { readJsonObject, writeJsonAtomic } from '../install/record'
@@ -16,10 +17,14 @@ import { getProject, projectAssetsDir, projectsRootDir } from './projects'
 import { getSettings } from './settings'
 import { importImageBytes } from './studioAssets'
 
-function enabled(agent = false) {
+function enabled(agent?: boolean | CapabilityCallSource) {
   const s = getSettings()
-  if (s.externalImageEditEnabled !== true || (agent && s.externalAgentsEnabled !== true))
-    throw codedError('E_FEATURE_OFF', '请先在设置中打开对应功能')
+  if (s.externalImageEditEnabled !== true) throw codedError('E_FEATURE_OFF', '请先在设置中打开对应功能')
+  if (agent === 'moss-bot') {
+    if (s.mossBotEnabled !== true) throw codedError('E_FEATURE_OFF', '请先在设置中打开对应功能')
+    return
+  }
+  if (agent && s.externalAgentsEnabled !== true) throw codedError('E_FEATURE_OFF', '请先在设置中打开对应功能')
 }
 function records() {
   enabled()
@@ -71,15 +76,15 @@ export function removeImageChannel(id: string) {
   writeJsonAtomic(paths.imageEditChannels(), { channels: rows.filter((c) => c.id !== id) })
 }
 const stamp = (s: import('node:fs').Stats) => `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`
-export async function bindImageEdit(args: Record<string, unknown>) {
-  enabled(true)
+export async function bindImageEdit(args: Record<string, unknown>, source: CapabilityCallSource = 'external-agent') {
+  enabled(source)
   const rows = listImageChannels(),
     c = args.channelId ? rows.find((r) => r.id === args.channelId) : rows[0]
   if (!c) throw new Error('请先在设置中添加重绘渠道')
   const sourceStamp = stamp(await pathStat(String(args.path)))
   return { ...args, sourceStamp, channelId: c.id, revision: c.revision, destination: `${publicImageUrl(c.baseUrl).origin} · ${c.model}` }
 }
-function connection(id: string, revision: string, agent = false) {
+function connection(id: string, revision: string, agent: boolean | CapabilityCallSource = false) {
   const check = () => {
     enabled(agent)
     const c = listImageChannels().find((r) => r.id === id && r.revision === revision)
@@ -125,10 +130,10 @@ export function cancelImageEdit(runId: string) {
 }
 export async function runImageEdit(
   input: z.infer<typeof schemas.imageEditRun>,
-  approval?: { sourceStamp: string; signal?: AbortSignal },
+  approval?: { sourceStamp: string; signal?: AbortSignal; source?: CapabilityCallSource },
   signal = approval?.signal,
 ) {
-  const { c, key, guard } = connection(input.channelId, input.revision, !!approval)
+  const { c, key, guard } = connection(input.channelId, input.revision, approval ? (approval.source ?? true) : false)
   const checkProject = async () => {
     signal?.throwIfAborted()
     const dir = projectAssetsDir(input.projectId)

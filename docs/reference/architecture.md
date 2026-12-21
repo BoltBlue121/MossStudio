@@ -120,6 +120,7 @@ Three optional pieces added in PR #124. The first two are described in their own
 | Piece | Where | Doc |
 | --- | --- | --- |
 | External Agents: capability registry, MCP server, stdio bridge, client registration, 协同 panel, approvals. Behind `Settings.externalAgentsEnabled`; the 助手 does not use it | `shared/capabilities/`, `main/capabilities/`, `main/mcp/`, `main/agentHub/`, `main/externalAgents.ts`, `renderer/src/lib/capabilities/`, `pages/studio/assistant/`, `tools/mcp/` | [external-agents.md](/docs/reference/external-agents.md), [ADR-0016](/docs/decisions/0016-external-agents-over-mcp.md) |
+| Moss Bot (planned, slice 1 landed): contracts, off-by-default settings, isolated `<dataRoot>/moss-bot/` paths, and `'moss-bot'` capability/approval scope isolation; runtime and UI follow in slices 2–9 | `shared/mossBot.ts` | [ADR-0018](/docs/decisions/0018-moss-bot-mode.md) |
 | LoRA trigger words | `main/services/loraProfiles.ts`, `components/studio/LoraTriggerBar.tsx`, `pages/studio/prompt.ts` | [models.md](/docs/reference/models.md#51-trigger-words) |
 | Worker hosts (experimental), behind `Settings.workerHostsEnabled` under 远程主机 | `main/services/workerHostManager.ts`, `main/services/remoteWorker.ts`, `shared/remoteWorker.ts`, `pages/studio/remoteWorkerLoras.ts` | [engines.md](/docs/reference/engines.md#worker-hosts-experimental) |
 
@@ -158,6 +159,7 @@ The LAN page (`renderer/src/web/main.tsx` with `web/LayoutEditor.tsx`) is a sepa
 | `cache/` | `mossinfer/` (the engine's cache), `previews/` (live previews) | various |
 | `trainer/` | Trainer git mirror, versions and runtimes ([ADR-0002](/docs/decisions/0002-trainer-backend.md)) | trainer services |
 | `training/<id>/` | One folder per training: `project.json`, its pictures, caches and runs ([training.md](/docs/reference/training.md#2-data-on-disk)) | `services/training/` |
+| `moss-bot/` | Reserved for planned Moss Bot state, boards, memory, skills, and assets ([ADR-0018](/docs/decisions/0018-moss-bot-mode.md)) | `lib/paths.ts` |
 | `ai/agent.json`, `gbc/` | Language model connections and assistant conversations; GBC runs. The API keys are in `ai-credentials.json` and the renderer only ever sees `hasKey`. Plain keys an older version left here are moved there at start (`migratePlainApiKeys`), or stay and keep working while the OS has no encrypted store | `services/ai.ts`, `aiCredentials.ts`, `gbc.ts` |
 | `logs/`, `downloads/` | Logs and in-flight downloads | |
 | `git/`, `instances/`, `runtimes/`, `launch-queue.json`, `cases.json` | Runner era; archived on first start by `services/legacyMigration.ts` | leftovers |

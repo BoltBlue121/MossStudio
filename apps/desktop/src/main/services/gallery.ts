@@ -5,6 +5,7 @@ import { basename, dirname, extname, join, relative, resolve } from 'node:path'
 import { protocol, shell } from 'electron'
 import type { GalleryDetail, GalleryGeneration, GalleryItem, GalleryPage, JobRecord, Settings } from '@shared/types'
 import { revealInFileManager } from '../lib/fileManager'
+import { isNetworkPath, pathLinksToNetwork } from '../lib/localPath'
 import { isInside, paths } from '../lib/paths'
 import { getSettings } from './settings'
 import { listJobs } from './supervisor'
@@ -450,6 +451,8 @@ const STUDIO_PICTURE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp'])
  * folder (or swapped in after the check) cannot hand out a file from elsewhere.
  */
 export async function studioPicturePath(file: string): Promise<string | null> {
+  const mossBotEnabled = getSettings().mossBotEnabled === true
+  if (mossBotEnabled && (isNetworkPath(file) || (await pathLinksToNetwork(file)))) return null
   let real: string
   try {
     real = await realpath(file)
@@ -462,6 +465,12 @@ export async function studioPicturePath(file: string): Promise<string | null> {
   // A training's pictures and its sample pictures (a remote run's are copied into the same folder).
   const training = await realpath(paths.training()).catch(() => null)
   if (training && isInside(training, real) && real !== training) return real
+  // Pictures explicitly imported into Moss Bot's isolated asset folder (only while Moss Bot is enabled).
+  if (mossBotEnabled) {
+    if (isNetworkPath(real)) return null
+    const mossBotAssets = await realpath(paths.mossBotAssets()).catch(() => null)
+    if (mossBotAssets && isInside(mossBotAssets, real) && real !== mossBotAssets) return real
+  }
   const projects = await realpath(projectsRootDir()).catch(() => null)
   if (!projects || !isInside(projects, real)) return null
   // Re-anchor on the lexical root so the id/assets shape is checked on the resolved path.

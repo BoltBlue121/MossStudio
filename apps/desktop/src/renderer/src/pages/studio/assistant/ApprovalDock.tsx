@@ -7,6 +7,7 @@ import type { ApprovalSource, CollabClient, PendingApproval } from './collabClie
 
 const SOURCE_LABELS: Record<ApprovalSource, string> = {
   'external-agent': '外部 Agent',
+  'moss-bot': 'Moss Bot',
   assistant: '助手',
   ipc: '应用内',
   system: '系统',
@@ -27,33 +28,43 @@ export function prettyArgs(preview: string): string {
   }
 }
 
+export type InlineApprovalScope = 'external' | 'moss-bot'
+
 /**
- * How many open 协同 panels show the queue inline. While one does, the
- * app-wide overlay stays out of the way so a request never shows twice.
+ * How many open inline panels (协同 or Moss Bot) show each approval scope.
+ * Tracked per scope so an open 协同 dock never hides a pending Moss Bot
+ * approval, and an open Moss Bot dock never hides an external-agent approval.
  */
-let inlineDocks = 0
+const inlineCounts: Record<InlineApprovalScope, number> = { external: 0, 'moss-bot': 0 }
+let inlineSnapshot: Readonly<Record<InlineApprovalScope, boolean>> = { external: false, 'moss-bot': false }
 const dockListeners = new Set<() => void>()
-const changeDocks = (delta: number): void => {
-  inlineDocks += delta
+const changeDocks = (scope: InlineApprovalScope, delta: number): void => {
+  inlineCounts[scope] = Math.max(0, inlineCounts[scope] + delta)
+  inlineSnapshot = { external: inlineCounts.external > 0, 'moss-bot': inlineCounts['moss-bot'] > 0 }
   for (const listener of dockListeners) listener()
 }
 
-export function useInlineApprovalDock(active: boolean): void {
+export function useInlineApprovalDock(active: boolean, scope: InlineApprovalScope = 'external'): void {
   useEffect(() => {
     if (!active) return
-    changeDocks(1)
-    return () => changeDocks(-1)
-  }, [active])
+    changeDocks(scope, 1)
+    return () => changeDocks(scope, -1)
+  }, [active, scope])
 }
 
-export function useInlineApprovalDockShown(): boolean {
+export function useInlineApprovalScopes(): Readonly<Record<InlineApprovalScope, boolean>> {
   return useSyncExternalStore(
     (listener) => {
       dockListeners.add(listener)
       return () => dockListeners.delete(listener)
     },
-    () => inlineDocks > 0,
+    () => inlineSnapshot,
   )
+}
+
+export function useInlineApprovalDockShown(): boolean {
+  const scopes = useInlineApprovalScopes()
+  return scopes.external || scopes['moss-bot']
 }
 
 /** The approval queue: one read on mount, then every change the main process pushes. */

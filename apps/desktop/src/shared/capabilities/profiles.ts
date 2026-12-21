@@ -120,7 +120,7 @@ export function projectCapabilities(registry: CapabilityRegistry, options: ToolP
   }
 }
 
-export type CapabilityCallSource = 'assistant' | 'ipc' | 'external-agent' | 'system'
+export type CapabilityCallSource = 'assistant' | 'ipc' | 'external-agent' | 'moss-bot' | 'system'
 
 /** Append-only audit record emitted for every capability execution (no secrets). */
 export interface CapabilityAuditEntry {

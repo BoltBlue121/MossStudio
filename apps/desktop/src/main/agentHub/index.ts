@@ -31,6 +31,7 @@ export function attachCapabilityApproval(dispatcher: MainCapabilityDispatcher): 
   }
 }
 export async function stopAgentHub(): Promise<void> {
-  capabilityApprovalQueue.clear()
+  // Only drop external-agent requests so disabling 外部 Agent never cancels Moss Bot approvals.
+  capabilityApprovalQueue.clear('external-agent')
   await agentHub.shutdown()
 }

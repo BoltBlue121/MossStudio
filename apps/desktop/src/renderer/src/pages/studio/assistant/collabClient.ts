@@ -81,7 +81,7 @@ export interface AgentHubStreamEvent {
   message?: string
 }
 
-export type ApprovalSource = 'assistant' | 'ipc' | 'external-agent' | 'system'
+export type ApprovalSource = 'assistant' | 'ipc' | 'external-agent' | 'moss-bot' | 'system'
 
 export interface PendingApproval {
   id: string
@@ -392,7 +392,7 @@ export function normalizeAudit(value: unknown): AuditRow[] {
   return rows
 }
 
-const SOURCES: readonly ApprovalSource[] = ['assistant', 'ipc', 'external-agent', 'system']
+const SOURCES: readonly ApprovalSource[] = ['assistant', 'ipc', 'external-agent', 'moss-bot', 'system']
 
 export function normalizeApprovals(value: unknown): PendingApproval[] {
   const result: PendingApproval[] = []
@@ -759,7 +759,9 @@ export function createCollabClient(invoke: Invoke = call, subscribe: Subscribe =
     },
 
     onApprovals(listener) {
-      return subscribe<unknown>(Events.capabilityApproval, (data) => listener(normalizeApprovals(data)))
+      return subscribe<unknown>(Events.capabilityApproval, (data) =>
+        listener(normalizeApprovals(data).filter((item) => item.source !== 'moss-bot')),
+      )
     },
   }
 }

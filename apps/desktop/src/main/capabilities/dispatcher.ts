@@ -56,6 +56,7 @@ export interface DispatchRequest {
 
 export interface ListCapabilitiesInput {
   profile?: ToolProfileId
+  source?: CapabilityCallSource
   surface?: CapabilitySurface
   enabledPacks?: readonly CapabilityId[]
   excludePacks?: readonly CapabilityId[]
@@ -78,7 +79,7 @@ export interface MainCapabilityDispatcher {
 export interface MainCapabilityDispatcherOptions {
   registry?: CapabilityRegistry
   mainHandlers: Readonly<Record<string, MainCapabilityHandler>>
-  readFlags?: () => Readonly<Record<string, boolean>>
+  readFlags?: (source?: CapabilityCallSource) => Readonly<Record<string, boolean>>
   runInRenderer?: (call: AiToolCall, mode: AgentMode, conversationId?: string) => Promise<AiToolResult>
   audit?: (entry: CapabilityAuditEntry) => void
   /** Checks and rewrites validated arguments before anything runs (paths an Agent names); throws to refuse. */
@@ -147,14 +148,14 @@ function unknownAction(name: string): ActionDescriptor {
 
 export function createMainCapabilityDispatcher(options: MainCapabilityDispatcherOptions): MainCapabilityDispatcher {
   const registry = options.registry ?? BUILTIN_CAPABILITY_REGISTRY
-  const readFlags: () => Readonly<Record<string, boolean>> = options.readFlags ?? (() => ({}))
+  const readFlags: (source?: CapabilityCallSource) => Readonly<Record<string, boolean>> = options.readFlags ?? (() => ({}))
   const audit = options.audit ?? recordCapabilityAudit
 
   function list(input: ListCapabilitiesInput = {}): ProjectedToolset {
     return projectCapabilities(registry, {
       profile: input.profile ?? 'atomic',
       surface: input.surface,
-      enabledFlags: readFlags(),
+      enabledFlags: readFlags(input.source),
       enabledPacks: input.enabledPacks,
       excludePacks: input.excludePacks,
       includeExternal: input.includeExternal,
@@ -211,7 +212,7 @@ export function createMainCapabilityDispatcher(options: MainCapabilityDispatcher
       return record(descriptor, fail(`工具「${descriptor.title}」不在当前开放的工具里`))
     }
     const pack = registry.getPack(descriptor.packId)
-    if (pack?.featureFlag && readFlags()[pack.featureFlag] !== true) {
+    if (pack?.featureFlag && readFlags(source)[pack.featureFlag] !== true) {
       return record(descriptor, fail(`功能「${pack.title}」未开启，请先在设置 › 功能中启用`))
     }
     if (descriptor.policyFloor === 'human-only') {
@@ -268,6 +269,9 @@ export function createMainCapabilityDispatcher(options: MainCapabilityDispatcher
       }
     }
 
+    if (source === 'moss-bot' && request.signal?.aborted) {
+      return record(descriptor, fail('操作已取消'))
+    }
     if (descriptor.target === 'renderer') {
       const runner = request.runInRenderer ?? options.runInRenderer
       if (!runner) return record(descriptor, fail('Studio 窗口尚未就绪，请先打开创作页'))
