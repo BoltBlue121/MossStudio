@@ -123,7 +123,7 @@ describe('capability dispatcher: who may run what', () => {
     gone.abort()
     expect((await result).ok).toBe(false)
     expect(queue.listPending()).toEqual([])
-    expect(queue.resolve(pending!.id, 'approve')).toBe(false)
+    expect(queue.resolve(pending!.id, 'approve', ['external-agent'])).toBe(false)
     expect(run).not.toHaveBeenCalled()
   })
 

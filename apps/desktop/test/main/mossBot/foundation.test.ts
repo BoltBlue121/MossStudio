@@ -53,7 +53,8 @@ describe('Moss Bot foundation contracts and isolation', () => {
     const botId = queue.listPending('moss-bot')[0]!.id
     const extId = queue.listPending('external-agent')[0]!.id
 
-    // Cross-source resolution must always fail.
+    // Cross-source or empty-scope resolution must always fail.
+    expect(queue.resolve(botId, 'approve', [])).toBe(false)
     expect(queue.resolve(botId, 'approve', ['external-agent'])).toBe(false)
     expect(queue.resolve(extId, 'approve', ['moss-bot'])).toBe(false)
 
