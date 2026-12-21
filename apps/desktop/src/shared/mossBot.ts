@@ -210,7 +210,7 @@ export interface MossBotMessage {
 export interface MossBotThread {
   id: string
   title: string
-  role: 'concierge' | 'worker'
+  role: 'concierge' | 'worker' | 'maintenance'
   projectKey?: string
   status: 'idle' | 'running' | 'error'
   sessionId: string
@@ -272,8 +272,9 @@ export interface MossBotState {
   seq: number
   runtime: MossBotRuntimeInfo
   permissionMode: MossBotPermissionMode
-  /** Ephemeral session-scoped toggle enabling guarded self-edit tools (never persisted). */
+  /** Ephemeral session-scoped toggle enabling the isolated Maintenance Mode OMP process (never persisted). */
   selfEditEnabled: boolean
+  maintenanceStatus?: 'off' | 'starting' | 'active' | 'stopping'
   activeThreadId: string
   threads: MossBotThread[]
   messages: Record<string, MossBotMessage[]>
@@ -296,7 +297,7 @@ export type MossBotEventPayload =
   | { kind: 'templates-updated'; templates: MossBotStickyTemplate[] }
   | { kind: 'skills-updated'; skills: MossBotSkill[] }
   | { kind: 'permission-updated'; permissionMode: MossBotPermissionMode }
-  | { kind: 'self-edit-updated'; selfEditEnabled: boolean }
+  | { kind: 'self-edit-updated'; selfEditEnabled: boolean; maintenanceStatus?: 'off' | 'starting' | 'active' | 'stopping' }
   | { kind: 'memory-updated'; memory: MossBotMemoryOverview }
   | { kind: 'bookmarks-updated'; bookmarks: MossBotBookmarksState }
   | { kind: 'runtime-updated'; runtime: MossBotRuntimeInfo }

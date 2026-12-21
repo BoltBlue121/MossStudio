@@ -16,7 +16,7 @@ import type { Settings } from '@shared/types'
 import { capabilityApprovalQueue } from '../agentHub'
 import type { MainCapabilityDispatcher } from '../capabilities/dispatcher'
 import { codedError } from '../lib/codedError'
-import { getSettings } from '../services/settings'
+import { getSettings, updateSettings } from '../services/settings'
 import { listBookmarks, removeBookmark, sanitizeBookmarkText, upsertBookmark } from './bookmarkStore'
 import { deleteStickyCard, listBoards, toggleStickyLink, upsertStickyCard } from './boardStore'
 import {
@@ -45,6 +45,57 @@ import {
 import { deleteStickyTemplate, listStickyTemplates, saveStickyTemplate } from './templateStore'
 
 const EXCLUDED_PACKS: readonly CapabilityId[] = ['studio.ask']
+export const MAINTENANCE_PACKS: readonly CapabilityId[] = ['system.runtime', 'models.catalog', 'remote.hosts']
+const MAINTENANCE_PACK_SET = new Set<string>(MAINTENANCE_PACKS)
+
+export const SELF_EDIT_TOOL_NAMES = new Set<string>([
+  'moss_bot_memory_update_profile',
+  'moss_bot_memory_forget',
+  'moss_bot_memory_update_lesson',
+  'moss_bot_skill_manage',
+  'moss_bot_template_delete',
+  'moss_bot_studio_settings_read',
+  'moss_bot_studio_settings_update',
+])
+
+const CREATIVE_ONLY_NATIVE_NAMES = new Set<string>([
+  'moss_bot_board_inspect',
+  'moss_bot_sticky_upsert',
+  'moss_bot_sticky_delete',
+  'moss_bot_sticky_link',
+  'moss_bot_delegate_task',
+  'moss_bot_delegate_status',
+])
+
+/** Exact 9 non-secret MossStudio settings allowlisted for Maintenance Mode (ZERO API keys/tokens/passwords). */
+export const maintenanceSettingsUpdateSchema = z
+  .object({
+    remoteHostsEnabled: z.boolean().optional(),
+    gbcEnabled: z.boolean().optional(),
+    trainingEnabled: z.boolean().optional(),
+    externalImageEditEnabled: z.boolean().optional(),
+    lanWebEnabled: z.boolean().optional(),
+    theme: z.enum(['system', 'light', 'dark']).optional(),
+    uiAnimation: z.enum(['system', 'on', 'off']).optional(),
+    networkMode: z.enum(['auto', 'direct', 'mirror']).optional(),
+    modelDownloadConcurrency: z.number().int().min(1).max(16).optional(),
+  })
+  .strict()
+  .refine((v) => Object.keys(v).length > 0, { message: '请至少指定一项要修改的非敏感配置' })
+
+export function readSafeMaintenanceSettings(settings: Partial<Settings> = getSettings()) {
+  return {
+    remoteHostsEnabled: settings.remoteHostsEnabled === true,
+    gbcEnabled: settings.gbcEnabled === true,
+    trainingEnabled: settings.trainingEnabled === true,
+    externalImageEditEnabled: settings.externalImageEditEnabled === true,
+    lanWebEnabled: settings.lanWebEnabled === true,
+    theme: settings.theme ?? 'system',
+    uiAnimation: settings.uiAnimation ?? 'system',
+    networkMode: settings.networkMode ?? 'auto',
+    modelDownloadConcurrency: settings.modelDownloadConcurrency ?? 4,
+  }
+}
 
 const FEATURE_FLAG_HINTS: Readonly<Record<string, { name: string; toggle: string }>> = {
   remoteHostsEnabled: { name: '远程主机（SSH 与 Worker 远程主机）', toggle: '设置 › 功能 › 远程主机（以及子开关「Worker 远程主机」）' },
@@ -167,7 +218,7 @@ export function capabilityWireName(id: string): string {
 export interface MossBotToolBridgeOptions {
   dispatcher: MainCapabilityDispatcher
   threadId: string
-  role: 'concierge' | 'worker'
+  role: 'concierge' | 'worker' | 'maintenance'
   /** Stable board captured at turn/dispatch start so background mutations never land on the wrong board. */
   boardId?: string
   /** Dynamic getter so tightening permission mode takes effect immediately on the next tool call. */
@@ -261,11 +312,15 @@ function assertNotAborted(signal: AbortSignal): void {
  * Moss Bot's validated sticky-note board, layered memory and worker tools.
  */
 export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossBotTools {
-  const projected = options.dispatcher.list({
+  const isMaintenance = options.role === 'maintenance'
+  const rawProjected = options.dispatcher.list({
     profile: 'atomic',
     source: 'moss-bot',
     excludePacks: EXCLUDED_PACKS,
   })
+  const projected = isMaintenance
+    ? { ...rawProjected, actions: rawProjected.actions.filter((action) => MAINTENANCE_PACK_SET.has(action.packId)) }
+    : rawProjected
   const settings = getSettings()
   const getPermissionMode = options.getPermissionMode ?? (() => 'auto' as const)
   const getSelfEditEnabled = options.getSelfEditEnabled ?? (() => false)
@@ -393,11 +448,21 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
         isError: true,
       }
     }
+    if (!isMaintenance) {
+      return {
+        content: JSON.stringify({
+          ok: false,
+          error: '此维护工具仅在独立「维护模式」进程中可用',
+          maintenanceRequired: true,
+        }),
+        isError: true,
+      }
+    }
     if (!getSelfEditEnabled()) {
       return {
         content: JSON.stringify({
           ok: false,
-          error: '请先在聊天底部开启「编辑模式」',
+          error: '请先在聊天底部开启「维护模式」',
           selfEditRequired: true,
         }),
         isError: true,
@@ -1311,6 +1376,71 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
       },
     },
     {
+      name: 'moss_bot_studio_settings_read',
+      label: '读取非敏感系统配置',
+      description: '仅维护模式可用：读取严格白名单的 9 项非敏感 MossStudio 设置（不含任何 API Key / Token / SSH 密码）。',
+      parameters: { type: 'object', additionalProperties: false, properties: {} },
+      loadMode: 'essential',
+      execute: (_args, ctx) => {
+        assertNotAborted(ctx.signal)
+        if (!isMaintenance || !getSelfEditEnabled()) {
+          return { content: JSON.stringify({ ok: false, error: '仅在独立维护模式中可用' }), isError: true }
+        }
+        return JSON.stringify({ ok: true, settings: readSafeMaintenanceSettings(getSettings()) })
+      },
+    },
+    {
+      name: 'moss_bot_studio_settings_update',
+      label: '修改非敏感系统配置',
+      description:
+        '仅维护模式可用：修改严格白名单的 9 项非敏感 MossStudio 设置（功能开关、主题、动效、网络模式、下载并发），每次均需单次确认卡批准。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          remoteHostsEnabled: { type: 'boolean' },
+          gbcEnabled: { type: 'boolean' },
+          trainingEnabled: { type: 'boolean' },
+          externalImageEditEnabled: { type: 'boolean' },
+          lanWebEnabled: { type: 'boolean' },
+          theme: { type: 'string', enum: ['system', 'light', 'dark'] },
+          uiAnimation: { type: 'string', enum: ['system', 'on', 'off'] },
+          networkMode: { type: 'string', enum: ['auto', 'direct', 'mirror'] },
+          modelDownloadConcurrency: { type: 'integer', minimum: 1, maximum: 16 },
+        },
+      },
+      loadMode: 'essential',
+      execute: async (args, ctx) => {
+        assertNotAborted(ctx.signal)
+        const patch = maintenanceSettingsUpdateSchema.parse(args)
+        const beforeFull = readSafeMaintenanceSettings(getSettings())
+        const beforeDiff: Record<string, unknown> = {}
+        const afterDiff: Record<string, unknown> = {}
+        for (const key of Object.keys(patch) as Array<keyof typeof patch>) {
+          beforeDiff[key] = beforeFull[key]
+          afterDiff[key] = patch[key]
+        }
+        const capturedGen = getSelfEditGeneration()
+        const blocked = await guardSelfEdit(
+          {
+            actionId: 'moss_bot.self_edit.studio_settings',
+            title: '修改 MossStudio 系统配置',
+            summary: `修改配置项：${Object.keys(patch).join(', ')}`,
+            argsPreview: JSON.stringify({ before: beforeDiff, after: afterDiff }),
+            planPreview: { before: beforeDiff, after: afterDiff },
+          },
+          ctx.signal,
+        )
+        if (blocked) return blocked
+        assertNotAborted(ctx.signal)
+        if (!getSelfEditEnabled() || getSelfEditGeneration() !== capturedGen) {
+          return { content: JSON.stringify({ ok: false, error: '维护模式已退出或会话已变更，已取消配置修改' }), isError: true }
+        }
+        const updated = updateSettings(patch)
+        return JSON.stringify({ ok: true, settings: readSafeMaintenanceSettings(updated) })
+      },
+    },
+    {
       name: 'moss_bot_bookmark_list',
       label: '查看顶端全局书签',
       description: '读取画板顶端的全局持久状态书签与全部自定义/Bot 提醒书签（只读）。',
@@ -1509,9 +1639,13 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
     )
   }
 
+  const scopedNativeTools = nativeTools.filter((tool) =>
+    isMaintenance ? !CREATIVE_ONLY_NATIVE_NAMES.has(tool.name) : !SELF_EDIT_TOOL_NAMES.has(tool.name),
+  )
+
   return {
-    tools: [...nativeTools, ...capabilityTools],
-    policySignature,
+    tools: [...scopedNativeTools, ...capabilityTools],
+    policySignature: `${options.role}|${policySignature}`,
     capabilityCount: capabilityTools.length,
     capabilityDirectory,
     skillDirectory,

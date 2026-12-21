@@ -35,19 +35,25 @@ import {
 import { createOmpRpcClient, type OmpPromptImage, type OmpRpcClient } from './ompRpcClient'
 import {
   MAIN_THREAD_ID,
+  MAINTENANCE_THREAD_ID,
   appendMossBotMessage,
   conciergePrompt,
+  ensureMaintenanceThread,
   flushMossBotPersistence,
+  getMossBotMaintenanceStatus,
   getMossBotPermissionMode,
   getMossBotSelfEditEnabled,
   getMossBotSelfEditGeneration,
   getMossBotStreamCursor,
   listMossBotEventsSince,
   loadMossBotState,
+  maintenancePrompt,
   persistMossBotState,
   pushMossBotEvent,
   replaceMossBotMessage,
   resetMossBotStateStore,
+  setMossBotMaintenanceStatus,
+  setMossBotPermissionModeState,
   setMossBotSelfEditState,
   updateMossBotThread,
   workerPrompt,
@@ -157,6 +163,7 @@ export async function getMossBotState(): Promise<MossBotState> {
     runtime,
     permissionMode: state.permissionMode,
     selfEditEnabled: getMossBotSelfEditEnabled(),
+    maintenanceStatus: getMossBotMaintenanceStatus(),
     activeThreadId: state.activeThreadId,
     threads: state.threads.map((t) => ({ ...t })),
     messages: mergedMessages,
@@ -375,7 +382,12 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
       modelId: dirs.modelId,
       sessionDir,
       sessionId: thread.sessionId,
-      systemPrompt: thread.role === 'concierge' ? conciergePrompt(promptCtx) : workerPrompt(promptCtx),
+      systemPrompt:
+        thread.role === 'concierge'
+          ? conciergePrompt(promptCtx)
+          : thread.role === 'maintenance'
+            ? maintenancePrompt(promptCtx)
+            : workerPrompt(promptCtx),
     })
     const env = buildIsolatedOmpEnv(dirs, resolved.apiKey, resolved.provider.kind, process.env, omp.launch.command)
 
@@ -586,6 +598,9 @@ async function startTurn(
   const thread = state.threads.find((t) => t.id === threadId)
   if (!thread) throw codedError('E_MOSS_BOT_THREAD', '找不到这个对话线程')
 
+  if (thread.role === 'maintenance' && !getMossBotSelfEditEnabled()) {
+    throw codedError('E_MAINTENANCE_OFF', '请先开启「维护模式」再发送维护指令')
+  }
   const existingSlot = sessions.get(threadId)
   if (existingSlot?.activeTurn && input.steer) {
     if (input.attachments?.length) {
@@ -696,6 +711,48 @@ export async function invalidateMossBotSessions(): Promise<void> {
   if (getSettings().mossBotEnabled === true) {
     pushMossBotEvent({ kind: 'runtime-updated', runtime: await getMossBotRuntimeInfo() })
   }
+}
+
+let maintenanceLifecycleChain: Promise<boolean> = Promise.resolve(false)
+
+/**
+ * Serialized lifecycle transition for the dedicated `th_maintenance` OMP process.
+ * Terminating immediately stops the child process and clears all pending maintenance approvals.
+ */
+export function setMossBotMaintenanceMode(enabled: boolean): Promise<boolean> {
+  const run = async (): Promise<boolean> => {
+    if (enabled) {
+      const mode = getMossBotPermissionMode()
+      if (mode === 'readonly' || mode === 'plan') {
+        throw codedError('E_MAINTENANCE_PERMISSION', '请先将操作许可模式切换到「逐步确认」或「标准自主」，再开启维护模式')
+      }
+      setMossBotMaintenanceStatus('starting')
+      ensureMaintenanceThread()
+      setMossBotSelfEditState(true)
+      return true
+    }
+    setMossBotMaintenanceStatus('stopping')
+    setMossBotSelfEditState(false)
+    const maintSlot = sessions.get(MAINTENANCE_THREAD_ID)
+    if (maintSlot) {
+      await releaseSlot(maintSlot, '已退出维护模式，独立维护进程已关闭。')
+    }
+    return false
+  }
+  const next = maintenanceLifecycleChain.then(run, run)
+  maintenanceLifecycleChain = next.catch(() => false)
+  return next
+}
+
+export async function setMossBotPermissionMode(mode: MossBotPermissionMode): Promise<MossBotPermissionMode> {
+  const next = setMossBotPermissionModeState(mode)
+  if (mode === 'readonly' || mode === 'plan') {
+    const maintSlot = sessions.get(MAINTENANCE_THREAD_ID)
+    if (maintSlot) {
+      await releaseSlot(maintSlot, '权限模式已收紧，独立维护进程已自动关闭。')
+    }
+  }
+  return next
 }
 
 /** Disable or quit Moss Bot cleanly: kill every `omp` tree, flush state, and drop only `'moss-bot'` approvals. */

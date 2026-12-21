@@ -40,8 +40,8 @@ import {
   mossBotTemplates,
   resetMossBotConversation,
   sendMossBotMessage,
-  setMossBotPermissionModeState,
-  setMossBotSelfEditState,
+  setMossBotMaintenanceMode,
+  setMossBotPermissionMode,
   stopMossBot,
   stopMossBotThread,
 } from './mossBot'
@@ -478,8 +478,8 @@ export function registerIpc(): void {
     mossBotSkills.toggle(slug, enabled, capabilities),
   )
   handleMossBot(Ipc.mossBotSkillDelete, schemas.mossBotSkillDelete, ({ slug }) => mossBotSkills.remove(slug, capabilities))
-  handleMossBot(Ipc.mossBotPermissionSet, schemas.mossBotPermissionSet, ({ mode }) => setMossBotPermissionModeState(mode))
-  handleMossBot(Ipc.mossBotSelfEditSet, schemas.mossBotSelfEditSet, ({ enabled }) => setMossBotSelfEditState(enabled))
+  handleMossBot(Ipc.mossBotPermissionSet, schemas.mossBotPermissionSet, ({ mode }) => setMossBotPermissionMode(mode))
+  handleMossBot(Ipc.mossBotSelfEditSet, schemas.mossBotSelfEditSet, ({ enabled }) => setMossBotMaintenanceMode(enabled))
   handleMossBot(Ipc.mossBotMemorySaveProfile, schemas.mossBotMemorySaveProfile, ({ profile }) => mossBotMemory.saveProfile(profile))
   handleMossBot(Ipc.mossBotMemorySaveTopic, schemas.mossBotMemorySaveTopic, (input) => mossBotMemory.saveTopic(input))
   handleMossBot(Ipc.mossBotMemoryForgetTopic, schemas.mossBotMemoryForgetTopic, ({ slug, scope, projectId }) =>

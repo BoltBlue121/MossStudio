@@ -28,6 +28,7 @@ import {
 } from './memoryStore'
 
 export const MAIN_THREAD_ID = 'th_main'
+export const MAINTENANCE_THREAD_ID = 'th_maintenance'
 const MAX_EVENT_LOG = 500
 const MAX_MESSAGES_PER_THREAD = 200
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -61,6 +62,7 @@ let streamId = `mb_${randomUUID().slice(0, 8)}`
 let seq = 0
 let selfEditEnabled = false
 let selfEditGeneration = 0
+let maintenanceStatus: 'off' | 'starting' | 'active' | 'stopping' = 'off'
 let persistChain: Promise<void> = Promise.resolve()
 const eventLog: MossBotEventEnvelope[] = []
 let stateCache: PersistedMossBotState | null = null
@@ -70,8 +72,8 @@ export function conciergePrompt(ctx: MossBotPromptContext = {}): string {
   const modeHint = PERMISSION_PROMPT_HINTS[ctx.permissionMode ?? getMossBotPermissionMode()]
   const selfEditHint =
     (ctx.selfEditEnabled ?? selfEditEnabled)
-      ? '当前【编辑模式】已开启：你可以协助用户整理、精简或删除全局长期记忆（创作画像/主题/经验）、管理自定义与提炼技能（内置技能仍不可修改或删除），或删除自定义便利贴模板；每次自我修改都会向用户发起单次确认卡。'
-      : '当前【编辑模式】未开启：你仍可随时查看全局记忆清单、技能清单与便利贴模板；如需代用户重写创作画像、编辑/删除记忆、管理/启用技能或删除自定义模板，请提示用户在聊天底部开启「编辑模式」。'
+      ? '当前独立【维护模式】已开启：右侧已切换到维护线程，请提醒用户在维护线程进行自我修改或系统配置维护。'
+      : '当前为创作主模式：不含自我修改与系统配置工具；如需整理/删除记忆、管理技能、删除模板或调整 MossStudio 非敏感系统配置，请提示用户在聊天底部开启「维护模式」（将启动独立维护 OMP 进程）。'
   return [
     '你是 Moss Bot，MossStudio 的独立创作伙伴与主调度助手。请用自然简洁的中文交流，不要暴露内部工具名或 JSON 结构。',
     '核心工作方式：你在右侧对话栏协助用户，左侧是创作参数面板，中间是共享的无限画板（同时承载原生画面卡片与便利贴卡片）。',
@@ -99,6 +101,21 @@ export function workerPrompt(ctx: MossBotPromptContext = {}): string {
     modeHint,
     '按任务的主要交付目标，最多加载一个 workflow-* 技能：文生图 → workflow-t2i；参考图编辑 → workflow-i2i；漫画分镜 → workflow-manga；模型训练 → workflow-training。无需场景流程时不加载。',
     '产出的关键配方、角色/分镜自定义卡、图片和清单请整理到画板便利贴，并可使用全部已启用的 MossStudio 能力。',
+    ctx.skillDirectory ?? '',
+    ctx.capabilityDirectory ?? '',
+    digest,
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+}
+
+export function maintenancePrompt(ctx: MossBotPromptContext = {}): string {
+  const digest = formatMemoryDigest(ctx.projectId)
+  const modeHint = PERMISSION_PROMPT_HINTS[ctx.permissionMode ?? getMossBotPermissionMode()]
+  return [
+    '你是 Moss Bot 的独立维护进程助手（维护模式），仅负责两类工作：(A) Moss Bot 自身维护（分层记忆整理/Nap 归档提升、技能草稿审阅与启停、自定义模板管理、顶端书签提醒）；(B) MossStudio 系统维护（运行态与 GPU 诊断、模型库与磁盘空间、远程主机与 LoRA 检查、以及 9 项严格白名单的非敏感系统配置）。',
+    '本进程与创作主对话进程完全隔离，不含画布创作与生图工具；所有破坏性维护与系统配置修改均需通过单次确认卡批准。严禁请求、记录或输出任何 API Key、Token 或 SSH 密码。',
+    modeHint,
     ctx.skillDirectory ?? '',
     ctx.capabilityDirectory ?? '',
     digest,
@@ -176,14 +193,46 @@ export function getMossBotSelfEditGeneration(): number {
   return selfEditGeneration
 }
 
+export function getMossBotMaintenanceStatus(): 'off' | 'starting' | 'active' | 'stopping' {
+  return maintenanceStatus
+}
+
+export function ensureMaintenanceThread(): MossBotThread {
+  const state = loadMossBotState()
+  const existing = state.threads.find((t) => t.id === MAINTENANCE_THREAD_ID)
+  if (existing) return existing
+  const now = new Date().toISOString()
+  const thread: MossBotThread = {
+    id: MAINTENANCE_THREAD_ID,
+    title: '维护模式',
+    role: 'maintenance',
+    status: 'idle',
+    sessionId: randomUUID(),
+    createdAt: now,
+    updatedAt: now,
+  }
+  state.threads = [...state.threads, thread]
+  state.messages[MAINTENANCE_THREAD_ID] = state.messages[MAINTENANCE_THREAD_ID] ?? []
+  persistMossBotState()
+  pushMossBotEvent({ kind: 'thread-updated', thread })
+  return thread
+}
+
+export function setMossBotMaintenanceStatus(next: 'off' | 'starting' | 'active' | 'stopping'): void {
+  maintenanceStatus = next
+  pushMossBotEvent({ kind: 'self-edit-updated', selfEditEnabled, maintenanceStatus })
+}
+
 export function setMossBotSelfEditState(enabled: boolean): boolean {
   if (selfEditEnabled === enabled) return enabled
   selfEditEnabled = enabled
   selfEditGeneration += 1
+  maintenanceStatus = enabled ? 'active' : 'off'
+  if (enabled) ensureMaintenanceThread()
   if (!enabled) {
     capabilityApprovalQueue.clearMatching((info) => info.source === 'moss-bot' && info.actionId.startsWith('moss_bot.self_edit.'))
   }
-  pushMossBotEvent({ kind: 'self-edit-updated', selfEditEnabled: enabled })
+  pushMossBotEvent({ kind: 'self-edit-updated', selfEditEnabled: enabled, maintenanceStatus })
   return enabled
 }
 

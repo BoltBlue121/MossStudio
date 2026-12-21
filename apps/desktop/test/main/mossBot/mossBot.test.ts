@@ -21,7 +21,13 @@ import {
   toggleStickyLink,
   upsertStickyCard,
 } from '@main/mossBot/boardStore'
-import { buildCapabilityDirectory, buildMossBotTools, capabilityWireName } from '@main/mossBot/capabilityBridge'
+import {
+  SELF_EDIT_TOOL_NAMES,
+  buildCapabilityDirectory,
+  buildMossBotTools,
+  capabilityWireName,
+  readSafeMaintenanceSettings,
+} from '@main/mossBot/capabilityBridge'
 import {
   buildSkillDirectoryPrompt,
   deleteMossBotSkill,
@@ -707,8 +713,8 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
 
     const built = buildMossBotTools({
       dispatcher,
-      threadId: 'th_main',
-      role: 'concierge',
+      threadId: 'th_maintenance',
+      role: 'maintenance',
       getPermissionMode: () => mode,
       getSelfEditEnabled: getMossBotSelfEditEnabled,
       getSelfEditGeneration: getMossBotSelfEditGeneration,
@@ -721,6 +727,38 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
       onMemoryChanged: vi.fn(),
     })
 
+    // Creative `th_main` manifest MUST NOT expose ANY self-edit or studio settings tools!
+    const creativeBuilt = buildMossBotTools({
+      dispatcher,
+      threadId: 'th_main',
+      role: 'concierge',
+      getPermissionMode: () => 'auto',
+      getSelfEditEnabled: () => true,
+      getSelfEditGeneration: () => 1,
+      runInRenderer: vi.fn(async () => ({ ok: true, content: '{}' })),
+      onBoardChanged: vi.fn(),
+      onMemoryChanged: vi.fn(),
+    })
+    for (const forbidden of SELF_EDIT_TOOL_NAMES) {
+      expect(creativeBuilt.tools.some((t) => t.name === forbidden)).toBe(false)
+    }
+    // Maintenance manifest MUST NOT expose creative sticky/delegate tools.
+    expect(built.tools.some((t) => t.name === 'moss_bot_sticky_upsert')).toBe(false)
+    expect(built.tools.some((t) => t.name === 'moss_bot_delegate_task')).toBe(false)
+    // Strict 9-key non-secret settings allowlist.
+    const safeSettings = readSafeMaintenanceSettings()
+    expect(Object.keys(safeSettings).sort()).toEqual([
+      'externalImageEditEnabled',
+      'gbcEnabled',
+      'lanWebEnabled',
+      'modelDownloadConcurrency',
+      'networkMode',
+      'remoteHostsEnabled',
+      'theme',
+      'trainingEnabled',
+      'uiAnimation',
+    ])
+
     const ctx = () => ({ toolCallId: 'se-1', signal: new AbortController().signal, sendUpdate: () => undefined })
     const memListTool = built.tools.find((t) => t.name === 'moss_bot_memory_list')!
     const updateProfileTool = built.tools.find((t) => t.name === 'moss_bot_memory_update_profile')!
@@ -728,6 +766,8 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     const updateLessonTool = built.tools.find((t) => t.name === 'moss_bot_memory_update_lesson')!
     const skillManageTool = built.tools.find((t) => t.name === 'moss_bot_skill_manage')!
     const templateDeleteTool = built.tools.find((t) => t.name === 'moss_bot_template_delete')!
+    const settingsUpdateTool = built.tools.find((t) => t.name === 'moss_bot_studio_settings_update')!
+    await expect(settingsUpdateTool.execute({ apiKey: 'secret' }, ctx())).rejects.toThrow()
 
     // Read-only memory inventory always succeeds regardless of edit mode or permission mode.
     await saveMemoryProfile('初始画像')
@@ -737,11 +777,11 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     expect(inv.profile).toContain('初始画像')
     expect(inv.lessons.some((l) => l.id === lesson.id)).toBe(true)
 
-    // Edit Mode off: all self-edit mutations blocked without requesting approval.
+    // Maintenance Mode off: all self-edit mutations blocked without requesting approval.
     mode = 'auto'
     const blockedOff = (await updateProfileTool.execute({ text: '篡改画像' }, ctx())) as { content: string; isError?: boolean }
     expect(blockedOff.isError).toBe(true)
-    expect(blockedOff.content).toContain('编辑模式')
+    expect(blockedOff.content).toContain('维护模式')
     expect(approvals).toEqual([])
 
     // readonly + Edit Mode on: still blocked.

@@ -10,6 +10,8 @@ export {
   listMossBotEventsSince,
   resetMossBotConversation,
   sendMossBotMessage,
+  setMossBotMaintenanceMode,
+  setMossBotPermissionMode,
   stopMossBot,
   stopMossBotThread,
 } from './service'
