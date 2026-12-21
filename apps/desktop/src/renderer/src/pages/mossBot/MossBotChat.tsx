@@ -359,8 +359,50 @@ export function MossBotChat({
               </span>
             </div>
             <div className="flex-1" />
+
+            {workers.length > 0 ? (
+              <Popover
+                align="end"
+                label="后台创作助手"
+                trigger={({ toggle, ...triggerProps }) => (
+                  <Button {...triggerProps} size="xs" tone="ghost" className="text-ink" onClick={toggle} data-moss-bot-workers>
+                    <Workflow className="size-3.5" strokeWidth={1.6} />
+                    {workers.length}
+                  </Button>
+                )}
+              >
+                {(close) => (
+                  <>
+                    {workers.map((worker) => (
+                      <MenuItem
+                        key={worker.id}
+                        hint={worker.status === 'running' ? '执行中' : '查看'}
+                        onSelect={() => {
+                          close()
+                          onSelectThread(worker.id)
+                        }}
+                      >
+                        {worker.title}
+                      </MenuItem>
+                    ))}
+                  </>
+                )}
+              </Popover>
+            ) : null}
+
+            <IconButton label="清空对话" className="size-7 text-ink" onClick={() => setConfirmReset(true)} data-moss-bot-reset-btn>
+              <RotateCcw className="size-3.5" strokeWidth={1.6} />
+            </IconButton>
+          </>
+        )}
+      </header>
+
+      {/* Unified model + thinking effort + compact live OMP telemetry bar */}
+      {!isWorker ? (
+        <div data-moss-bot-model-bar className="flex shrink-0 items-center gap-1.5 bg-well px-2.5 py-1.5">
+          <div className="flex min-w-0 items-center gap-1">
             <Popover
-              align="end"
+              align="start"
               label="语言模型"
               className="min-w-[220px]"
               trigger={(menu) => (
@@ -373,7 +415,7 @@ export function MossBotChat({
                   title={modelTriggerTitle}
                   disabled={running}
                   data-moss-bot-model-picker
-                  className="flex h-8 min-w-0 max-w-[132px] items-center gap-1 rounded-md px-2 text-ui font-semibold text-ink enabled:hover:bg-well disabled:opacity-60"
+                  className="flex h-7 min-w-0 max-w-[128px] items-center gap-1 rounded-md bg-surface px-2 text-caption font-semibold text-ink transition-colors enabled:hover:bg-raised disabled:opacity-60"
                 >
                   <span className="truncate">{modelButtonText}</span>
                   <ChevronDown className="size-3.5 shrink-0 text-ink-2" strokeWidth={1.6} aria-hidden="true" />
@@ -426,59 +468,71 @@ export function MossBotChat({
                 </>
               )}
             </Popover>
-
-            {workers.length > 0 ? (
+            {onSelectThinkingLevel ? (
               <Popover
-                align="end"
-                label="后台创作助手"
-                trigger={({ toggle, ...triggerProps }) => (
-                  <Button {...triggerProps} size="xs" tone="ghost" className="text-ink" onClick={toggle} data-moss-bot-workers>
-                    <Workflow className="size-3.5" strokeWidth={1.6} />
-                    {workers.length}
-                  </Button>
-                )}
+                align="start"
+                label="思考强度"
+                trigger={(menu) => {
+                  const current = THINKING_OPTIONS.find((item) => item.value === thinkingLevel) ?? THINKING_OPTIONS[0]!
+                  return (
+                    <button
+                      type="button"
+                      onClick={menu.toggle}
+                      aria-expanded={menu['aria-expanded']}
+                      aria-haspopup="menu"
+                      aria-label="思考强度"
+                      title={`思考强度 · ${current.label}：${current.hint}`}
+                      disabled={running}
+                      data-moss-bot-thinking-picker
+                      className="flex h-7 shrink-0 items-center gap-1 rounded-md bg-surface px-2 text-caption text-ink transition-colors enabled:hover:bg-raised disabled:opacity-60"
+                    >
+                      <Brain
+                        className={cn('size-3.5 shrink-0', thinkingLevel !== 'off' ? 'text-accent' : 'text-ink-2')}
+                        strokeWidth={1.6}
+                        aria-hidden="true"
+                      />
+                      <span className="whitespace-nowrap">{current.shortLabel}</span>
+                      <ChevronDown className="size-3.5 shrink-0 text-ink-2" strokeWidth={1.6} aria-hidden="true" />
+                    </button>
+                  )
+                }}
               >
                 {(close) => (
                   <>
-                    {workers.map((worker) => (
+                    {THINKING_OPTIONS.map((opt) => (
                       <MenuItem
-                        key={worker.id}
-                        hint={worker.status === 'running' ? '执行中' : '查看'}
+                        key={opt.value}
+                        selected={thinkingLevel === opt.value}
+                        hint={opt.hint}
                         onSelect={() => {
                           close()
-                          onSelectThread(worker.id)
+                          void onSelectThinkingLevel(opt.value)
                         }}
                       >
-                        {worker.title}
+                        {opt.label}
                       </MenuItem>
                     ))}
                   </>
                 )}
               </Popover>
             ) : null}
-
-            <IconButton label="清空对话" className="size-7 text-ink" onClick={() => setConfirmReset(true)} data-moss-bot-reset-btn>
-              <RotateCcw className="size-3.5" strokeWidth={1.6} />
-            </IconButton>
-          </>
-        )}
-      </header>
-
-      {/* Compact live OMP telemetry pill (click to open Console metrics) */}
-      {stats ? (
-        <button
-          type="button"
-          data-moss-bot-telemetry-pill
-          onClick={() => onOpenConsole?.()}
-          className="flex shrink-0 items-center gap-2 bg-well px-3 py-1 text-left text-micro text-ink-2 transition-colors hover:bg-raised hover:text-ink"
-        >
-          <Activity className="size-3 shrink-0 text-accent" strokeWidth={1.6} aria-hidden="true" />
-          <span className="min-w-0 truncate">
-            {stats.cacheHitRate !== null ? `缓存 ${(stats.cacheHitRate * 100).toFixed(0)}%` : '缓存 —'}
-            {stats.contextUsage ? ` · 上下文 ${stats.contextUsage.percent.toFixed(0)}%` : ''}
-            {` · ${fmtCompactTokens(stats.tokens.total)}`}
-          </span>
-        </button>
+          </div>
+          {stats ? (
+            <button
+              type="button"
+              data-moss-bot-telemetry-pill
+              onClick={() => onOpenConsole?.()}
+              title={`${stats.cacheHitRate !== null ? `缓存 ${(stats.cacheHitRate * 100).toFixed(1)}%` : '缓存 —'}${stats.contextUsage ? ` · 上下文 ${stats.contextUsage.percent.toFixed(1)}%` : ''} · 总计 ${fmtCompactTokens(stats.tokens.total)} Token`}
+              className="ml-auto flex min-w-0 items-center gap-1 rounded-md px-1.5 py-1 text-micro text-ink-2 transition-colors hover:bg-raised hover:text-ink"
+            >
+              <Activity className="size-3 shrink-0 text-accent" strokeWidth={1.6} aria-hidden="true" />
+              <span className="min-w-0 truncate tabular">
+                {stats.cacheHitRate !== null ? `缓存 ${(stats.cacheHitRate * 100).toFixed(0)}%` : '缓存 —'}
+                {stats.contextUsage ? ` · ${stats.contextUsage.percent.toFixed(0)}%` : ''}
+              </span>
+            </button>
+          ) : null}
+        </div>
       ) : null}
 
       {/* Setup notices */}
@@ -802,46 +856,6 @@ export function MossBotChat({
                 </>
               )}
             </Popover>
-            {onSelectThinkingLevel ? (
-              <Popover
-                align="start"
-                label="思考强度"
-                trigger={({ toggle, ...triggerProps }) => {
-                  const current = THINKING_OPTIONS.find((item) => item.value === thinkingLevel) ?? THINKING_OPTIONS[0]!
-                  return (
-                    <Button
-                      {...triggerProps}
-                      size="xs"
-                      tone="ghost"
-                      onClick={toggle}
-                      data-moss-bot-thinking-picker
-                      title={`思考强度 · ${current.label}：${current.hint}`}
-                    >
-                      <Brain className={cn('size-3.5', thinkingLevel !== 'off' && 'text-accent')} strokeWidth={1.6} />
-                      <span>{current.shortLabel}</span>
-                    </Button>
-                  )
-                }}
-              >
-                {(close) => (
-                  <>
-                    {THINKING_OPTIONS.map((opt) => (
-                      <MenuItem
-                        key={opt.value}
-                        selected={thinkingLevel === opt.value}
-                        hint={opt.hint}
-                        onSelect={() => {
-                          close()
-                          void onSelectThinkingLevel(opt.value)
-                        }}
-                      >
-                        {opt.label}
-                      </MenuItem>
-                    ))}
-                  </>
-                )}
-              </Popover>
-            ) : null}
             <Button
               size="xs"
               tone={selfEditEnabled ? 'secondary' : 'ghost'}

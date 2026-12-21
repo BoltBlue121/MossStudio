@@ -515,13 +515,20 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     await telemetryPill.click()
     await page.locator('[data-left-panel="console"]').waitFor()
     expect(await page.locator('[data-omp-telemetry]').textContent()).toContain('81.7%')
+    expect(await page.locator('[data-omp-telemetry] [data-console-thinking-picker]').count()).toBe(0)
+    await page.locator('[data-left-panel="console"] [data-console-thinking-picker]').waitFor()
     await page.locator('[data-omp-compact-btn]').click()
     await expect.poll(() => app.calls('moss-bot:compact').then((c) => c.length)).toBe(1)
 
-    await page.locator('[data-moss-bot-thinking-picker]').click()
+    const modelBar = page.locator('[data-moss-bot-model-bar]')
+    await modelBar.waitFor()
+    expect(await modelBar.locator('[data-moss-bot-model-picker]').count()).toBe(1)
+    expect(await modelBar.locator('[data-moss-bot-thinking-picker]').count()).toBe(1)
+    expect(await modelBar.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+    await modelBar.locator('[data-moss-bot-thinking-picker]').click()
     await page.getByRole('menuitem', { name: /复杂规划与创作审视/ }).click()
     await expect.poll(() => app.calls('moss-bot:thinking-set').then((c) => c.at(-1))).toEqual({ level: 'high' })
-    await expect.poll(() => page.locator('[data-moss-bot-thinking-picker]').textContent()).toContain('高')
+    await expect.poll(() => modelBar.locator('[data-moss-bot-thinking-picker]').textContent()).toContain('高')
 
     // Toggle Maintenance Mode on -> dedicated isolated maintenance thread banner -> 1-click exit back to main chat.
     await page.locator('[data-moss-bot-self-edit-toggle]').click()

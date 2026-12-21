@@ -189,28 +189,11 @@ export function MossBotConsolePanel({
             </Button>
           ) : null}
         </div>
-        {onSelectThinkingLevel ? (
-          <div className="flex flex-wrap gap-1 pt-0.5">
-            {(['off', 'low', 'medium', 'high', 'xhigh', 'auto'] as const).map((lvl) => (
-              <button
-                key={lvl}
-                type="button"
-                onClick={() => void onSelectThinkingLevel(lvl)}
-                className={cn(
-                  'rounded-md px-2 py-0.5 text-micro font-medium transition-colors',
-                  thinkingLevel === lvl ? 'bg-accent-soft text-ink' : 'bg-surface text-ink-2 hover:bg-raised hover:text-ink',
-                )}
-              >
-                {THINKING_LABEL[lvl]}
-              </button>
-            ))}
-          </div>
-        ) : null}
       </section>
 
       <section className="flex flex-col gap-1.5">
         <div className="flex items-center justify-between">
-          <span className="text-caption font-medium text-ink">语言模型</span>
+          <span className="text-caption font-medium text-ink">语言模型与思考强度</span>
           <Button size="xs" tone="ghost" onClick={onOpenProviderDialog}>
             连接设置…
           </Button>
@@ -240,6 +223,29 @@ export function MossBotConsolePanel({
             <span className="truncate text-micro text-ink-2">{provider.model}</span>
           </button>
         ))}
+        {onSelectThinkingLevel ? (
+          <div className="flex flex-col gap-1.5 rounded-xl bg-well p-2.5" data-console-thinking-picker>
+            <span className="inline-flex items-center gap-1.5 text-caption font-medium text-ink">
+              <Brain className="size-3.5 text-ink-2" strokeWidth={1.6} />
+              思考强度
+            </span>
+            <div className="flex flex-wrap gap-1">
+              {(['off', 'low', 'medium', 'high', 'xhigh', 'auto'] as const).map((lvl) => (
+                <button
+                  key={lvl}
+                  type="button"
+                  onClick={() => void onSelectThinkingLevel(lvl)}
+                  className={cn(
+                    'rounded-md px-2 py-0.5 text-micro font-medium transition-colors',
+                    thinkingLevel === lvl ? 'bg-accent-soft text-ink' : 'bg-surface text-ink-2 hover:bg-raised hover:text-ink',
+                  )}
+                >
+                  {THINKING_LABEL[lvl]}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
       </section>
 
       <section className="flex flex-col gap-1.5">
