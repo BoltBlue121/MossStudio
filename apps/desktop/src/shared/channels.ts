@@ -37,6 +37,7 @@ export const Ipc = {
   agentHubResolveApproval: 'agent-hub:resolve-approval',
   /** Standalone Moss Bot mode (ADR-0018), gated by Settings.mossBotEnabled. */
   mossBotState: 'moss-bot:state',
+  mossBotOmpInstall: 'moss-bot:omp-install',
   mossBotSend: 'moss-bot:send',
   mossBotStop: 'moss-bot:stop',
   mossBotReset: 'moss-bot:reset',

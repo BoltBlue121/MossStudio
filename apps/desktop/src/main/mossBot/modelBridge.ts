@@ -1,14 +1,16 @@
+import { app } from 'electron'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdirSync, realpathSync, statSync } from 'node:fs'
+import { accessSync, constants, createReadStream, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, isAbsolute, join } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { languageProvider, type AiProviderInfo, type AiProviderKind } from '@shared/ai'
-import type { MossBotThinkingLevel } from '@shared/mossBot'
+import type { MossBotOmpSource, MossBotThinkingLevel } from '@shared/mossBot'
 import type { Settings } from '@shared/types'
 import { writeFileAtomic } from '../lib/atomicWrite'
-import { cliLaunch, findCli } from '../lib/cliDiscovery'
+import { cliLaunch } from '../lib/cliDiscovery'
 import { codedError } from '../lib/codedError'
+import { contentDir } from '../lib/content'
 import { isNetworkPath, pathLinksToNetwork } from '../lib/localPath'
 import { paths } from '../lib/paths'
 import { getProviderSecret, listProviders } from '../services/ai'
@@ -31,13 +33,142 @@ export interface OmpLaunchSpec {
   command: string
   prefixArgs: string[]
   displayPath: string
+  source: MossBotOmpSource
 }
 
 export interface DiscoveredOmp {
   found: boolean
   path: string | null
   version: string | null
+  source: MossBotOmpSource | null
   launch: OmpLaunchSpec | null
+}
+
+export interface OmpResolveOptions {
+  runtimeRoot?: string
+  resourcesPath?: string
+  manifestPath?: string
+  platformKey?: string
+}
+
+const SHA256_RE = /^[a-f0-9]{64}$/
+const SAFE_SEGMENT_RE = /^[A-Za-z0-9_.-]+$/
+
+type ManifestAsset = { asset: string; sha256: string }
+
+export interface OmpManifest {
+  schemaVersion: 1
+  repo: string
+  version: string
+  license: ManifestAsset
+  platforms: Record<string, ManifestAsset>
+}
+
+export function ompBinaryName(platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32' ? 'omp.exe' : 'omp'
+}
+
+export function loadOmpManifest(overridePath?: string): OmpManifest {
+  const dir = overridePath ? null : contentDir()
+  const file = overridePath ?? (dir ? join(dir, 'omp.json') : null)
+  if (!file || !lstatSync(file, { throwIfNoEntry: false })?.isFile()) throw new Error('未找到内置的 omp.json 清单文件')
+  const raw = JSON.parse(readFileSync(file, 'utf8')) as Partial<OmpManifest>
+  const assertAsset = (entry: unknown, label: string): ManifestAsset => {
+    const rec = entry as Partial<ManifestAsset> | undefined
+    if (!rec || typeof rec.asset !== 'string' || !SAFE_SEGMENT_RE.test(rec.asset) || rec.asset.includes('..')) {
+      throw new Error(`omp.json 中 ${label} 资源名称无效`)
+    }
+    if (typeof rec.sha256 !== 'string' || !SHA256_RE.test(rec.sha256)) throw new Error(`omp.json 中 ${label} SHA-256 校验值无效`)
+    return { asset: rec.asset, sha256: rec.sha256 }
+  }
+  const okRepo = typeof raw.repo === 'string' && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(raw.repo)
+  const okVer = typeof raw.version === 'string' && SAFE_SEGMENT_RE.test(raw.version)
+  if (raw.schemaVersion !== 1 || !okRepo || !okVer || !raw.platforms || typeof raw.platforms !== 'object') {
+    throw new Error('omp.json 清单格式无效')
+  }
+  const platforms: Record<string, ManifestAsset> = {}
+  for (const [key, value] of Object.entries(raw.platforms)) platforms[key] = assertAsset(value, key)
+  return { schemaVersion: 1, repo: raw.repo!, version: raw.version!, license: assertAsset(raw.license, 'license'), platforms }
+}
+
+export function resolveOmpPlatformKey(
+  platform: NodeJS.Platform = process.platform,
+  arch: NodeJS.Architecture = process.arch,
+  glibcVersion?: string,
+): string {
+  if (arch !== 'x64' && arch !== 'arm64') throw new Error(`托管 omp 暂不支持架构 ${arch}`)
+  if (platform === 'win32' || platform === 'darwin') return `${platform}-${arch}`
+  if (platform === 'linux') {
+    const glibc =
+      glibcVersion ??
+      (process.report?.getReport() as { header?: { glibcVersionRuntime?: string } } | undefined)?.header?.glibcVersionRuntime
+    return glibc ? `linux-${arch}` : `linux-musl-${arch}`
+  }
+  throw new Error(`托管 omp 暂不支持系统 ${platform}`)
+}
+
+export async function sha256File(filePath: string): Promise<string> {
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(filePath)) hash.update(chunk)
+  return hash.digest('hex')
+}
+
+function isRelativeEscape(rel: string): boolean {
+  return rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)
+}
+
+function isWithinDir(root: string, target: string): boolean {
+  const rel = relative(root, target)
+  return rel !== '' && !isRelativeEscape(rel)
+}
+
+/** Reject symlinks on every path segment strictly below `anchor` (and `anchor` itself when not missing); fail closed on FS errors. */
+export function hasSymlinkUnder(anchor: string, target: string): boolean {
+  try {
+    if (isNetworkPath(anchor) || isNetworkPath(target)) return true
+    const rel = relative(anchor, target)
+    if (isRelativeEscape(rel)) return true
+    if (lstatSync(anchor, { throwIfNoEntry: false })?.isSymbolicLink()) return true
+    let cur = anchor
+    for (const part of rel ? rel.split(/[\\/]/) : []) {
+      cur = join(cur, part)
+      if (lstatSync(cur, { throwIfNoEntry: false })?.isSymbolicLink()) return true
+    }
+    return false
+  } catch {
+    return true
+  }
+}
+
+function pinnedOmpManifest(manifestPath?: string): OmpManifest | null {
+  try {
+    return loadOmpManifest(manifestPath)
+  } catch {
+    return null
+  }
+}
+
+export function bundledOmpCandidate(resourcesPath?: string, platform: NodeJS.Platform = process.platform): string | null {
+  const base = resourcesPath ?? (app?.isPackaged ? process.resourcesPath : null)
+  if (!base || !isAbsolute(base)) return null
+  return join(base, 'tools', 'omp', ompBinaryName(platform))
+}
+
+export function managedOmpCandidate(
+  runtimeRoot: string = paths.mossBotRuntime(),
+  platform: NodeJS.Platform = process.platform,
+  pinnedVersion: string | null = pinnedOmpManifest()?.version ?? null,
+): string | null {
+  if (!runtimeRoot || !isAbsolute(runtimeRoot) || isNetworkPath(runtimeRoot) || !pinnedVersion || !SAFE_SEGMENT_RE.test(pinnedVersion)) {
+    return null
+  }
+  const file = join(runtimeRoot, `omp-${pinnedVersion}`, ompBinaryName(platform))
+  if (hasSymlinkUnder(runtimeRoot, file)) return null
+  try {
+    return lstatSync(file, { throwIfNoEntry: false })?.isFile() ? file : null
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -63,7 +194,7 @@ export function redactMossBotSecrets(raw: string, secret?: string): string {
   return out
 }
 
-function buildMinimalSafeEnv(hostEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+export function buildMinimalSafeEnv(hostEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { NO_COLOR: '1' }
   const keep = [
     'PATH',
@@ -88,107 +219,191 @@ function buildMinimalSafeEnv(hostEnv: NodeJS.ProcessEnv = process.env): NodeJS.P
   return env
 }
 
-/**
- * Resolve a trusted `omp` launch command without shell expansion or network paths.
- * Custom override paths are restricted to canonicalized `omp` / `omp.exe` / valid
- * npm `omp.cmd` shims so a renderer cannot redirect execution to arbitrary binaries.
- */
+function systemOmpCandidatePaths(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string[] {
+  const home = homedir()
+  const win = platform === 'win32'
+  const sep = win ? ';' : ':'
+  const fromPath = (env.PATH ?? env.Path ?? '')
+    .split(sep)
+    .map((dir) => dir.trim().replace(/^"(.*)"$/, '$1'))
+    .filter((dir) => Boolean(dir) && isAbsolute(dir))
+  const extra = win
+    ? [
+        env.APPDATA && join(env.APPDATA, 'npm'),
+        join(home, 'scoop', 'shims'),
+        env.LOCALAPPDATA && join(env.LOCALAPPDATA, 'Volta', 'bin'),
+        env.LOCALAPPDATA && join(env.LOCALAPPDATA, 'omp'),
+        join(home, 'AppData', 'Local', 'omp'),
+        join(env.USERPROFILE || home, '.local', 'bin'),
+      ]
+    : [join(home, '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin', join(home, '.npm-global', 'bin'), join(home, '.volta', 'bin')]
+  const dirs = [...new Set([...fromPath, ...extra.filter((d): d is string => Boolean(d))])]
+  return dirs.flatMap((dir) => (win ? [join(dir, 'omp.exe'), join(dir, 'omp.cmd')] : [join(dir, 'omp')]))
+}
+
+interface OmpCandidate {
+  path: string
+  source: MossBotOmpSource
+  anchorDir?: string
+  managedRoot?: string
+  allowCmd: boolean
+  manifest?: OmpManifest
+  platformKey?: string
+}
+
+function isLexicallyInside(root: string, target: string, platform: NodeJS.Platform): boolean {
+  const norm = (p: string): string => (platform === 'win32' ? p.toLowerCase() : p)
+  const rel = relative(norm(root), norm(target))
+  return rel === '' || !isRelativeEscape(rel)
+}
+
+async function isInsideManagedTreeAsync(target: string, managedRoot: string, platform: NodeJS.Platform): Promise<boolean> {
+  if (isLexicallyInside(managedRoot, target, platform)) return true
+  if (isNetworkPath(managedRoot) || isNetworkPath(target)) return false
+  if ((await pathLinksToNetwork(managedRoot)) || (await pathLinksToNetwork(target))) return false
+  try {
+    return isLexicallyInside(realpathSync(managedRoot), realpathSync(target), platform)
+  } catch {
+    return false
+  }
+}
+
+function checkOmpPathSync(candidate: string, anchorDir?: string, allowCmd = false): string | null {
+  if (!isAbsolute(candidate) || isNetworkPath(candidate)) return null
+  try {
+    if (anchorDir && (isNetworkPath(anchorDir) || hasSymlinkUnder(anchorDir, candidate) || !lstatSync(candidate).isFile())) return null
+    const real = realpathSync(candidate)
+    if (isNetworkPath(real) || !statSync(real, { throwIfNoEntry: false })?.isFile()) return null
+    if (anchorDir) {
+      const realAnchor = realpathSync(anchorDir)
+      if (isNetworkPath(realAnchor) || !isWithinDir(realAnchor, real)) return null
+    }
+    const base = basename(real).toLowerCase()
+    return TRUSTED_OMP_BASENAMES.has(base) && (allowCmd || !base.endsWith('.cmd')) ? real : null
+  } catch {
+    return null
+  }
+}
+
+async function verifyManagedHashes(binPath: string, manifest: OmpManifest, platformKey: string, anchorDir: string): Promise<boolean> {
+  try {
+    const asset = manifest.platforms[platformKey]
+    const licPath = join(dirname(binPath), 'LICENSE')
+    if (!asset || hasSymlinkUnder(anchorDir, licPath) || !lstatSync(licPath, { throwIfNoEntry: false })?.isFile()) return false
+    return (await sha256File(binPath)) === asset.sha256 && (await sha256File(licPath)) === manifest.license.sha256
+  } catch {
+    return false
+  }
+}
+
+function ompCandidates(
+  overridePath: string | null | undefined,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+  opts: OmpResolveOptions,
+): OmpCandidate[] {
+  const custom = overridePath?.trim()
+  if (custom) return [{ path: custom, source: 'custom', allowCmd: true }]
+  const list: OmpCandidate[] = []
+  const manifest = pinnedOmpManifest(opts.manifestPath)
+  const runtimeRoot = opts.runtimeRoot ?? paths.mossBotRuntime()
+  if (manifest && isAbsolute(runtimeRoot) && SAFE_SEGMENT_RE.test(manifest.version)) {
+    const key = (() => {
+      try {
+        return opts.platformKey ?? resolveOmpPlatformKey(platform)
+      } catch {
+        return undefined
+      }
+    })()
+    if (key) {
+      list.push({
+        path: join(runtimeRoot, `omp-${manifest.version}`, ompBinaryName(platform)),
+        source: 'managed',
+        anchorDir: opts.runtimeRoot ? runtimeRoot : paths.root(),
+        managedRoot: runtimeRoot,
+        allowCmd: false,
+        manifest,
+        platformKey: key,
+      })
+    }
+  }
+  const bundledBase = opts.resourcesPath ?? (app?.isPackaged ? process.resourcesPath : undefined)
+  const bundled = bundledOmpCandidate(opts.resourcesPath, platform)
+  if (bundled && bundledBase) list.push({ path: bundled, source: 'bundled', anchorDir: bundledBase, allowCmd: false })
+  for (const path of systemOmpCandidatePaths(env, platform)) {
+    if (!isLexicallyInside(runtimeRoot, path, platform)) {
+      list.push({ path, source: 'system', managedRoot: runtimeRoot, allowCmd: platform === 'win32' && path.toLowerCase().endsWith('.cmd') })
+    }
+  }
+  return list
+}
+
+async function resolveCandidateSpec(c: OmpCandidate, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): Promise<OmpLaunchSpec | null> {
+  if (!isAbsolute(c.path) || isNetworkPath(c.path) || (await pathLinksToNetwork(c.path))) return null
+  if (c.anchorDir && (isNetworkPath(c.anchorDir) || (await pathLinksToNetwork(c.anchorDir)))) return null
+  if (c.source === 'system' && c.managedRoot && (await isInsideManagedTreeAsync(c.path, c.managedRoot, platform))) return null
+  const real = checkOmpPathSync(c.path, c.anchorDir, c.allowCmd)
+  if (!real) return null
+  if (c.source === 'system' && c.managedRoot && (await isInsideManagedTreeAsync(real, c.managedRoot, platform))) return null
+  if (
+    c.source === 'managed' &&
+    (!c.manifest || !c.platformKey || !c.anchorDir || !(await verifyManagedHashes(real, c.manifest, c.platformKey, c.anchorDir)))
+  )
+    return null
+  if (platform !== 'win32') {
+    try {
+      accessSync(real, constants.X_OK)
+    } catch {
+      return null
+    }
+  }
+  if (!c.allowCmd) return { command: real, prefixArgs: [], displayPath: real, source: c.source }
+  try {
+    const launched = cliLaunch(real, [], { env, platform })
+    if (c.source === 'system' && c.managedRoot && (await isInsideManagedTreeAsync(launched.command, c.managedRoot, platform))) return null
+    return { command: launched.command, prefixArgs: launched.args, displayPath: real, source: c.source }
+  } catch {
+    return null
+  }
+}
+
+/** Resolve a trusted `omp` launch command: `custom > managed > bundled > system`. */
 export async function resolveOmpLaunch(
   overridePath?: string | null,
   env = process.env,
   platform = process.platform,
+  opts: OmpResolveOptions = {},
 ): Promise<OmpLaunchSpec | null> {
-  const custom = overridePath?.trim()
-  if (custom) {
-    if (!isAbsolute(custom) || isNetworkPath(custom) || (await pathLinksToNetwork(custom))) return null
-    let real: string
-    try {
-      real = realpathSync(custom)
-    } catch {
-      return null
-    }
-    if (isNetworkPath(real) || !statSync(real, { throwIfNoEntry: false })?.isFile()) return null
-    if (!TRUSTED_OMP_BASENAMES.has(basename(real).toLowerCase())) return null
-    try {
-      const launched = cliLaunch(real, [], { env, platform })
-      return { command: launched.command, prefixArgs: launched.args, displayPath: real }
-    } catch {
-      return null
-    }
-  }
-
-  const discovered = findCli('omp', { env, platform })
-  if (discovered.kind === 'ready') {
-    try {
-      const launched = cliLaunch('omp', [], { env, platform })
-      return { command: launched.command, prefixArgs: launched.args, displayPath: discovered.path }
-    } catch {
-      // Fall through to standard install paths.
-    }
-  }
-
-  const home = homedir()
-  const extra =
-    platform === 'win32'
-      ? [env.LOCALAPPDATA && join(env.LOCALAPPDATA, 'omp', 'omp.exe'), join(home, 'AppData', 'Local', 'omp', 'omp.exe')]
-      : [join(home, '.local', 'bin', 'omp'), '/usr/local/bin/omp']
-  for (const candidate of extra) {
-    if (!candidate || isNetworkPath(candidate) || (await pathLinksToNetwork(candidate))) continue
-    let real: string
-    try {
-      real = realpathSync(candidate)
-    } catch {
-      continue
-    }
-    if (isNetworkPath(real)) continue
-    if (statSync(real, { throwIfNoEntry: false })?.isFile()) {
-      return { command: real, prefixArgs: [], displayPath: real }
-    }
+  for (const c of ompCandidates(overridePath, env, platform, opts)) {
+    const hit = await resolveCandidateSpec(c, env, platform)
+    if (hit) return hit
   }
   return null
 }
 
 /** Synchronous discovery helper kept for simple path checks. */
-export function findOmpBinary(overridePath?: string | null, env = process.env, platform = process.platform): string | null {
-  const custom = overridePath?.trim()
-  if (custom) {
-    if (!isAbsolute(custom) || isNetworkPath(custom)) return null
-    let real: string
-    try {
-      real = realpathSync(custom)
-    } catch {
-      return null
-    }
-    if (isNetworkPath(real) || !TRUSTED_OMP_BASENAMES.has(basename(real).toLowerCase())) return null
-    return statSync(real, { throwIfNoEntry: false })?.isFile() ? real : null
-  }
-  const discovered = findCli('omp', { env, platform })
-  if (discovered.kind === 'ready') return discovered.path
-  const home = homedir()
-  const extra =
-    platform === 'win32'
-      ? [env.LOCALAPPDATA && join(env.LOCALAPPDATA, 'omp', 'omp.exe'), join(home, 'AppData', 'Local', 'omp', 'omp.exe')]
-      : [join(home, '.local', 'bin', 'omp'), '/usr/local/bin/omp']
-  for (const candidate of extra) {
-    if (!candidate || isNetworkPath(candidate)) continue
-    if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate
+export function findOmpBinary(
+  overridePath?: string | null,
+  env = process.env,
+  platform = process.platform,
+  opts: OmpResolveOptions = {},
+): string | null {
+  for (const c of ompCandidates(overridePath, env, platform, opts)) {
+    const hit = checkOmpPathSync(c.path, c.anchorDir, c.allowCmd)
+    if (!hit) continue
+    if (c.source === 'system' && c.managedRoot && isLexicallyInside(c.managedRoot, hit, platform)) continue
+    return hit
   }
   return null
 }
 
-/**
- * Probe `omp --version` under a strictly isolated environment (no API key,
- * no host credentials, no ambient proxy env). Failed or unrecognized binaries
- * report `found: false`.
- */
-export async function probeOmpBinary(overridePath?: string | null): Promise<DiscoveredOmp> {
-  const launch = await resolveOmpLaunch(overridePath)
-  if (!launch) return { found: false, path: null, version: null, launch: null }
+/** Run `omp --version` under a strictly isolated environment and require a recognizable version string. */
+export async function probeOmpFile(command: string, prefixArgs: string[] = []): Promise<string | null> {
   const probeEnv: NodeJS.ProcessEnv = {
     ...buildMinimalSafeEnv(),
-    ...(launch.command === process.execPath ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
+    ...(command === process.execPath ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
   }
-  const version = await new Promise<string | null>((resolve) => {
+  return new Promise<string | null>((resolve) => {
     let settled = false
     const finish = (value: string | null): void => {
       if (settled) return
@@ -197,8 +412,8 @@ export async function probeOmpBinary(overridePath?: string | null): Promise<Disc
       resolve(value)
     }
     const child = execFile(
-      launch.command,
-      [...launch.prefixArgs, '--version'],
+      command,
+      [...prefixArgs, '--version'],
       {
         env: probeEnv,
         timeout: PROBE_TIMEOUT_MS,
@@ -225,8 +440,22 @@ export async function probeOmpBinary(overridePath?: string | null): Promise<Disc
     }, PROBE_TIMEOUT_MS + 500)
     hardTimer.unref?.()
   })
-  if (!version) return { found: false, path: null, version: null, launch: null }
-  return { found: true, path: launch.displayPath, version, launch }
+}
+
+/**
+ * Probe `omp --version` under a strictly isolated environment (no API key,
+ * no host credentials, no ambient proxy env). Failed or unrecognized binaries
+ * report `found: false`.
+ */
+export async function probeOmpBinary(overridePath?: string | null, opts: OmpResolveOptions = {}): Promise<DiscoveredOmp> {
+  for (const c of ompCandidates(overridePath, process.env, process.platform, opts)) {
+    const launch = await resolveCandidateSpec(c, process.env, process.platform)
+    if (!launch) continue
+    const version = await probeOmpFile(launch.command, launch.prefixArgs)
+    if (version) return { found: true, path: launch.displayPath, version, source: launch.source, launch }
+    if (overridePath?.trim()) break
+  }
+  return { found: false, path: null, version: null, source: null, launch: null }
 }
 
 export interface MossBotModelResolution {

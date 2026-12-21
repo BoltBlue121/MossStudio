@@ -14,7 +14,7 @@ afterEach(() => chat.mockReset())
 
 function sender() {
   const sent: Array<{ channel: string; payload: unknown }> = []
-  return { sent, isDestroyed: () => false, send: (channel: string, payload: unknown) => sent.push({ channel, payload }) }
+  return { id: 1, sent, isDestroyed: () => false, send: (channel: string, payload: unknown) => sent.push({ channel, payload }) }
 }
 
 const chatInput = { providerId: 'p', message: 'hi', mode: 'auto' }
@@ -41,7 +41,7 @@ describe('main/ipc aiChat: the built-in 助手', () => {
         payload: { callId: 'call-1', name: 'studio_set_prompt', arguments: '{"prompt":"猫"}', mode: 'auto', turnId: 'msg-1' },
       },
     ])
-    await ipcMain.handlers.get(Ipc.aiToolResult)!({}, { callId: 'call-1', result: { ok: true, content: '{}' } })
+    await ipcMain.handlers.get(Ipc.aiToolResult)!({ sender: window }, { callId: 'call-1', result: { ok: true, content: '{}' } })
     await expect(done).resolves.toEqual({ ok: true, content: '{}' })
   })
 })

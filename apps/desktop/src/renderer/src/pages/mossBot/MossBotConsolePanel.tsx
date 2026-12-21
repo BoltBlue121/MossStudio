@@ -19,6 +19,21 @@ function fmtTokens(n: number): string {
   return String(n)
 }
 
+const SOURCE_LABEL: Record<string, string> = {
+  bundled: '内置内核',
+  managed: '托管内核',
+  custom: '自定义内核',
+  system: '内置内核',
+}
+
+function formatCoreVersion(runtime: MossBotRuntimeInfo, stats?: MossBotSessionStats | null): string {
+  const raw = (stats?.ompVersion || runtime.ompVersion || '').trim()
+  if (!raw) return '未就绪'
+  const ver = raw.replace(/^omp[/\s]+/i, '').replace(/^v/i, '')
+  const label = (runtime.ompSource && SOURCE_LABEL[runtime.ompSource]) || '内置内核'
+  return `${label} v${ver}`
+}
+
 const PERMISSION_OPTIONS: Array<{ value: MossBotPermissionMode; label: string; hint: string }> = [
   { value: 'readonly', label: '只读规划', hint: '仅查不改' },
   { value: 'plan', label: '仅提方案', hint: '只出预览方案' },
@@ -98,9 +113,9 @@ export function MossBotConsolePanel({
         <div className="flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 text-caption font-medium text-ink">
             <Activity className="size-3.5 text-accent" strokeWidth={1.6} />
-            OMP 运行指标
+            内核运行指标
           </span>
-          <span className="text-micro text-ink-2">{stats?.ompVersion || runtime.ompVersion || '未探测'}</span>
+          <span className="text-micro text-ink-2">{formatCoreVersion(runtime, stats)}</span>
         </div>
         <div className="grid grid-cols-2 gap-1.5">
           <div className="flex flex-col rounded-lg bg-surface px-2.5 py-1.5">
@@ -312,7 +327,7 @@ export function MossBotConsolePanel({
       <ConfirmDialog
         open={confirmSelfEdit}
         title="开启维护模式？"
-        description="开启后将启动独立的维护 OMP 进程，专用于 Bot 自我迭代（改写/归并记忆、编辑与启用技能、清理模板）与隔离系统维护。每次修改均需单次确认卡，退出后立即终止该进程。"
+        description="开启后将启动独立的维护内核进程，专用于 Bot 自我迭代（改写/归并记忆、编辑与启用技能、清理模板）与隔离系统维护。每次修改均需单次确认卡，退出后立即终止该进程。"
         confirmLabel="开启维护模式"
         onClose={() => setConfirmSelfEdit(false)}
         onConfirm={() => {

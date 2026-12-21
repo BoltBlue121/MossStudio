@@ -65,6 +65,8 @@ export interface MockMossBotState {
   events: MossBotEventEnvelope[]
   /** Optional canned assistant reply when the UI invokes `moss-bot:send`. */
   nextReply?: { text: string; createCard?: Partial<MossBotStickyCard>; error?: boolean; tools?: MossBotMessage['tools'] }
+  /** Optional canned failure message for the next `moss-bot:omp-install` call (cleared after one shot). */
+  nextInstallError?: string
 }
 
 export function mossBotStateFixture(patch: Partial<MockMossBotState> = {}): MockMossBotState {
@@ -423,6 +425,7 @@ function runtimeFor(state: MockBackendState): MossBotRuntimeInfo {
     ompFound: mb.ompFound,
     ompPath: mb.ompPath,
     ompVersion: mb.ompVersion,
+    ompSource: mb.ompFound ? 'bundled' : null,
     providerId: provider?.id ?? null,
     providerName: provider?.name ?? null,
     model: provider?.model ?? null,
@@ -491,6 +494,34 @@ export function addMossBotHandlers(
   register(
     Ipc.mossBotState,
     gated((_, { state }) => snapshotOf(state)),
+  )
+
+  register(
+    Ipc.mossBotOmpInstall,
+    gated((_, context) => {
+      const mb = context.state.mossBot
+      if (mb.nextInstallError) {
+        const message = mb.nextInstallError
+        delete mb.nextInstallError
+        const failed = { phase: 'error' as const, bytes: 0, totalBytes: 0, percent: 0, error: message }
+        push(context, { kind: 'omp-install-progress', state: failed })
+        return failed
+      }
+      const done = {
+        phase: 'done' as const,
+        version: 'v19.6.0',
+        bytes: 1024,
+        totalBytes: 1024,
+        percent: 100,
+        path: '/fixture/runtime/omp-v19.6.0/omp',
+      }
+      mb.ompFound = true
+      mb.ompPath = done.path
+      mb.ompVersion = '19.6.0'
+      push(context, { kind: 'omp-install-progress', state: done })
+      push(context, { kind: 'runtime-updated', runtime: runtimeFor(context.state) })
+      return done
+    }),
   )
 
   register(

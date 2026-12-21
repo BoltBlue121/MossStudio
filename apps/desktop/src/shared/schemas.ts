@@ -1516,6 +1516,8 @@ export const schemas = {
     })
     .strict(),
 
+  mossBotOmpInstall: z.object({}).strict().optional(),
+
   mossBotProjectGet: z
     .object({
       projectId: z.string().regex(/^[A-Za-z0-9_-]{1,75}$/, '项目编号无效'),

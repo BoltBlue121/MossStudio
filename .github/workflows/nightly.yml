@@ -122,8 +122,14 @@ jobs:
         if: ${{ !startsWith(matrix.platform, 'darwin') }}
         working-directory: apps/launcher
         run: bash build.sh
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dist/release/omp
+          key: omp-${{ hashFiles('apps/desktop/resources/omp.json') }}-${{ matrix.platform }}
+      - name: Fetch pinned omp runtime
+        run: node tools/release/fetch-omp.mjs --platform ${{ matrix.platform }}
       - name: Package as ${{ env.VERSION }}
-        run: pnpm release:package --platform ${{ matrix.platform }} --version "$VERSION"
+        run: pnpm release:package --platform ${{ matrix.platform }} --version "$VERSION" --require-omp
       - name: Setup and portable package
         run: pnpm release:artifacts --platform ${{ matrix.platform }} --version "$VERSION"
       - name: Verify

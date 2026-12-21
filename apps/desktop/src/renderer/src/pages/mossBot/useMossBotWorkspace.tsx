@@ -10,6 +10,7 @@ import type {
   MossBotContextRef,
   MossBotEventEnvelope,
   MossBotManagementPanel,
+  MossBotOmpInstallState,
   MossBotPermissionMode,
   MossBotProjectManifest,
   MossBotSessionStats,
@@ -177,6 +178,9 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
   const [newProjectModalOpen, setNewProjectModalOpen] = useState(false)
   const lastProjectThreadIdRef = useRef<string | null>(null)
   const [approvals, setApprovals] = useState<PendingApproval[]>([])
+  const [ompInstall, setOmpInstall] = useState<MossBotOmpInstallState | null>(null)
+  const autoInstallAttemptedRef = useRef(false)
+  const ompInstallInFlightRef = useRef(false)
   const [resolvingApprovals, setResolvingApprovals] = useState<ReadonlySet<string>>(new Set())
   const [stickiesVisible, setStickiesVisible] = useState(true)
   const [recentlyUpdatedIds, setRecentlyUpdatedIds] = useState<ReadonlySet<string>>(new Set())
@@ -473,6 +477,7 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
         return
       }
       streamMetaRef.current = { streamId: envelope.streamId, seq: envelope.seq }
+      if (envelope.payload.kind === 'omp-install-progress') setOmpInstall(envelope.payload.state)
       toastEnvelopeError(envelope)
       const eventBoard = envelope.payload.kind === 'board-updated' ? envelope.payload.board : null
       setState((prev) => {
@@ -1190,6 +1195,38 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
     [toast],
   )
 
+  const handleInstallOmp = useCallback(() => {
+    if (ompInstallInFlightRef.current) return
+    ompInstallInFlightRef.current = true
+    setOmpInstall({ phase: 'downloading', bytes: 0, totalBytes: 0, percent: 0 })
+    void call<MossBotOmpInstallState>(Ipc.mossBotOmpInstall)
+      .then((res) => {
+        setOmpInstall(res)
+        if (res.phase === 'done') void reloadState()
+      })
+      .catch((error: unknown) => {
+        setOmpInstall({
+          phase: 'error',
+          bytes: 0,
+          totalBytes: 0,
+          percent: 0,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      })
+      .finally(() => {
+        ompInstallInFlightRef.current = false
+      })
+  }, [reloadState])
+
+  // Auto-prepare the built-in kernel once per session when missing (e.g. dev checkout) unless a custom path is explicitly set.
+  useEffect(() => {
+    if (!enabled || !botMode || !state || state.runtime.ompFound) return
+    if (settings?.mossBotOmpPath?.trim() || autoInstallAttemptedRef.current) return
+    if (ompInstall && ompInstall.phase !== 'idle') return
+    autoInstallAttemptedRef.current = true
+    handleInstallOmp()
+  }, [enabled, botMode, state, settings?.mossBotOmpPath, ompInstall, handleInstallOmp])
+
   const handleRefreshStats = useCallback(async () => {
     try {
       const fresh = await call<MossBotSessionStats | null>(Ipc.mossBotStatsGet, { threadId: activeThreadId })
@@ -1291,6 +1328,8 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
       onSelectThinkingLevel={handleSelectThinkingLevel}
       onOpenConsole={() => openManagementPanel('console')}
       onSetSelfEdit={handleSetSelfEdit}
+      ompInstall={ompInstall}
+      onInstallOmp={handleInstallOmp}
       onOpenProviderDialog={() => setProviderDialogOpen(true)}
       onOpenSettings={(section) => void navigate(`/settings/${section}`)}
       onOpenRef={handleOpenRef}

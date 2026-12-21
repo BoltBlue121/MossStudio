@@ -891,3 +891,36 @@ describe('Moss Bot visual rules', () => {
     })
   }
 })
+
+describe('Moss Bot onboarding built-in kernel bootstrap', () => {
+  const app = useApp()
+
+  it('auto-prepares the built-in kernel seamlessly on open when missing', async () => {
+    const page = await app.open({ scenario: 'mossBot', route: '/moss-bot', defer: true })
+    await page.evaluate(() => {
+      window.__mock.state.mossBot.ompFound = false
+    })
+    await app.start()
+    await expect.poll(() => app.calls('moss-bot:omp-install').then((c) => c.length)).toBe(1)
+    await page.locator('[data-moss-bot-header]').waitFor()
+  })
+
+  for (const theme of ['light', 'dark'] as const) {
+    it(`shows retry state with clean visual audit (${theme}) on error and recovers into ready state`, async () => {
+      const page = await app.open({ scenario: 'mossBot', route: '/moss-bot', theme, defer: true })
+      await page.evaluate(() => {
+        window.__mock.state.mossBot.ompFound = false
+        window.__mock.state.mossBot.nextInstallError = '网络超时，请检查连接后重试'
+      })
+      await app.start()
+      const btn = page.locator('[data-moss-bot-install-omp]')
+      await btn.waitFor()
+      await expect.poll(() => btn.textContent()).toContain('重试准备内核')
+      await settle(page, 120)
+      await expectVisualRules(page, `moss-bot onboarding kernel retry · ${theme}`)
+      await btn.click()
+      await expect.poll(() => app.calls('moss-bot:omp-install').then((c) => c.length)).toBe(2)
+      await page.locator('[data-moss-bot-header]').waitFor()
+    })
+  }
+})

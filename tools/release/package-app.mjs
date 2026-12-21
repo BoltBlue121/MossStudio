@@ -10,7 +10,8 @@
 // Run it on the target OS: dugite downloads the host's git during the production install
 // (npm_config_arch is honoured, so darwin-x64 can be packaged on an arm64 Mac), and macOS
 // bundles can only be signed and turned into a DMG on macOS.
-import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { accessSync, chmodSync, constants, copyFileSync, cpSync, createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, posix, relative, resolve, sep } from 'node:path'
@@ -26,7 +27,35 @@ const ICON_PNG = join(DESKTOP_DIR, 'src', 'renderer', 'public', 'mossstudio-icon
 const ICON_ICO = join(DESKTOP_DIR, 'src', 'renderer', 'public', 'mossstudio-icon.ico')
 const ICON_ICNS = join(DESKTOP_DIR, 'build', 'mossstudio-icon.icns')
 /** Shipped next to app.asar (process.resourcesPath); read by main/lib/content.ts. */
-const RESOURCES = [join(DESKTOP_DIR, 'resources', 'models.json'), join(DESKTOP_DIR, 'resources', 'rules.json')]
+const OMP_MANIFEST_PATH = join(DESKTOP_DIR, 'resources', 'omp.json')
+const RESOURCES = [join(DESKTOP_DIR, 'resources', 'models.json'), join(DESKTOP_DIR, 'resources', 'rules.json'), OMP_MANIFEST_PATH]
+
+async function sha256File(filePath) {
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(filePath)) hash.update(chunk)
+  return hash.digest('hex')
+}
+
+async function resolveVerifiedOmpBundle({ platform, ompDir, requireOmp, noOmp }) {
+  if (noOmp) return null
+  const manifest = readJson(OMP_MANIFEST_PATH)
+  const entry = manifest.platforms?.[platform]
+  const binName = platform.startsWith('win32-') ? 'omp.exe' : 'omp'
+  const dir = resolve(ompDir || process.env.MOSS_OMP_DIR || join(DIST_DIR, 'omp', manifest.version, platform))
+  const [binPath, licensePath] = [join(dir, binName), join(dir, 'LICENSE')]
+  const [hasBin, hasLicense] = [binPath, licensePath].map((p) => lstatSync(p, { throwIfNoEntry: false })?.isFile() ?? false)
+  if (!hasBin && !hasLicense) {
+    if (requireOmp) throw new Error(`omp bundle missing in ${dir} (run tools/release/fetch-omp.mjs --platform ${platform})`)
+    return null
+  }
+  if (!hasBin || !hasLicense) throw new Error(`incomplete omp bundle in ${dir}: expected regular files ${binName} and LICENSE`)
+  for (const [label, file, sha] of [['omp', binPath, entry?.sha256], ['LICENSE', licensePath, manifest.license?.sha256]]) {
+    if (!/^[a-f0-9]{64}$/.test(sha)) throw new Error(`omp.json lacks valid SHA-256 for ${platform} (${label})`)
+    const actual = await sha256File(file)
+    if (actual !== sha) throw new Error(`${label} SHA-256 mismatch for ${file}: expected ${sha}, got ${actual}`)
+  }
+  return { binName, binPath, licensePath, binSha: entry.sha256, licenseSha: manifest.license.sha256 }
+}
 
 /** pnpm, as the release script was started with (`pnpm release:package`), else pnpm on PATH. */
 function pnpmCommand(args) {
@@ -132,12 +161,13 @@ function macIcon(tempDir) {
   return icns
 }
 
-async function packageApp({ platform, versions, out }) {
+async function packageApp({ platform, versions, out, ompDir, requireOmp, noOmp }) {
   const { os, arch } = splitPlatform(platform)
   if (!existsSync(join(DESKTOP_DIR, 'out', 'main', 'index.js'))) throw new Error('apps/desktop/out is missing: run `pnpm build` first')
   for (const file of RESOURCES) if (!existsSync(file)) throw new Error(`resource missing: ${file}`)
   if (os === 'darwin' && process.platform !== 'darwin') throw new Error('macOS packages must be built on macOS (codesign, hdiutil)')
   if (platform !== hostPlatform()) console.warn(`note: packaging ${platform} on ${hostPlatform()}; dugite's git is the host's, so this package is for pipeline checks only`)
+  const ompBundle = await resolveVerifiedOmpBundle({ platform, ompDir, requireOmp, noOmp })
 
   const tempDir = mkdtempSync(join(tmpdir(), 'moss-package-'))
   try {
@@ -181,6 +211,17 @@ async function packageApp({ platform, versions, out }) {
       const bridgeDir = join(resourceRoot, 'tools', 'mcp')
       mkdirSync(bridgeDir, { recursive: true })
       copyFileSync(join(REPO_ROOT, 'tools', 'mcp', 'mossstudio-mcp-stdio.mjs'), join(bridgeDir, 'mossstudio-mcp-stdio.mjs'))
+      if (ompBundle) {
+        const ompDestDir = join(resourceRoot, 'tools', 'omp')
+        mkdirSync(ompDestDir, { recursive: true })
+        const [ompDestBin, ompDestLic] = [join(ompDestDir, ompBundle.binName), join(ompDestDir, 'LICENSE')]
+        copyFileSync(ompBundle.binPath, ompDestBin)
+        copyFileSync(ompBundle.licensePath, ompDestLic)
+        if (os !== 'win32') chmodSync(ompDestBin, 0o755)
+        for (const [file, sha] of [[ompDestBin, ompBundle.binSha], [ompDestLic, ompBundle.licenseSha]]) {
+          if (!lstatSync(file).isFile() || (await sha256File(file)) !== sha) throw new Error(`staged omp verification failed: ${file}`)
+        }
+      }
       const target = join(out, version, platform)
       rmSync(target, { recursive: true, force: true })
       mkdirSync(join(out, version), { recursive: true })
@@ -195,7 +236,7 @@ async function packageApp({ platform, versions, out }) {
         signApp({ os, appPath: target })
       }
       rmSync(packagerOut, { recursive: true, force: true })
-      checkPackage(target, os, version)
+      checkPackage(target, os, version, ompBundle?.binName ?? null)
       results.push(target)
       console.log(`packaged ${platform} ${version}: ${target}`)
     }
@@ -207,11 +248,26 @@ async function packageApp({ platform, versions, out }) {
 }
 
 /** The packaged folder holds what the launcher, installer and updater rely on. */
-function checkPackage(target, os, version) {
+function checkPackage(target, os, version, bundledOmpBin) {
   const resources = os === 'darwin' ? join(target, 'MossStudio.app', 'Contents', 'Resources') : join(target, 'resources')
   const exe = os === 'win32' ? join(target, 'MossStudio.exe') : os === 'linux' ? join(target, 'MossStudio') : join(target, 'MossStudio.app', 'Contents', 'MacOS', 'MossStudio')
-  for (const path of [exe, join(resources, 'app.asar'), join(resources, 'models.json'), join(resources, 'rules.json'), join(resources, 'tools', 'mcp', 'mossstudio-mcp-stdio.mjs')]) {
+  const required = [
+    exe,
+    join(resources, 'app.asar'),
+    join(resources, 'models.json'),
+    join(resources, 'rules.json'),
+    join(resources, 'omp.json'),
+    join(resources, 'tools', 'mcp', 'mossstudio-mcp-stdio.mjs'),
+  ]
+  for (const path of required) {
     if (!existsSync(path)) throw new Error(`packaged app lacks ${path}`)
+  }
+  if (bundledOmpBin) {
+    const [ompBin, ompLic] = [join(resources, 'tools', 'omp', bundledOmpBin), join(resources, 'tools', 'omp', 'LICENSE')]
+    if (!lstatSync(ompBin, { throwIfNoEntry: false })?.isFile() || !lstatSync(ompLic, { throwIfNoEntry: false })?.isFile()) {
+      throw new Error(`packaged app lacks regular omp bundle files in ${join(resources, 'tools', 'omp')}`)
+    }
+    if (os !== 'win32') accessSync(ompBin, constants.X_OK)
   }
   if (os === 'darwin') {
     const plist = readFileSync(join(target, 'MossStudio.app', 'Contents', 'Info.plist'), 'utf8')
@@ -227,9 +283,19 @@ main(async () => {
       platform: { type: 'string', default: hostPlatform() },
       version: { type: 'string', multiple: true },
       out: { type: 'string', default: join(DIST_DIR, 'app') },
+      'omp-dir': { type: 'string' },
+      'require-omp': { type: 'boolean', default: false },
+      'no-omp': { type: 'boolean', default: false },
     },
   })
   const versions = values.version?.length ? values.version : [readJson(join(DESKTOP_DIR, 'package.json')).version]
   for (const version of versions) if (!isVersion(version)) throw new Error(`not a version: ${version}`)
-  await packageApp({ platform: values.platform, versions, out: resolve(values.out) })
+  await packageApp({
+    platform: values.platform,
+    versions,
+    out: resolve(values.out),
+    ompDir: values['omp-dir'],
+    requireOmp: values['require-omp'],
+    noOmp: values['no-omp'],
+  })
 })

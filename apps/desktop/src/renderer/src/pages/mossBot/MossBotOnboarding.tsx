@@ -1,7 +1,7 @@
 import { Blocks, MessageSquareText, ShieldCheck, Sparkles } from 'lucide-react'
-import type { MossBotRuntimeInfo } from '@shared/mossBot'
+import type { MossBotOmpInstallState, MossBotRuntimeInfo } from '@shared/mossBot'
 import { Notice } from '../../components/common/Notice'
-import { Button } from '../../components/ui'
+import { Button, Spinner } from '../../components/ui'
 
 /** Placeholder art for the Bot tool window, in the spirit of an IDE's assistant splash. */
 function MossBotHeroArt(): React.JSX.Element {
@@ -64,14 +64,28 @@ const FEATURES = [
  */
 export function MossBotOnboarding({
   runtime,
+  ompInstall,
+  onInstallOmp,
   onOpenSettings,
   onOpenProviderDialog,
 }: {
   runtime: MossBotRuntimeInfo
+  ompInstall?: MossBotOmpInstallState | null
+  onInstallOmp?: () => void
   onOpenSettings: (section: 'features' | 'llm') => void
   onOpenProviderDialog: () => void
 }): React.JSX.Element {
   const needsOmp = !runtime.ompFound
+  const installing = ompInstall?.phase === 'downloading' || ompInstall?.phase === 'verifying'
+  const failed = ompInstall?.phase === 'error'
+  const installLabel =
+    ompInstall?.phase === 'verifying'
+      ? '正在校验内核完整性…'
+      : ompInstall?.phase === 'downloading'
+        ? `正在准备 Moss Bot 内核 · ${ompInstall.percent}%`
+        : failed
+          ? '重试准备内核'
+          : '准备 Moss Bot 内核'
   return (
     <div data-moss-bot-onboarding className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-surface">
       <header className="flex shrink-0 items-center justify-between gap-3 px-5 pb-2 pt-4">
@@ -85,26 +99,45 @@ export function MossBotOnboarding({
         <MossBotHeroArt />
       </div>
       <div className="flex flex-col gap-3 px-5 pb-4 pt-4">
-        <h3 className="text-section font-semibold text-ink">{needsOmp ? '先告诉 Moss Bot 运行时在哪里' : '认识一下 Moss Bot'}</h3>
+        <h3 className="text-section font-semibold text-ink">
+          {needsOmp ? (installing ? '正在准备 Moss Bot 内核' : '准备 Moss Bot 内核') : '认识一下 Moss Bot'}
+        </h3>
         <p className="text-ui leading-6 text-ink-2">
           {needsOmp
-            ? 'Moss Bot 需要一个本地的 omp 工具来思考、记笔记和调用画板。装好 omp 以后，再回来连接你常用的语言模型。'
+            ? 'Moss Bot 内核已随发行版内置；源码运行或缺少内核时会自动下载并校验内置内核，完成后即可连接语言模型。'
             : '它是住在你画板旁边的共创伙伴：说出想画什么，它会帮你整理便签、布置画面、补全配方，再把图片交给 MossInfer 生成。'}
         </p>
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2">
           {needsOmp ? (
-            <Button tone="primary" size="md" data-moss-bot-connect onClick={() => onOpenSettings('features')}>
-              设置 omp 路径
-            </Button>
+            <>
+              <Button
+                tone="primary"
+                size="md"
+                data-moss-bot-install-omp
+                disabled={installing || !onInstallOmp}
+                onClick={() => onInstallOmp?.()}
+              >
+                {installing ? <Spinner className="size-3.5" /> : null}
+                {installLabel}
+              </Button>
+              <Button tone="ghost" size="md" data-moss-bot-connect onClick={() => onOpenSettings('features')}>
+                高级设置
+              </Button>
+            </>
           ) : (
-            <Button tone="primary" size="md" data-moss-bot-connect onClick={onOpenProviderDialog}>
-              连接语言模型
-            </Button>
+            <>
+              <Button tone="primary" size="md" data-moss-bot-connect onClick={onOpenProviderDialog}>
+                连接语言模型
+              </Button>
+              <span className="text-caption text-ink-2">可以共用助手和漫画的模型，也可以单独选一个。</span>
+            </>
           )}
-          <span className="text-caption text-ink-2">
-            {needsOmp ? '已装好？在 设置 › 功能 › Moss Bot 里填路径。' : '可以共用助手和漫画的模型，也可以单独选一个。'}
-          </span>
         </div>
+        {needsOmp && failed && ompInstall.error ? (
+          <Notice tone="danger" title="内核准备失败" className="bg-danger-soft">
+            {ompInstall.error}
+          </Notice>
+        ) : null}
       </div>
       <ul className="mx-5 mb-4 flex flex-col gap-2.5">
         {FEATURES.map(({ icon: Icon, text }) => (

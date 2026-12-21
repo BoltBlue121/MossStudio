@@ -336,11 +336,14 @@ describe('tool windows', () => {
     const page = await app.open({ scenario: 'mossBot', route: '/moss-bot', defer: true })
     await page.evaluate(() => {
       window.__mock.state.mossBot.ompFound = false
+      window.__mock.state.mossBot.nextInstallError = '当前环境未检测到内置内核'
     })
     await app.start()
     await expect.poll(() => page.locator('[data-moss-bot-onboarding]').isVisible()).toBe(true)
     await expect.poll(() => page.getByRole('img', { name: 'Moss Bot 插画' }).isVisible()).toBe(true)
-    const connect = page.getByRole('button', { name: '设置 omp 路径' })
+    const install = page.getByRole('button', { name: '重试准备内核' })
+    const connect = page.getByRole('button', { name: '高级设置' })
+    await expect.poll(() => install.isVisible()).toBe(true)
     await expect.poll(() => connect.isVisible()).toBe(true)
     await app.screenshot('moss-bot-welcome')
     await connect.click()

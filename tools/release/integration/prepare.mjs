@@ -44,7 +44,7 @@ main(async () => {
   mkdirSync(artifacts, { recursive: true })
 
   if (!values['skip-package']) {
-    node('package-app.mjs', ['--platform', platform, '--out', appOut, ...versions.flatMap((v) => ['--version', v])])
+    node('package-app.mjs', ['--platform', platform, '--no-omp', '--out', appOut, ...versions.flatMap((v) => ['--version', v])])
   }
   for (const version of versions) {
     const only = version === versions[0] ? [] : ['--update-only']

@@ -23,6 +23,7 @@ import type {
   MossBotCardRef,
   MossBotContextRef,
   MossBotMessage,
+  MossBotOmpInstallState,
   MossBotPermissionMode,
   MossBotRuntimeInfo,
   MossBotSessionStats,
@@ -202,6 +203,8 @@ export interface MossBotChatProps {
   onSelectThinkingLevel?: (level: MossBotThinkingLevel) => Promise<void>
   onOpenConsole?: () => void
   onSetSelfEdit: (enabled: boolean) => Promise<void>
+  ompInstall?: MossBotOmpInstallState | null
+  onInstallOmp?: () => void
   onOpenProviderDialog: () => void
   onOpenSettings: (section: 'features' | 'llm') => void
   onOpenRef: (ref: MossBotCardRef) => void
@@ -247,6 +250,8 @@ export function MossBotChat({
   onSelectThinkingLevel,
   onOpenConsole,
   onSetSelfEdit,
+  ompInstall,
+  onInstallOmp,
   onOpenProviderDialog,
   onOpenSettings,
   onOpenRef,
@@ -279,7 +284,13 @@ export function MossBotChat({
   if (!isWorker && !isMaintenance && (!runtime.ompFound || !runtime.providerId)) {
     return (
       <div data-moss-bot-chat className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-surface">
-        <MossBotOnboarding runtime={runtime} onOpenSettings={onOpenSettings} onOpenProviderDialog={onOpenProviderDialog} />
+        <MossBotOnboarding
+          runtime={runtime}
+          ompInstall={ompInstall}
+          onInstallOmp={onInstallOmp}
+          onOpenSettings={onOpenSettings}
+          onOpenProviderDialog={onOpenProviderDialog}
+        />
       </div>
     )
   }
@@ -568,14 +579,18 @@ export function MossBotChat({
         <div className="px-3 pb-2">
           <Notice
             tone="warn"
-            title="未检测到 omp"
+            title="Moss Bot 内核未就绪"
             action={
-              <Button size="xs" onClick={() => onOpenSettings('features')}>
-                去设置
+              <Button
+                size="xs"
+                disabled={ompInstall?.phase === 'downloading' || ompInstall?.phase === 'verifying'}
+                onClick={() => onInstallOmp?.()}
+              >
+                准备内核
               </Button>
             }
           >
-            请先安装 omp，或在设置 › 功能 › Moss Bot 中指定路径。
+            正在准备内置内核，或点击右侧按钮重试。
           </Notice>
         </div>
       ) : !runtime.providerId ? (
@@ -619,7 +634,7 @@ export function MossBotChat({
                 isWorker
                   ? '这里显示该后台创作助手的执行过程与成果。'
                   : isMaintenance
-                    ? '维护升级模式（独立 OMP 进程）· 专用于 Bot 自我迭代（改写/归并记忆、编辑与启用技能、清理模板）与系统维护。'
+                    ? '维护升级模式（独立内核进程）· 专用于 Bot 自我迭代（改写/归并记忆、编辑与启用技能、清理模板）与系统维护。'
                     : '告诉我你想画什么或想整理什么灵感，我会一边对话一边把配方和成果贴到画板。'
               }
             />
@@ -781,7 +796,7 @@ export function MossBotChat({
           className="flex shrink-0 items-center justify-between gap-2 bg-warn-soft px-3 py-2 text-caption text-ink"
         >
           <span className="min-w-0 [overflow-wrap:anywhere]">
-            维护升级模式（独立 OMP 进程）· 专用于 Bot 自我迭代（改写/归并记忆、编辑与启用技能、清理模板）与系统维护
+            维护升级模式（独立内核进程）· 专用于 Bot 自我迭代（改写/归并记忆、编辑与启用技能、清理模板）与系统维护
           </span>
           <Button size="xs" tone="secondary" data-moss-bot-self-edit-exit onClick={() => void onSetSelfEdit(false)}>
             退出维护模式
@@ -891,10 +906,10 @@ export function MossBotChat({
               data-moss-bot-self-edit-toggle
               title={
                 selfEditEnabled
-                  ? '维护模式已开启（独立 OMP 进程），点击退出'
+                  ? '维护模式已开启（独立内核进程），点击退出'
                   : permissionMode === 'readonly' || permissionMode === 'plan'
                     ? '切换到「确认」或「自主」模式后可开启维护模式'
-                    : '启动独立的维护升级 OMP 进程，专用于 Bot 自我迭代（改写/归并记忆、编辑与启用技能、清理模板）与系统维护'
+                    : '启动独立的维护升级内核进程，专用于 Bot 自我迭代（改写/归并记忆、编辑与启用技能、清理模板）与系统维护'
               }
               disabled={!selfEditEnabled && (permissionMode === 'readonly' || permissionMode === 'plan')}
               onClick={() => {
@@ -913,8 +928,13 @@ export function MossBotChat({
               </Button>
             ) : null}
             {!runtime.ompFound ? (
-              <Button size="sm" tone="primary" onClick={() => onOpenSettings('features')}>
-                去设置
+              <Button
+                size="sm"
+                tone="primary"
+                disabled={ompInstall?.phase === 'downloading' || ompInstall?.phase === 'verifying'}
+                onClick={() => onInstallOmp?.()}
+              >
+                准备内核
               </Button>
             ) : !runtime.providerId ? (
               <Button size="sm" tone="primary" onClick={onOpenProviderDialog}>
@@ -951,7 +971,7 @@ export function MossBotChat({
       <ConfirmDialog
         open={confirmSelfEdit}
         title="开启维护模式？"
-        description="开启后将启动独立的维护 OMP 进程并切换到维护线程，专用于 Bot 自我迭代（改写/归并记忆、编辑与启用技能、清理模板）与隔离系统维护。日常接入无密码远程主机与非敏感配置在普通 Bot 模式下即可完成。每次修改均需单次确认卡，退出后立即关闭维护进程并回到主对话。"
+        description="开启后将启动独立的维护内核进程并切换到维护线程，专用于 Bot 自我迭代（改写/归并记忆、编辑与启用技能、清理模板）与隔离系统维护。日常接入无密码远程主机与非敏感配置在普通 Bot 模式下即可完成。每次修改均需单次确认卡，退出后立即关闭维护进程并回到主对话。"
         confirmLabel="开启维护模式"
         onClose={() => setConfirmSelfEdit(false)}
         onConfirm={() => {

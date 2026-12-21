@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createCapabilityApprovalQueue } from '@main/agentHub/approvalQueue'
 import { createBuiltinMainDispatcher } from '@main/capabilities'
 import { createBuiltinMainHandlers } from '@main/capabilities/builtinHandlers'
@@ -213,6 +213,9 @@ describe('Moss Bot model isolation and lockdown args', () => {
 
 describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
   useTempDataRoot()
+  beforeEach(async () => {
+    vi.spyOn((await import('electron')).safeStorage, 'getSelectedStorageBackend').mockReturnValue('gnome_libsecret')
+  })
 
   it('manages boards, expandable sticky notes, links, and quarantines corrupted board JSON', async () => {
     const initial = listBoards()

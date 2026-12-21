@@ -114,6 +114,7 @@ export const paths = {
   mossBotTemplates: () => join(root(), 'moss-bot', 'templates.json'),
   mossBotBookmarks: () => join(root(), 'moss-bot', 'bookmarks.json'),
   mossBotState: () => join(root(), 'moss-bot', 'state.json'),
+  mossBotRuntime: () => join(root(), 'moss-bot', 'runtime'),
   trainerRoot: (custom?: string | null) => (custom ? resolve(custom) : join(root(), 'trainer')),
   trainerGit: () => join(root(), 'trainer', 'git'),
   trainerMirror: () => join(root(), 'trainer', 'git', 'kohaku-trainer.git'),

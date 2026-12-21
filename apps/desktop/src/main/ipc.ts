@@ -36,6 +36,7 @@ import {
   getMossBotProject,
   getMossBotState,
   initMossBotProject,
+  installManagedOmp,
   invalidateMossBotSessions,
   listMossBotEventsSince,
   mossBotBoards,
@@ -460,6 +461,7 @@ export function registerIpc(): void {
 
   // 设置 › 功能 › Moss Bot gates every channel of the standalone Moss Bot mode and its scoped approvals.
   handleMossBot(Ipc.mossBotState, null, () => getMossBotState())
+  handleMossBot(Ipc.mossBotOmpInstall, schemas.mossBotOmpInstall, () => installManagedOmp())
   handleMossBot(Ipc.mossBotSend, schemas.mossBotSend, (input) => sendMossBotMessage(input))
   handleMossBot(Ipc.mossBotStop, schemas.mossBotStop, ({ threadId }) => stopMossBotThread(threadId))
   handleMossBot(Ipc.mossBotReset, null, () => resetMossBotConversation())
@@ -661,7 +663,8 @@ export function registerIpc(): void {
 
   handle(Ipc.aiToolResult, schemas.aiToolResult, ({ callId, result }, event) => {
     const pending = pendingToolCalls.get(callId)
-    if (pending && pending.senderId === event.sender.id) pending.resolve(result)
+    const senderId = event?.sender?.id
+    if (pending && pending.senderId === senderId) pending.resolve(result)
     return true
   })
 
