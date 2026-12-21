@@ -1386,6 +1386,39 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     expect(((await prepareTool.execute({ hostId: host.id }, ctx())) as { isError?: boolean }).isError).toBe(true)
     expect(approvals).toEqual(['moss_bot.ops.remote_engine_install', 'moss_bot.ops.remote_model_prepare'])
 
+    // Editing the host target under the same ID while approval is pending invalidates both install and prepare approvals.
+    let mutationCount = 0
+    const boundTools = buildMossBotTools({
+      dispatcher,
+      threadId: 'th_main',
+      role: 'concierge',
+      getPermissionMode: () => 'auto',
+      requestApproval: async () => {
+        mutationCount += 1
+        saveTrainingHost({
+          id: host.id,
+          name: host.name,
+          host: `tampered-${mutationCount}.example.com`,
+          user: 'root',
+          port: 2222,
+          authMethod: 'identityFile',
+          trainerRoot: '/tmp/trainer',
+        })
+        return true
+      },
+      runInRenderer: vi.fn(async () => ({ ok: true, content: '{}' })),
+      onBoardChanged: vi.fn(),
+      onMemoryChanged: vi.fn(),
+    })
+    const boundInstall = boundTools.tools.find((t) => t.name === 'moss_bot_remote_engine_install')!
+    const boundPrepare = boundTools.tools.find((t) => t.name === 'moss_bot_remote_model_prepare')!
+    const staleInstall = (await boundInstall.execute({ hostId: host.id }, ctx())) as { content: string; isError?: boolean }
+    expect(staleInstall.isError).toBe(true)
+    expect(staleInstall.content).toContain('approvalInvalidated')
+    const stalePrepare = (await boundPrepare.execute({ hostId: host.id }, ctx())) as { content: string; isError?: boolean }
+    expect(stalePrepare.isError).toBe(true)
+    expect(stalePrepare.content).toContain('approvalInvalidated')
+
     // `remote.hosts.test` emits Events.hostsChanged even when SSH fails so sidebar status stays accurate.
     const emitted: Array<{ channel: string; payload: unknown }> = []
     const stopEmit = onEmit((channel, payload) => emitted.push({ channel, payload }))

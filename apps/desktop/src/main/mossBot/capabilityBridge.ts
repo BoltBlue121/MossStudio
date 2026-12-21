@@ -14,7 +14,7 @@ import type {
   MossBotStickyTemplate,
 } from '@shared/mossBot'
 import { schemas } from '@shared/schemas'
-import type { DownloadTask, Settings } from '@shared/types'
+import type { DownloadTask, Settings, TrainingHost } from '@shared/types'
 import { capabilityApprovalQueue } from '../agentHub'
 import type { MainCapabilityDispatcher } from '../capabilities/dispatcher'
 import { codedError } from '../lib/codedError'
@@ -129,6 +129,20 @@ export const remoteModelPrepareToolSchema = z
   .refine((v) => Number(Boolean(v.modelId)) + Number(Boolean(v.bundleId)) + Number(Boolean(v.repo)) <= 1, {
     message: 'modelId、bundleId 与 repo 最多同时指定一项',
   })
+
+function snapshotHostBinding(host: TrainingHost): string {
+  return JSON.stringify({
+    host: host.host,
+    port: host.port,
+    user: host.user,
+    authMethod: host.authMethod,
+    identityFile: host.identityFile ?? '',
+    remoteBackend: host.remoteBackend ?? '',
+    engineRoot: host.engineRoot ?? '',
+    modelsRoot: host.modelsRoot ?? '',
+    trainerRoot: host.trainerRoot ?? '',
+  })
+}
 
 function summarizeRemoteDownloadTask(task: DownloadTask): Record<string, unknown> {
   return {
@@ -1900,6 +1914,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
           target: `${host.user}@${host.host}:${host.port}`,
           options: installOptions,
         }
+        const approvedHostBinding = snapshotHostBinding(host)
         const capturedGen = getSelfEditGeneration()
         const blocked = await guardSharedOpsWrite(
           {
@@ -1917,8 +1932,15 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
           return { content: JSON.stringify({ ok: false, error: '维护模式已退出或会话已变更，已取消远端引擎安装' }), isError: true }
         }
         const freshHost = getTrainingHost(getSettings(), hostId)
-        if (!freshHost || freshHost.kind !== 'ssh') {
-          return { content: JSON.stringify({ ok: false, error: `远程主机已变更或移除：${hostId}` }), isError: true }
+        if (!freshHost || freshHost.kind !== 'ssh' || snapshotHostBinding(freshHost) !== approvedHostBinding) {
+          return {
+            content: JSON.stringify({
+              ok: false,
+              error: '远程主机配置在审批期间已变更，本次审批已失效，请重新确认后再试',
+              approvalInvalidated: true,
+            }),
+            isError: true,
+          }
         }
         try {
           const installed = await installRemoteEngine(
@@ -2044,6 +2066,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
           ...(modelId ? { modelId } : {}),
           ...(repo ? { repo } : !bundleId && !modelId ? { repo: 'OpenMOSS-Team/MOSS-Image-SFT' } : {}),
         }
+        const approvedHostBinding = snapshotHostBinding(host)
         const capturedGen = getSelfEditGeneration()
         const blocked = await guardSharedOpsWrite(
           {
@@ -2061,8 +2084,15 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
           return { content: JSON.stringify({ ok: false, error: '维护模式已退出或会话已变更，已取消远端模型下载' }), isError: true }
         }
         const freshHost = getTrainingHost(getSettings(), hostId)
-        if (!freshHost || freshHost.kind !== 'ssh') {
-          return { content: JSON.stringify({ ok: false, error: `远程主机已变更或移除：${hostId}` }), isError: true }
+        if (!freshHost || freshHost.kind !== 'ssh' || snapshotHostBinding(freshHost) !== approvedHostBinding) {
+          return {
+            content: JSON.stringify({
+              ok: false,
+              error: '远程主机配置在审批期间已变更，本次审批已失效，请重新确认后再试',
+              approvalInvalidated: true,
+            }),
+            isError: true,
+          }
         }
         try {
           const catalog = await getCatalog(getSettings(), true)
@@ -2071,8 +2101,8 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
             if (!bundle) {
               return { content: JSON.stringify({ ok: false, error: `找不到模型套装：${bundleId}` }), isError: true }
             }
-            const inventory = await scanRemoteModels(freshHost, catalog).catch(() => null)
-            const installedSet = new Set(inventory?.models.filter((m) => m.installed).map((m) => m.id) ?? [])
+            const inventory = await scanRemoteModels(freshHost, catalog)
+            const installedSet = new Set(inventory.models.filter((m) => m.installed).map((m) => m.id))
             const partIds = [
               ...new Set([bundle.components.dit, bundle.components.textEncoder, bundle.components.vae, bundle.support].filter(Boolean)),
             ]
@@ -2081,7 +2111,46 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
               if (installedSet.has(partId)) continue
               const entry = catalog.models.find((m) => m.id === partId)
               if (!entry) continue
-              tasks.push(summarizeRemoteDownloadTask(await prepareRemoteModel(freshHost, entry)))
+              assertNotAborted(ctx.signal)
+              const currentMode = getPermissionMode()
+              if (currentMode === 'readonly' || currentMode === 'plan') {
+                return {
+                  content: JSON.stringify({
+                    ok: false,
+                    error: '操作许可模式已变更，已停止后续模型下载',
+                    permissionMode: currentMode,
+                    started: tasks.length,
+                    tasks,
+                  }),
+                  isError: true,
+                }
+              }
+              if (isMaintenance && (!getSelfEditEnabled() || getSelfEditGeneration() !== capturedGen)) {
+                return {
+                  content: JSON.stringify({
+                    ok: false,
+                    error: '维护模式已退出或会话已变更，已停止后续模型下载',
+                    selfEditInvalidated: true,
+                    started: tasks.length,
+                    tasks,
+                  }),
+                  isError: true,
+                }
+              }
+              const currentHost = getTrainingHost(getSettings(), hostId)
+              if (!currentHost || currentHost.kind !== 'ssh' || snapshotHostBinding(currentHost) !== approvedHostBinding) {
+                return {
+                  content: JSON.stringify({
+                    ok: false,
+                    error: '远程主机配置已变更，已停止后续模型下载',
+                    approvalInvalidated: true,
+                    started: tasks.length,
+                    tasks,
+                  }),
+                  isError: true,
+                }
+              }
+              tasks.push(summarizeRemoteDownloadTask(await prepareRemoteModel(currentHost, entry)))
             }
             emit(Events.hostsChanged, { id: hostId })
             return JSON.stringify({ ok: true, hostId, bundleId, started: tasks.length, tasks })
