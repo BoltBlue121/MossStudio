@@ -77,12 +77,15 @@ export function MossBotOnboarding({
 }): React.JSX.Element {
   const needsOmp = !runtime.ompFound
   const installing = ompInstall?.phase === 'downloading' || ompInstall?.phase === 'verifying'
+  const failed = ompInstall?.phase === 'error'
   const installLabel =
     ompInstall?.phase === 'verifying'
-      ? '正在校验…'
+      ? '正在校验内核完整性…'
       : ompInstall?.phase === 'downloading'
-        ? `正在下载 omp · ${ompInstall.percent}%`
-        : '一键安装 omp'
+        ? `正在准备 Moss Bot 内核 · ${ompInstall.percent}%`
+        : failed
+          ? '重试准备内核'
+          : '准备 Moss Bot 内核'
   return (
     <div data-moss-bot-onboarding className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-surface">
       <header className="flex shrink-0 items-center justify-between gap-3 px-5 pb-2 pt-4">
@@ -96,10 +99,12 @@ export function MossBotOnboarding({
         <MossBotHeroArt />
       </div>
       <div className="flex flex-col gap-3 px-5 pb-4 pt-4">
-        <h3 className="text-section font-semibold text-ink">{needsOmp ? '先准备 Moss Bot 运行时' : '认识一下 Moss Bot'}</h3>
+        <h3 className="text-section font-semibold text-ink">
+          {needsOmp ? (installing ? '正在准备 Moss Bot 内核' : '准备 Moss Bot 内核') : '认识一下 Moss Bot'}
+        </h3>
         <p className="text-ui leading-6 text-ink-2">
           {needsOmp
-            ? 'Moss Bot 需要一个本地的 omp 工具来思考、记笔记和调用画板。点击一键安装官方 MIT 版 omp（自动校验 SHA-256），装好后再连接语言模型。'
+            ? 'Moss Bot 内核已随发行版内置；源码运行或缺少内核时会自动下载并校验内置内核，完成后即可连接语言模型。'
             : '它是住在你画板旁边的共创伙伴：说出想画什么，它会帮你整理便签、布置画面、补全配方，再把图片交给 MossInfer 生成。'}
         </p>
         <div className="flex flex-wrap items-center gap-2">
@@ -116,7 +121,7 @@ export function MossBotOnboarding({
                 {installLabel}
               </Button>
               <Button tone="ghost" size="md" data-moss-bot-connect onClick={() => onOpenSettings('features')}>
-                手动指定路径
+                高级设置
               </Button>
             </>
           ) : (
@@ -128,8 +133,8 @@ export function MossBotOnboarding({
             </>
           )}
         </div>
-        {needsOmp && ompInstall?.phase === 'error' && ompInstall.error ? (
-          <Notice tone="danger" title="安装失败" className="bg-danger-soft">
+        {needsOmp && failed && ompInstall.error ? (
+          <Notice tone="danger" title="内核准备失败" className="bg-danger-soft">
             {ompInstall.error}
           </Notice>
         ) : null}

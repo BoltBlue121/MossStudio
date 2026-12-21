@@ -179,6 +179,8 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
   const lastProjectThreadIdRef = useRef<string | null>(null)
   const [approvals, setApprovals] = useState<PendingApproval[]>([])
   const [ompInstall, setOmpInstall] = useState<MossBotOmpInstallState | null>(null)
+  const autoInstallAttemptedRef = useRef(false)
+  const ompInstallInFlightRef = useRef(false)
   const [resolvingApprovals, setResolvingApprovals] = useState<ReadonlySet<string>>(new Set())
   const [stickiesVisible, setStickiesVisible] = useState(true)
   const [recentlyUpdatedIds, setRecentlyUpdatedIds] = useState<ReadonlySet<string>>(new Set())
@@ -1194,6 +1196,8 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
   )
 
   const handleInstallOmp = useCallback(() => {
+    if (ompInstallInFlightRef.current) return
+    ompInstallInFlightRef.current = true
     setOmpInstall({ phase: 'downloading', bytes: 0, totalBytes: 0, percent: 0 })
     void call<MossBotOmpInstallState>(Ipc.mossBotOmpInstall)
       .then((res) => {
@@ -1209,7 +1213,19 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
           error: error instanceof Error ? error.message : String(error),
         })
       })
+      .finally(() => {
+        ompInstallInFlightRef.current = false
+      })
   }, [reloadState])
+
+  // Auto-prepare the built-in kernel once per session when missing (e.g. dev checkout) unless a custom path is explicitly set.
+  useEffect(() => {
+    if (!enabled || !botMode || !state || state.runtime.ompFound) return
+    if (settings?.mossBotOmpPath?.trim() || autoInstallAttemptedRef.current) return
+    if (ompInstall && ompInstall.phase !== 'idle') return
+    autoInstallAttemptedRef.current = true
+    handleInstallOmp()
+  }, [enabled, botMode, state, settings?.mossBotOmpPath, ompInstall, handleInstallOmp])
 
   const handleRefreshStats = useCallback(async () => {
     try {

@@ -663,7 +663,8 @@ export function registerIpc(): void {
 
   handle(Ipc.aiToolResult, schemas.aiToolResult, ({ callId, result }, event) => {
     const pending = pendingToolCalls.get(callId)
-    if (pending && pending.senderId === event.sender.id) pending.resolve(result)
+    const senderId = event?.sender?.id
+    if (pending && pending.senderId === senderId) pending.resolve(result)
     return true
   })
 

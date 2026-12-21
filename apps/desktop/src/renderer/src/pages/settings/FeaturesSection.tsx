@@ -34,17 +34,22 @@ export function FeaturesSection(): React.JSX.Element {
       </Section>
       {settings.externalImageEditEnabled === true && <ImageEditSettings />}
       {settings.mossBotEnabled ? (
-        <Section title="Moss Bot" description="Moss Bot 使用独立的隔离目录运行 omp，不会读取或改写本机全局配置。">
-          <Group>
-            <TextSetting<string | null>
-              title="omp 命令路径"
-              description="留空时优先使用应用内置或托管的 omp，其次自动检测系统路径。"
-              value={settings.mossBotOmpPath}
-              placeholder="自动检测"
-              parse={(text) => text.trim() || null}
-              onSave={(mossBotOmpPath) => save({ mossBotOmpPath })}
-            />
-          </Group>
+        <Section title="Moss Bot" description="Moss Bot 内核已内置并由应用托管，无需手动安装或配置。">
+          <details className="rounded-xl bg-well">
+            <summary className="cursor-pointer select-none px-3.5 py-2.5 text-caption text-ink-2 transition-colors hover:text-ink">
+              高级 · 自定义内核路径（仅开发调试）
+            </summary>
+            <Group>
+              <TextSetting<string | null>
+                title="自定义内核路径"
+                description="留空时自动使用应用内置或托管的 Moss Bot 内核。"
+                value={settings.mossBotOmpPath}
+                placeholder="使用内置内核"
+                parse={(text) => text.trim() || null}
+                onSave={(mossBotOmpPath) => save({ mossBotOmpPath })}
+              />
+            </Group>
+          </details>
         </Section>
       ) : null}
       {settings.gbcEnabled ? <GbcSettings /> : null}
