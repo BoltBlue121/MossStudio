@@ -336,8 +336,14 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     expect(await page.locator('[data-moss-bot-messages] img[src*="evil.invalid"]').count()).toBe(0)
     await expect.poll(() => page.locator('article[data-sticky-card="sticky-light"]').count()).toBe(1)
 
-    // Open Tiered Memory panel inline in Left Sidebar: verify `当前项目` vs `全局共享` scope tabs + lesson archive lifecycle.
-    await page.locator('[data-moss-bot-memory-btn]').click()
+    // Header de-duplication: duplicate 技能/记忆 buttons removed from chat header (they live on top peeking rail).
+    expect(await page.locator('[data-moss-bot-skills-btn]').count()).toBe(0)
+    expect(await page.locator('[data-moss-bot-memory-btn]').count()).toBe(0)
+    // Dock de-duplication: custom picker labeled `更多种类`.
+    expect(await page.locator('[data-add-sticky="custom"]').textContent()).toContain('更多种类')
+
+    // Open Tiered Memory panel inline in Left Sidebar via top bookmark: verify `当前项目` vs `全局共享` scope tabs + lesson archive lifecycle.
+    await page.locator('[data-bot-bookmark="memory"]').click()
     const memPanel = page.locator('[data-left-panel="memory"]')
     await memPanel.waitFor()
     expect(await page.getByRole('dialog', { name: '全局记忆' }).count()).toBe(0)
@@ -365,7 +371,7 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     await expect.poll(() => memPanel.textContent()).toContain('海港场景')
 
     // Open Skills panel inline in Left Sidebar, verify search + distilled draft skill, toggle built-in, save custom.
-    await page.locator('[data-moss-bot-skills-btn]').click()
+    await page.locator('[data-bot-bookmark="skills"]').click()
     const skillPanel = page.locator('[data-left-panel="skills"]')
     await skillPanel.waitFor()
     expect(await skillPanel.locator('[data-skills-section="playbooks"]').textContent()).toContain('文生图工作流')
@@ -416,13 +422,15 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     await page.locator('[data-left-panel="console"]').waitFor()
     expect(await page.locator('[data-bot-bookmark="console"]').getAttribute('aria-pressed')).toBe('true')
 
-    // Toggle Edit Mode on -> persistent banner + warning dot on console bookmark -> 1-click exit.
+    // Toggle Maintenance Mode on -> dedicated isolated maintenance thread banner -> 1-click exit back to main chat.
     await page.locator('[data-moss-bot-self-edit-toggle]').click()
-    await page.getByRole('dialog', { name: '开启编辑模式？' }).getByRole('button', { name: '开启编辑模式' }).click()
+    await page.getByRole('dialog', { name: '开启维护模式？' }).getByRole('button', { name: '开启维护模式' }).click()
     await page.locator('[data-moss-bot-self-edit-banner]').waitFor()
+    expect(await page.locator('[data-moss-bot-header]').textContent()).toContain('独立维护进程')
     await page.locator('[data-bot-bookmark-edit-dot]').waitFor()
     await page.locator('[data-moss-bot-self-edit-exit]').click()
     await expect.poll(() => page.locator('[data-moss-bot-self-edit-banner]').count()).toBe(0)
+    await expect.poll(() => page.locator('[data-moss-bot-header]').textContent()).toContain('自由共创伙伴')
 
     // Switch operation permission mode via composer picker.
     await page.locator('[data-moss-bot-permission-picker]').click()
@@ -530,9 +538,9 @@ describe('Moss Bot visual rules', () => {
         await page.keyboard.press('Escape')
 
         await page.locator('[data-moss-bot-self-edit-toggle]').click()
-        await page.getByRole('dialog', { name: '开启编辑模式？' }).getByRole('button', { name: '开启编辑模式' }).click()
+        await page.getByRole('dialog', { name: '开启维护模式？' }).getByRole('button', { name: '开启维护模式' }).click()
         await settle(page, 100)
-        await expectVisualRules(page, `moss-bot edit mode banner · ${theme} · ${size.width}x${size.height}`)
+        await expectVisualRules(page, `moss-bot maintenance banner · ${theme} · ${size.width}x${size.height}`)
         await page.locator('[data-moss-bot-self-edit-exit]').click()
 
         await page.locator('[data-bot-bookmark="host"]').click()

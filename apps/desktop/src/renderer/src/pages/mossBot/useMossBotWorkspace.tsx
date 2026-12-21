@@ -778,7 +778,8 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
     async (nextEnabled: boolean) => {
       try {
         await call(Ipc.mossBotSelfEditSet, { enabled: nextEnabled })
-        toast.push(nextEnabled ? '已开启编辑模式' : '已退出编辑模式', 'info')
+        setActiveThreadId(nextEnabled ? 'th_maintenance' : 'th_main')
+        toast.push(nextEnabled ? '已进入维护模式（独立进程）' : '已退出维护模式', 'info')
       } catch (error) {
         toast.push(error instanceof Error ? error.message : String(error), 'error')
       }
@@ -1038,8 +1039,6 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
       }}
       onSetSelfEdit={handleSetSelfEdit}
       onOpenProviderDialog={() => setProviderDialogOpen(true)}
-      onOpenMemory={() => openManagementPanel('memory')}
-      onOpenSkills={() => openManagementPanel('skills')}
       onOpenSettings={(section) => void navigate(`/settings/${section}`)}
       onOpenRef={handleOpenRef}
       onResolveApproval={(id, decision) => void handleResolveApproval(id, decision)}
@@ -1223,8 +1222,6 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
           memory={state.memory}
           activeProjectId={project.projectId ?? undefined}
           activeProjectName={project.projectName}
-          selfEditEnabled={state.selfEditEnabled}
-          onToggleSelfEdit={(next) => void handleSetSelfEdit(next)}
           onDistillFromMemory={handleDistillFromMemory}
           onSaveProfile={async (profile) => {
             try {
@@ -1289,8 +1286,6 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
       leftContent = (
         <MossBotSkillPanel
           skills={state.skills}
-          selfEditEnabled={state.selfEditEnabled}
-          onToggleSelfEdit={(next) => void handleSetSelfEdit(next)}
           onDistillFromMemory={handleDistillFromMemory}
           onToggleSkill={async (slug, enabled) => {
             try {
@@ -1356,7 +1351,6 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
           onSetSelfEdit={handleSetSelfEdit}
           onOpenProviderDialog={() => setProviderDialogOpen(true)}
           onReset={handleReset}
-          onOpenPanel={(panel) => openManagementPanel(panel)}
         />
       )
     }

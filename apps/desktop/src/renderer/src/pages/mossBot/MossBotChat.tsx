@@ -1,9 +1,7 @@
 import {
   AlertCircle,
   ArrowLeft,
-  BookOpen,
   Bot,
-  Brain,
   Check,
   ChevronDown,
   ImagePlus,
@@ -144,8 +142,6 @@ export interface MossBotChatProps {
   onSelectPermissionMode: (mode: MossBotPermissionMode) => Promise<void>
   onSetSelfEdit: (enabled: boolean) => Promise<void>
   onOpenProviderDialog: () => void
-  onOpenMemory: () => void
-  onOpenSkills: () => void
   onOpenSettings: (section: 'features' | 'llm') => void
   onOpenRef: (ref: MossBotCardRef) => void
   onResolveApproval: (id: string, decision: 'approve' | 'reject') => void
@@ -178,8 +174,6 @@ export function MossBotChat({
   onSelectPermissionMode,
   onSetSelfEdit,
   onOpenProviderDialog,
-  onOpenMemory,
-  onOpenSkills,
   onOpenSettings,
   onOpenRef,
   onResolveApproval,
@@ -191,6 +185,7 @@ export function MossBotChat({
 
   const activeThread = threads.find((item) => item.id === activeThreadId) ?? threads[0]
   const isWorker = activeThread?.role === 'worker'
+  const isMaintenance = activeThread?.role === 'maintenance'
   const workers = threads.filter((item) => item.role === 'worker')
   const running = activeThread?.status === 'running'
   const submitting = submittingThreads.has(activeThreadId)
@@ -264,7 +259,7 @@ export function MossBotChat({
                 className="truncate text-micro leading-tight text-ink-2"
                 title={ready ? `${runtime.activeToolCount} 项能力 · ${enabledSkillCount} 项已启用技能` : undefined}
               >
-                自由共创伙伴
+                {isMaintenance ? '独立维护进程' : '自由共创伙伴'}
               </span>
             </div>
             <div className="flex-1" />
@@ -366,12 +361,6 @@ export function MossBotChat({
               </Popover>
             ) : null}
 
-            <IconButton label="技能与规范" className="size-7 text-ink" onClick={onOpenSkills} data-moss-bot-skills-btn>
-              <BookOpen className="size-4" strokeWidth={1.6} />
-            </IconButton>
-            <IconButton label="长期记忆" className="size-7 text-ink" onClick={onOpenMemory} data-moss-bot-memory-btn>
-              <Brain className="size-4" strokeWidth={1.6} />
-            </IconButton>
             <IconButton label="清空对话" className="size-7 text-ink" onClick={() => setConfirmReset(true)} data-moss-bot-reset-btn>
               <RotateCcw className="size-3.5" strokeWidth={1.6} />
             </IconButton>
@@ -515,9 +504,11 @@ export function MossBotChat({
           data-moss-bot-self-edit-banner
           className="flex shrink-0 items-center justify-between gap-2 bg-warn-soft px-3 py-2 text-caption text-ink"
         >
-          <span className="min-w-0 [overflow-wrap:anywhere]">编辑模式已开启 · 可修改全局记忆、技能和模板</span>
+          <span className="min-w-0 [overflow-wrap:anywhere]">
+            维护模式（独立 OMP 进程）· 可维护 Bot 记忆/技能/模板与 MossStudio 系统配置
+          </span>
           <Button size="xs" tone="secondary" data-moss-bot-self-edit-exit onClick={() => void onSetSelfEdit(false)}>
-            退出编辑模式
+            退出维护模式
           </Button>
         </div>
       ) : null}
@@ -562,7 +553,9 @@ export function MossBotChat({
                 ? '先完成上方的引擎与模型配置即可开始对话…'
                 : running
                   ? '回复中，可输入内容直接追加纠偏…'
-                  : '和 Moss Bot 聊聊想法，或让它整理画板、调用创作能力…'
+                  : isMaintenance
+                    ? '向独立维护进程发指令：整理记忆、审阅技能草稿、检查 GPU/模型或修改非敏感设置…'
+                    : '和 Moss Bot 聊聊想法，或让它整理画板、调用创作能力…'
             }
           />
           <div className="flex items-center gap-1.5">
@@ -615,10 +608,10 @@ export function MossBotChat({
               data-moss-bot-self-edit-toggle
               title={
                 selfEditEnabled
-                  ? '编辑模式已开启，点击退出'
+                  ? '维护模式已开启（独立 OMP 进程），点击退出'
                   : permissionMode === 'readonly' || permissionMode === 'plan'
-                    ? '切换到「确认」或「自主」模式后可开启编辑模式'
-                    : '开启后可让 Moss Bot 协助整理全局记忆、技能与自定义模板（每次修改仍会弹出确认卡）'
+                    ? '切换到「确认」或「自主」模式后可开启维护模式'
+                    : '启动独立的维护 OMP 进程，维护记忆/技能/模板与 9 项非敏感系统配置'
               }
               disabled={!selfEditEnabled && (permissionMode === 'readonly' || permissionMode === 'plan')}
               onClick={() => {
@@ -627,7 +620,7 @@ export function MossBotChat({
               }}
             >
               <PencilLine className={cn('size-3.5', selfEditEnabled && 'text-warn')} strokeWidth={1.6} />
-              <span>编辑模式</span>
+              <span>维护模式</span>
             </Button>
             <div className="flex-1" />
             {running ? (
@@ -674,9 +667,9 @@ export function MossBotChat({
 
       <ConfirmDialog
         open={confirmSelfEdit}
-        title="开启编辑模式？"
-        description="开启后，Moss Bot 可协助整理、修订或删除跨所有项目共享的全局记忆、自定义/提炼技能及自定义便利贴模板（内置技能与模板始终受保护）。每次修改都会弹出单次确认卡，退出对话、重置或切换回只读/方案模式时自动关闭。"
-        confirmLabel="开启编辑模式"
+        title="开启维护模式？"
+        description="开启后将启动独立的维护 OMP 进程并切换到维护线程，可协助整理记忆、管理自定义/提炼技能、删除自定义模板与修改白名单内的 9 项非敏感 MossStudio 配置（不含密钥）。每次修改均需单次确认卡，退出后立即关闭维护进程并回到主对话。"
+        confirmLabel="开启维护模式"
         onClose={() => setConfirmSelfEdit(false)}
         onConfirm={() => {
           setConfirmSelfEdit(false)

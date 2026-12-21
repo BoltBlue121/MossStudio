@@ -25,7 +25,6 @@ export interface MossBotConsolePanelProps {
   onSetSelfEdit: (enabled: boolean) => Promise<void>
   onOpenProviderDialog: () => void
   onReset: () => Promise<void>
-  onOpenPanel: (panel: 'memory' | 'skills' | 'templates') => void
 }
 
 /** 320px-clean Bot Console panel rendered inside the Left Sidebar. */
@@ -43,7 +42,6 @@ export function MossBotConsolePanel({
   onSetSelfEdit,
   onOpenProviderDialog,
   onReset,
-  onOpenPanel,
 }: MossBotConsolePanelProps): React.JSX.Element {
   const [confirmSelfEdit, setConfirmSelfEdit] = useState(false)
   const [confirmReset, setConfirmReset] = useState(false)
@@ -55,7 +53,7 @@ export function MossBotConsolePanel({
       <div className="flex items-center justify-between gap-2">
         <div className="flex flex-col">
           <span className="text-control font-semibold text-ink">Bot 控制台</span>
-          <span className="text-micro text-ink-2">管理模型、权限与会话编辑模式</span>
+          <span className="text-micro text-ink-2">管理模型、权限与独立维护模式</span>
         </div>
         <StatusDot status={runtimeDot} />
       </div>
@@ -127,11 +125,13 @@ export function MossBotConsolePanel({
         <div className="flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 text-caption font-medium text-ink">
             <PencilLine className="size-3.5 text-ink-2" strokeWidth={1.6} />
-            会话编辑模式
+            维护模式（独立进程）
           </span>
           <Pill tone={selfEditEnabled ? 'warn' : 'neutral'}>{selfEditEnabled ? '已开启' : '未开启'}</Pill>
         </div>
-        <span className="text-micro text-ink-2">开启后 Bot 可协助整理全局记忆、技能和自定义模板，每次修改仍需单次确认卡。</span>
+        <span className="text-micro text-ink-2">
+          开启后将启动独立维护 OMP 进程，可维护 Bot 记忆、技能、模板与 9 项非敏感系统配置（每次修改均需确认卡）。
+        </span>
         <Button
           size="xs"
           tone={selfEditEnabled ? 'secondary' : 'ghost'}
@@ -141,19 +141,7 @@ export function MossBotConsolePanel({
             else setConfirmSelfEdit(true)
           }}
         >
-          {selfEditEnabled ? '退出编辑模式' : '开启编辑模式'}
-        </Button>
-      </section>
-
-      <section className="flex flex-wrap gap-1.5">
-        <Button size="xs" tone="secondary" onClick={() => onOpenPanel('memory')}>
-          打开全局记忆
-        </Button>
-        <Button size="xs" tone="secondary" onClick={() => onOpenPanel('skills')}>
-          打开技能手册
-        </Button>
-        <Button size="xs" tone="secondary" onClick={() => onOpenPanel('templates')}>
-          便利贴种类
+          {selfEditEnabled ? '退出维护模式' : '开启维护模式'}
         </Button>
       </section>
 
@@ -166,9 +154,9 @@ export function MossBotConsolePanel({
 
       <ConfirmDialog
         open={confirmSelfEdit}
-        title="开启编辑模式？"
-        description="开启后，Moss Bot 可协助整理、修订或删除跨所有项目共享的全局记忆、自定义/提炼技能及自定义模板（内置始终受保护），每次修改均需单次确认卡批准。"
-        confirmLabel="开启编辑模式"
+        title="开启维护模式？"
+        description="开启后将启动独立的维护 OMP 进程，用于整理记忆、管理自定义/提炼技能、删除自定义模板与修改白名单内的非敏感系统配置。每次修改均需单次确认卡，退出后立即终止该进程。"
+        confirmLabel="开启维护模式"
         onClose={() => setConfirmSelfEdit(false)}
         onConfirm={() => {
           setConfirmSelfEdit(false)

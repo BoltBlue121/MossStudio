@@ -867,7 +867,21 @@ export function addMossBotHandlers(
     gated((payload, context) => {
       const { enabled } = schemas.mossBotSelfEditSet.parse(payload)
       context.state.mossBot.selfEditEnabled = enabled
-      push(context, { kind: 'self-edit-updated', selfEditEnabled: enabled })
+      if (enabled && !context.state.mossBot.threads.some((t) => t.id === 'th_maintenance')) {
+        const maint = {
+          id: 'th_maintenance',
+          title: '维护模式',
+          role: 'maintenance' as const,
+          status: 'idle' as const,
+          sessionId: 'sess-maint',
+          createdAt: FIXTURE_NOW,
+          updatedAt: FIXTURE_NOW,
+        }
+        context.state.mossBot.threads = [...context.state.mossBot.threads, maint]
+        context.state.mossBot.messages['th_maintenance'] = []
+        push(context, { kind: 'thread-updated', thread: maint })
+      }
+      push(context, { kind: 'self-edit-updated', selfEditEnabled: enabled, maintenanceStatus: enabled ? 'active' : 'off' })
       return enabled
     }),
   )

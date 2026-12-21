@@ -14,8 +14,6 @@ const FILTER_TABS: Array<{ value: SkillTab; label: string }> = [
 
 export interface MossBotSkillPanelProps {
   skills: MossBotSkill[]
-  selfEditEnabled?: boolean
-  onToggleSelfEdit?: (enabled: boolean) => void
   onToggleSkill: (slug: string, enabled: boolean) => Promise<void>
   onSaveSkill: (input: { slug?: string; name: string; description: string; content: string }) => Promise<void>
   onDeleteSkill: (slug: string) => Promise<void>
@@ -25,8 +23,6 @@ export interface MossBotSkillPanelProps {
 /** 320px-clean single-column Skills & Guidelines manager rendered inside the Left Sidebar. */
 export function MossBotSkillPanel({
   skills,
-  selfEditEnabled = false,
-  onToggleSelfEdit,
   onToggleSkill,
   onSaveSkill,
   onDeleteSkill,
@@ -125,16 +121,6 @@ export function MossBotSkillPanel({
           {onDistillFromMemory ? (
             <Button size="xs" tone="secondary" data-moss-bot-distill-btn onClick={onDistillFromMemory}>
               提炼技能
-            </Button>
-          ) : null}
-          {onToggleSelfEdit ? (
-            <Button
-              size="xs"
-              tone={selfEditEnabled ? 'secondary' : 'ghost'}
-              data-skills-self-edit-btn
-              onClick={() => onToggleSelfEdit(!selfEditEnabled)}
-            >
-              {selfEditEnabled ? '退出编辑' : '编辑模式'}
             </Button>
           ) : null}
         </div>

@@ -39,8 +39,6 @@ export interface MossBotMemoryPanelProps {
   memory: MossBotMemoryOverview
   activeProjectId?: string
   activeProjectName?: string
-  selfEditEnabled?: boolean
-  onToggleSelfEdit?: (enabled: boolean) => void
   onSaveProfile: (profile: string) => Promise<void>
   onSaveProjectSummary?: (projectId: string, summary: string) => Promise<void>
   onSaveTopic: (input: { slug?: string; title: string; content: string; scope?: MossBotMemoryScope; projectId?: string }) => Promise<void>
@@ -69,8 +67,6 @@ export function MossBotMemoryPanel({
   memory,
   activeProjectId,
   activeProjectName,
-  selfEditEnabled = false,
-  onToggleSelfEdit,
   onSaveProfile,
   onSaveProjectSummary,
   onSaveTopic,
@@ -209,7 +205,7 @@ export function MossBotMemoryPanel({
 
       {memory.consolidationHint || totalActiveLessons >= 15 ? (
         <Notice tone="info" title={`活跃经验已达 ${totalActiveLessons} 条`}>
-          建议开启「编辑模式」将高频经验提升为主题或提炼为技能草稿，并归档旧记录。
+          建议在聊天底部开启「维护模式」将高频经验提升为主题或提炼为技能草稿，并归档旧记录。
         </Notice>
       ) : null}
 
@@ -224,16 +220,6 @@ export function MossBotMemoryPanel({
           {onDistillFromMemory && hasMemoryContent ? (
             <Button size="xs" tone="secondary" data-moss-bot-memory-distill-btn onClick={onDistillFromMemory}>
               提炼为技能
-            </Button>
-          ) : null}
-          {onToggleSelfEdit ? (
-            <Button
-              size="xs"
-              tone={selfEditEnabled ? 'secondary' : 'ghost'}
-              data-memory-self-edit-btn
-              onClick={() => onToggleSelfEdit(!selfEditEnabled)}
-            >
-              {selfEditEnabled ? '退出编辑模式' : '编辑模式'}
             </Button>
           ) : null}
         </div>

@@ -1,16 +1,4 @@
-import {
-  Bot,
-  CheckSquare,
-  Eye,
-  EyeOff,
-  Image as ImageIcon,
-  Plus,
-  Settings2,
-  SlidersHorizontal,
-  Sparkles,
-  StickyNote,
-  X,
-} from 'lucide-react'
+import { CheckSquare, Eye, EyeOff, Image as ImageIcon, Plus, Settings2, SlidersHorizontal, Sparkles, StickyNote, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { MossBotBoard, MossBotStickyCard, MossBotStickyKind, MossBotStickyTemplate } from '@shared/mossBot'
 import type { ProjectCanvas } from '@shared/types'
@@ -91,9 +79,6 @@ export function BotBoardToolbar({
         data-bot-board-toolbar
         className="pointer-events-auto flex items-center gap-1 rounded-2xl bg-surface px-2.5 py-1.5 shadow-float"
       >
-        <span aria-hidden="true" className="mr-0.5 flex size-6 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
-          <Bot className="size-3.5" strokeWidth={1.7} />
-        </span>
         <Button size="xs" tone="ghost" onClick={() => onAddQuickCard('note')} data-add-sticky="note">
           <StickyNote className="size-3.5" strokeWidth={1.6} />
           便利贴
@@ -127,7 +112,7 @@ export function BotBoardToolbar({
               data-add-sticky="custom"
             >
               <SlidersHorizontal className="size-3.5 text-accent" strokeWidth={1.6} />
-              自定义
+              更多种类
             </Button>
           )}
         >
