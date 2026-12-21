@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
-import { readFile, realpath, stat, writeFile } from 'node:fs/promises'
+import { readFile, realpath, stat, writeFile, open } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import type { MossBotBoard, MossBotBoardSummary, MossBotStickyCard, MossBotStickyKind, MossBotStickyTone } from '@shared/mossBot'
 import { agentPicturePath } from '../capabilities/agentPaths'
@@ -348,28 +348,37 @@ export function createBoard(title: string): Promise<{ activeBoardId: string; boa
   })
 }
 
+async function writeExclusiveBoard(id: string, title: string): Promise<MossBotBoard> {
+  const file = boardFile(id)
+  const board = makeEmptyBoard(id, title)
+  const handle = await open(file, 'wx')
+  try {
+    await handle.writeFile(JSON.stringify(board, null, 2), 'utf8')
+  } catch (error) {
+    await handle.close().catch(() => undefined)
+    rmSync(file, { force: true })
+    throw error
+  }
+  await handle.close()
+  return board
+}
+
 /**
- * Exclusively create a new board JSON file with a collision-free ID (`flag: 'wx'`),
- * without touching global `activeBoardId` or `index.json`.
+ * Exclusively create a new board JSON file with a collision-free ID (`open(..., 'wx')`),
+ * unlinking any partial file on write failure and leaving global `activeBoardId` untouched.
  */
 export function createExclusiveBoardFile(prefix: string, title: string): Promise<MossBotBoard> {
   return withBoardLock(async () => {
     for (let attempt = 0; attempt < 8; attempt += 1) {
       const id = `${prefix}-${randomUUID().slice(0, 8)}`
-      const file = boardFile(id)
-      const board = makeEmptyBoard(id, title)
       try {
-        await writeFile(file, JSON.stringify(board, null, 2), { encoding: 'utf8', flag: 'wx' })
-        return board
+        return await writeExclusiveBoard(id, title)
       } catch (error) {
         if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') continue
         throw error
       }
     }
-    const fallbackId = `${prefix}-${randomUUID().replace(/-/g, '')}`
-    const board = makeEmptyBoard(fallbackId, title)
-    await writeFile(boardFile(fallbackId), JSON.stringify(board, null, 2), { encoding: 'utf8', flag: 'wx' })
-    return board
+    return writeExclusiveBoard(`${prefix}-${randomUUID().replace(/-/g, '')}`, title)
   })
 }
 

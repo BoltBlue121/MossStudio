@@ -1110,12 +1110,32 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
             return { content: JSON.stringify({ ok: false, error: '操作未获批准', requiresApproval: true }), isError: true }
           }
         }
+        assertNotAborted(ctx.signal)
+        const afterPerm = getPermissionMode()
+        if (perm === 'confirm' && (afterPerm === 'readonly' || afterPerm === 'plan')) {
+          return {
+            content: JSON.stringify({ ok: false, code: 'E_PERMISSION_CHANGED', error: '操作许可模式已变更，本次审批已失效' }),
+            isError: true,
+          }
+        }
+        const actionPack = resolveActionToolPack(action.packId, action.id)
+        if (!isMaintenance && actionPack && actionPack !== 'core' && !getLiveEffectivePacks().has(actionPack)) {
+          return {
+            content: JSON.stringify({
+              ok: false,
+              code: 'E_PACK_DISABLED',
+              packId: actionPack,
+              error: `工具集「${actionPack}」当前已停用，本次审批已失效`,
+            }),
+            isError: true,
+          }
+        }
         const result = await options.dispatcher.execute({
           callId: ctx.toolCallId,
           name: action.id,
           arguments: args,
-          mode: perm === 'plan' ? 'advanced' : 'auto',
-          readOnly: perm === 'readonly',
+          mode: afterPerm === 'plan' ? 'advanced' : 'auto',
+          readOnly: afterPerm === 'readonly',
           source: 'moss-bot',
           conversationId: options.threadId,
           allowed,

@@ -407,6 +407,7 @@ export function buildMemorySyncBlock(projectId?: string, opts?: { emitWhenEmpty?
 let lifecycleGen = 0
 const sessions = new Map<string, SessionSlot>()
 const pendingWorkerKeys = new Set<string>()
+const foldingProjects = new Set<string>()
 const statsByThread = new Map<string, MossBotSessionStats>()
 let cachedOmpVersion: string | null = null
 let boundDispatcher: MainCapabilityDispatcher | null = null
@@ -721,13 +722,19 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
       ownerManifest &&
       thread.role === 'concierge' &&
       !canReuse &&
+      !foldingProjects.has(ownerProjectId) &&
       (ownerManifest.toolPacks.pending.add.length > 0 || ownerManifest.toolPacks.pending.remove.length > 0)
     ) {
       const { slots: projectSlots, busy } = projectSlotsAndIdleState(ownerProjectId, placeholderSlot)
       if (!busy) {
-        await Promise.all(projectSlots.filter((s) => s !== placeholderSlot).map((s) => releaseSlot(s, '工具集已固化，正在重建缓存。')))
-        ownerManifest = await foldProjectToolPacks(ownerProjectId)
-        pushMossBotEvent({ kind: 'project-updated', manifest: ownerManifest })
+        foldingProjects.add(ownerProjectId)
+        try {
+          await Promise.all(projectSlots.filter((s) => s !== placeholderSlot).map((s) => releaseSlot(s, '工具集已固化，正在重建缓存。')))
+          ownerManifest = await foldProjectToolPacks(ownerProjectId)
+          pushMossBotEvent({ kind: 'project-updated', manifest: ownerManifest })
+        } finally {
+          foldingProjects.delete(ownerProjectId)
+        }
       }
     }
     const toolBundle = buildMossBotTools({
@@ -1105,6 +1112,9 @@ async function startTurn(
   if (thread.role === 'maintenance' && !getMossBotSelfEditEnabled()) {
     throw codedError('E_MAINTENANCE_OFF', '请先开启「维护模式」再发送维护指令')
   }
+  if (thread.studioProjectId && foldingProjects.has(thread.studioProjectId)) {
+    throw codedError('E_MOSS_BOT_BUSY', '项目工具集正在固化，请稍候再发送')
+  }
   const existingSlot = sessions.get(threadId)
   if (existingSlot?.activeTurn && input.steer) {
     if (input.attachments?.length) {
@@ -1142,8 +1152,17 @@ async function startTurn(
     throw codedError('E_MAINTENANCE_OFF', '维护模式已关闭，请重新开启后再发送维护指令')
   }
   const slot = await ensureSession(thread, opts?.boardId)
+  if (thread.studioProjectId && foldingProjects.has(thread.studioProjectId)) {
+    throw codedError('E_MOSS_BOT_BUSY', '项目工具集正在固化，请稍候再发送')
+  }
   if (!slot.client || sessions.get(threadId) !== slot || slot.activeTurn) {
     throw codedError('E_OMP_CLOSED', 'Moss Bot 引擎状态已变更，请重试')
+  }
+
+  // Resolve and validate turnBoardId BEFORE mutating thread running state or slot settlement.
+  let turnBoardId = opts?.boardId ?? listBoards().activeBoardId
+  if (thread.studioProjectId && resolveProjectIdForBoard(turnBoardId) !== thread.studioProjectId) {
+    turnBoardId = getProjectManifest(thread.studioProjectId).activeBoardId
   }
 
   const userMsg: MossBotMessage = {
@@ -1172,11 +1191,6 @@ async function startTurn(
   updateMossBotThread(threadId, { status: 'running', lastError: undefined })
 
   slot.settled = false
-  let turnBoardId = opts?.boardId ?? listBoards().activeBoardId
-  if (thread.studioProjectId && resolveProjectIdForBoard(turnBoardId) !== thread.studioProjectId) {
-    // Keep project sessions strictly pinned to boards owned by their project manifest.
-    turnBoardId = getProjectManifest(thread.studioProjectId).activeBoardId
-  }
   slot.lastTurnBoardId = turnBoardId
   const timeout = createTurnTimeoutController(TURN_TIMEOUT_MS, () => {
     const active = slot.activeTurn
@@ -1400,14 +1414,19 @@ export async function compactMossBotThread(
   if (res.ok) {
     const thread = loadMossBotState().threads.find((t) => t.id === targetId)
     const pid = thread?.studioProjectId
-    if (pid) {
+    if (pid && !foldingProjects.has(pid)) {
       const m = getProjectManifest(pid)
       if (m.toolPacks.pending.add.length > 0 || m.toolPacks.pending.remove.length > 0) {
         const { slots: projectSlots, busy } = projectSlotsAndIdleState(pid)
         if (!busy) {
-          await Promise.all(projectSlots.filter((s) => s !== slot).map((s) => releaseSlot(s, '工具集已固化，正在重建缓存。')))
-          const folded = await foldProjectToolPacks(pid, { headHash: slot.headHash })
-          pushMossBotEvent({ kind: 'project-updated', manifest: folded })
+          foldingProjects.add(pid)
+          try {
+            await Promise.all(projectSlots.filter((s) => s !== slot).map((s) => releaseSlot(s, '工具集已固化，正在重建缓存。')))
+            const folded = await foldProjectToolPacks(pid, { headHash: slot.headHash })
+            pushMossBotEvent({ kind: 'project-updated', manifest: folded })
+          } finally {
+            foldingProjects.delete(pid)
+          }
         }
       }
     }
@@ -1489,15 +1508,23 @@ export async function setMossBotProjectPacks(
 
 export async function foldMossBotProjectNow(projectId: string): Promise<{ manifest: ReturnType<typeof getProjectManifest> }> {
   const current = getProjectManifest(projectId)
+  if (foldingProjects.has(current.projectId)) {
+    throw codedError('E_MOSS_BOT_BUSY', '项目工具集正在固化，请稍候')
+  }
   const { slots: affectedSlots, busy } = projectSlotsAndIdleState(current.projectId)
   if (busy) {
     throw codedError('E_MOSS_BOT_BUSY', '项目仍有进行中的对话或后台任务，请等待完成后再固化工具集')
   }
-  const headHash = sessions.get(current.session.threadId)?.headHash
-  await Promise.all(affectedSlots.map((slot) => releaseSlot(slot, '已应用新的工具集前缀并准备重建缓存。')))
-  const manifest = await foldProjectToolPacks(projectId, { headHash })
-  pushMossBotEvent({ kind: 'project-updated', manifest })
-  return { manifest }
+  foldingProjects.add(current.projectId)
+  try {
+    const headHash = sessions.get(current.session.threadId)?.headHash
+    await Promise.all(affectedSlots.map((slot) => releaseSlot(slot, '已应用新的工具集前缀并准备重建缓存。')))
+    const manifest = await foldProjectToolPacks(projectId, { headHash })
+    pushMossBotEvent({ kind: 'project-updated', manifest })
+    return { manifest }
+  } finally {
+    foldingProjects.delete(current.projectId)
+  }
 }
 
 export async function addMossBotProjectBoard(
