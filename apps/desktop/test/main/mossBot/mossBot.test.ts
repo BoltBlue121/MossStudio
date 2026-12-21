@@ -26,6 +26,7 @@ import {
   buildCapabilityDirectory,
   buildMossBotTools,
   capabilityWireName,
+  parseSshConnectionInput,
   readSafeMaintenanceSettings,
 } from '@main/mossBot/capabilityBridge'
 import {
@@ -72,6 +73,7 @@ import {
 } from '@main/mossBot/modelBridge'
 import { saveProvider } from '@main/services/ai'
 import { updateSettings } from '@main/services/settings'
+import { saveTrainingHost } from '@main/services/trainingHosts'
 import { useTempDataRoot } from '../../helpers/tempDir'
 
 describe('Moss Bot model isolation and lockdown args', () => {
@@ -745,7 +747,7 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     // Maintenance manifest MUST NOT expose creative sticky/delegate tools.
     expect(built.tools.some((t) => t.name === 'moss_bot_sticky_upsert')).toBe(false)
     expect(built.tools.some((t) => t.name === 'moss_bot_delegate_task')).toBe(false)
-    // Strict 9-key non-secret settings allowlist.
+    // Strict 10-key non-secret settings allowlist (including workerHostsEnabled).
     const safeSettings = readSafeMaintenanceSettings()
     expect(Object.keys(safeSettings).sort()).toEqual([
       'externalImageEditEnabled',
@@ -757,6 +759,7 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
       'theme',
       'trainingEnabled',
       'uiAnimation',
+      'workerHostsEnabled',
     ])
 
     const ctx = () => ({ toolCallId: 'se-1', signal: new AbortController().signal, sendUpdate: () => undefined })
@@ -767,7 +770,17 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     const skillManageTool = built.tools.find((t) => t.name === 'moss_bot_skill_manage')!
     const templateDeleteTool = built.tools.find((t) => t.name === 'moss_bot_template_delete')!
     const settingsUpdateTool = built.tools.find((t) => t.name === 'moss_bot_studio_settings_update')!
+    const remoteHostSaveTool = built.tools.find((t) => t.name === 'moss_bot_remote_host_save')!
     await expect(settingsUpdateTool.execute({ apiKey: 'secret' }, ctx())).rejects.toThrow()
+    // `moss_bot_remote_host_save` rejects passwords, raw PEM keys, and SSH option-injection hostnames.
+    await expect(remoteHostSaveTool.execute({ name: 'bad', host: 'example.com', user: 'root', password: 'pw' }, ctx())).rejects.toThrow()
+    await expect(remoteHostSaveTool.execute({ name: 'bad', host: '-oProxyCommand=id', user: 'root' }, ctx())).rejects.toThrow()
+    await expect(
+      remoteHostSaveTool.execute(
+        { name: 'bad', host: 'example.com', user: 'root', identityFile: '-----BEGIN OPENSSH PRIVATE KEY-----' },
+        ctx(),
+      ),
+    ).rejects.toThrow()
 
     // Read-only memory inventory always succeeds regardless of edit mode or permission mode.
     await saveMemoryProfile('初始画像')
@@ -844,6 +857,52 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     const customTpl = await saveStickyTemplate({ name: '待删模板', badge: '测试', fields: [{ label: '项' }] })
     expect(((await templateDeleteTool.execute({ id: customTpl.template.id }, ctx())) as { isError?: boolean }).isError).toBeFalsy()
     expect(listStickyTemplates().some((t) => t.id === customTpl.template.id)).toBe(false)
+
+    // `workerHostsEnabled` updates through the 10-key allowlist with approval.
+    const prevApprovals = approvals.length
+    const updSettingsRaw = String(await settingsUpdateTool.execute({ workerHostsEnabled: true }, ctx()))
+    expect(approvals.length).toBe(prevApprovals + 1)
+    expect(JSON.parse(updSettingsRaw)).toMatchObject({ ok: true, settings: { workerHostsEnabled: true } })
+
+    // Direct `sshCommand` parsing extracts ONLY user/host/port and strictly rejects `-i`/`-o` options.
+    expect(parseSshConnectionInput('ssh -p 12345 root@a.pinggy.io')).toEqual({ user: 'root', host: 'a.pinggy.io', port: 12345 })
+    expect(parseSshConnectionInput('root@colab.example.com:2222')).toEqual({ user: 'root', host: 'colab.example.com', port: 2222 })
+    expect(() => parseSshConnectionInput('ssh -i ~/.ssh/id_rsa root@a.pinggy.io')).toThrow()
+    expect(() => parseSshConnectionInput('ssh -o ProxyCommand=id root@a.pinggy.io')).toThrow()
+
+    // `moss_bot_remote_host_save` always requests approval even in `auto`, supports `sshCommand`, and never echoes `identityFile`.
+    const beforeHostApprovals = approvals.length
+    const savedHostRaw = String(
+      await remoteHostSaveTool.execute(
+        {
+          name: 'Colab GPU',
+          sshCommand: 'ssh -p 2222 root@colab.example.com',
+          identityFile: 'C:/Users/demo/.ssh/id_ed25519',
+          remoteBackend: 'moss-ssh',
+        },
+        ctx(),
+      ),
+    )
+    expect(approvals.length).toBe(beforeHostApprovals + 1)
+    expect(savedHostRaw).not.toContain('id_ed25519')
+    expect(JSON.parse(savedHostRaw)).toMatchObject({
+      ok: true,
+      host: { name: 'Colab GPU', target: 'root@colab.example.com:2222', auth: 'local-ssh-key' },
+    })
+    // Refuse overwriting an existing password-auth host (so saved passwords are never wiped silently).
+    const pwHost = saveTrainingHost({
+      name: 'Password Host',
+      host: 'pw.example.com',
+      user: 'root',
+      authMethod: 'password',
+      password: 'dummy-password',
+      trainerRoot: '/tmp/trainer',
+    })
+    const blockedPwOverwrite = (await remoteHostSaveTool.execute(
+      { id: pwHost.id, name: 'Overwrite Attempt', host: 'pw.example.com', user: 'root' },
+      ctx(),
+    )) as { isError?: boolean }
+    expect(blockedPwOverwrite.isError).toBe(true)
     setMossBotSelfEditState(false)
   })
 

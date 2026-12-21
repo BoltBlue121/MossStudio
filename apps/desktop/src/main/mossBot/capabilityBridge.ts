@@ -17,6 +17,7 @@ import { capabilityApprovalQueue } from '../agentHub'
 import type { MainCapabilityDispatcher } from '../capabilities/dispatcher'
 import { codedError } from '../lib/codedError'
 import { getSettings, updateSettings } from '../services/settings'
+import { getTrainingHost, saveTrainingHost } from '../services/trainingHosts'
 import { listBookmarks, removeBookmark, sanitizeBookmarkText, upsertBookmark } from './bookmarkStore'
 import { deleteStickyCard, listBoards, toggleStickyLink, upsertStickyCard } from './boardStore'
 import {
@@ -56,6 +57,7 @@ export const SELF_EDIT_TOOL_NAMES = new Set<string>([
   'moss_bot_template_delete',
   'moss_bot_studio_settings_read',
   'moss_bot_studio_settings_update',
+  'moss_bot_remote_host_save',
 ])
 
 const CREATIVE_ONLY_NATIVE_NAMES = new Set<string>([
@@ -67,10 +69,11 @@ const CREATIVE_ONLY_NATIVE_NAMES = new Set<string>([
   'moss_bot_delegate_status',
 ])
 
-/** Exact 9 non-secret MossStudio settings allowlisted for Maintenance Mode (ZERO API keys/tokens/passwords). */
+/** Exact 10 non-secret MossStudio settings allowlisted for Maintenance Mode (ZERO API keys/tokens/passwords). */
 export const maintenanceSettingsUpdateSchema = z
   .object({
     remoteHostsEnabled: z.boolean().optional(),
+    workerHostsEnabled: z.boolean().optional(),
     gbcEnabled: z.boolean().optional(),
     trainingEnabled: z.boolean().optional(),
     externalImageEditEnabled: z.boolean().optional(),
@@ -83,9 +86,177 @@ export const maintenanceSettingsUpdateSchema = z
   .strict()
   .refine((v) => Object.keys(v).length > 0, { message: '请至少指定一项要修改的非敏感配置' })
 
+const SAFE_SSH_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$/
+const SAFE_SSH_USER_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/
+
+function isSafePathField(value?: string): boolean {
+  if (value === undefined) return true
+  if (value.startsWith('-')) return false
+  if (/BEGIN\s+(?:[A-Z0-9 ]+\s+)?PRIVATE KEY/i.test(value)) return false
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code < 0x20 || code === 0x7f) return false
+  }
+  return true
+}
+
+/**
+ * Strictly parse a user-pasted SSH command (e.g. `ssh -p 12345 root@a.pinggy.io`
+ * or `root@host:port`) extracting ONLY `{ user, host, port }`.
+ * Rejects `-i`, `-o`, or any other option flags so key paths/options cannot be smuggled through chat.
+ */
+export function parseSshConnectionInput(raw: string): { user: string; host: string; port?: number } {
+  const trimmed = raw.trim()
+  if (!trimmed) throw codedError('E_SSH_PARSE', 'SSH 连接指令不能为空')
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i)
+    if (code < 0x20 || code === 0x7f) throw codedError('E_SSH_PARSE', 'SSH 连接指令不能包含控制字符')
+  }
+  if (/[;&|`$<>\\]/.test(trimmed)) throw codedError('E_SSH_PARSE', 'SSH 连接指令包含非法字符')
+  const parts = trimmed.split(/\s+/)
+  let idx = 0
+  if (parts[0]?.toLowerCase() === 'ssh') idx = 1
+  let port: number | undefined
+  let target: string | undefined
+  while (idx < parts.length) {
+    const tok = parts[idx]!
+    if (tok === '-p') {
+      const next = parts[idx + 1]
+      if (!next || !/^\d{1,5}$/.test(next)) throw codedError('E_SSH_PARSE', 'SSH 端口必须是 1..65535 的整数')
+      const n = Number(next)
+      if (!Number.isInteger(n) || n < 1 || n > 65535) throw codedError('E_SSH_PARSE', 'SSH 端口必须在 1..65535 之间')
+      port = n
+      idx += 2
+      continue
+    }
+    if (/^-p\d{1,5}$/.test(tok)) {
+      const n = Number(tok.slice(2))
+      if (!Number.isInteger(n) || n < 1 || n > 65535) throw codedError('E_SSH_PARSE', 'SSH 端口必须在 1..65535 之间')
+      port = n
+      idx += 1
+      continue
+    }
+    if (tok.startsWith('-')) {
+      throw codedError('E_SSH_PARSE', `为保护密钥与连接安全，请勿在对话中传入 SSH 参数「${tok}」`)
+    }
+    if (target !== undefined) throw codedError('E_SSH_PARSE', 'SSH 连接指令只能包含一个目标地址')
+    target = tok
+    idx += 1
+  }
+  if (!target) throw codedError('E_SSH_PARSE', 'SSH 连接指令缺少 user@host 目标')
+  const at = target.indexOf('@')
+  if (at <= 0 || at === target.length - 1 || target.indexOf('@', at + 1) >= 0) {
+    throw codedError('E_SSH_PARSE', '目标格式应为 user@host 或 user@host:port')
+  }
+  const user = target.slice(0, at)
+  const hostPort = target.slice(at + 1)
+  let host = hostPort
+  const colon = hostPort.lastIndexOf(':')
+  if (colon > 0 && hostPort.indexOf(':') === colon) {
+    const portStr = hostPort.slice(colon + 1)
+    if (!/^\d{1,5}$/.test(portStr)) throw codedError('E_SSH_PARSE', 'SSH 端口无效')
+    const n = Number(portStr)
+    if (!Number.isInteger(n) || n < 1 || n > 65535) throw codedError('E_SSH_PARSE', 'SSH 端口必须在 1..65535 之间')
+    if (port !== undefined && port !== n) throw codedError('E_SSH_PARSE', 'SSH 端口存在冲突')
+    port = n
+    host = hostPort.slice(0, colon)
+  }
+  if (!SAFE_SSH_USER_RE.test(user)) throw codedError('E_SSH_PARSE', 'SSH 用户名无效')
+  if (!SAFE_SSH_TOKEN_RE.test(host)) throw codedError('E_SSH_PARSE', '主机地址无效')
+  return { user, host, ...(port !== undefined ? { port } : {}) }
+}
+
+/** Strict non-password SSH/Worker host onboarding schema for Maintenance Mode only. */
+export const maintenanceRemoteHostSaveSchema = z
+  .object({
+    id: z
+      .string()
+      .regex(/^ssh-[a-z0-9-]{1,32}$/, '主机编号无效')
+      .optional(),
+    name: z.string().trim().min(1).max(80),
+    sshCommand: z.string().trim().min(1).max(512).optional(),
+    host: z
+      .string()
+      .trim()
+      .min(1)
+      .max(253)
+      .refine((v) => SAFE_SSH_TOKEN_RE.test(v), '主机地址无效或包含危险选项字符')
+      .optional(),
+    user: z
+      .string()
+      .trim()
+      .min(1)
+      .max(64)
+      .refine((v) => SAFE_SSH_USER_RE.test(v), 'SSH 用户名无效或包含危险字符')
+      .optional(),
+    port: z.number().int().min(1).max(65535).optional(),
+    authMethod: z.literal('identityFile').default('identityFile'),
+    identityFile: z
+      .string()
+      .trim()
+      .max(1024)
+      .refine((v) => isSafePathField(v), '私钥文件路径无效（禁止传入私钥正文）')
+      .optional(),
+    remoteBackend: z.enum(['moss-ssh', 'worker-daemon']).optional(),
+    workerDiscoveryPath: z
+      .string()
+      .trim()
+      .max(512)
+      .refine((v) => isSafePathField(v), 'Worker 发现路径无效')
+      .optional(),
+    workerWorkflow: z
+      .string()
+      .trim()
+      .max(256)
+      .refine((v) => isSafePathField(v), 'workerWorkflow 无效')
+      .optional(),
+    trainerRoot: z
+      .string()
+      .trim()
+      .min(1)
+      .max(512)
+      .refine((v) => isSafePathField(v), 'trainerRoot 路径无效')
+      .default('~/.mossstudio/trainer'),
+    engineRoot: z
+      .string()
+      .trim()
+      .max(512)
+      .refine((v) => isSafePathField(v), 'engineRoot 路径无效')
+      .optional(),
+    outputRoot: z
+      .string()
+      .trim()
+      .max(512)
+      .refine((v) => isSafePathField(v), 'outputRoot 路径无效')
+      .optional(),
+    modelPath: z
+      .string()
+      .trim()
+      .max(512)
+      .refine((v) => isSafePathField(v), 'modelPath 路径无效')
+      .optional(),
+    instanceRoot: z
+      .string()
+      .trim()
+      .max(512)
+      .refine((v) => isSafePathField(v), 'instanceRoot 路径无效')
+      .optional(),
+    modelsRoot: z
+      .string()
+      .trim()
+      .max(512)
+      .refine((v) => isSafePathField(v), 'modelsRoot 路径无效')
+      .optional(),
+  })
+  .strict()
+  .refine((v) => Boolean(v.sshCommand) || Boolean(v.host && v.user), {
+    message: '请提供 sshCommand（如 ssh -p 12345 root@host）或同时提供 host 与 user',
+  })
+
 export function readSafeMaintenanceSettings(settings: Partial<Settings> = getSettings()) {
   return {
     remoteHostsEnabled: settings.remoteHostsEnabled === true,
+    workerHostsEnabled: settings.workerHostsEnabled === true,
     gbcEnabled: settings.gbcEnabled === true,
     trainingEnabled: settings.trainingEnabled === true,
     externalImageEditEnabled: settings.externalImageEditEnabled === true,
@@ -1378,7 +1549,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
     {
       name: 'moss_bot_studio_settings_read',
       label: '读取非敏感系统配置',
-      description: '仅维护模式可用：读取严格白名单的 9 项非敏感 MossStudio 设置（不含任何 API Key / Token / SSH 密码）。',
+      description: '仅维护模式可用：读取严格白名单的 10 项非敏感 MossStudio 设置（不含任何 API Key / Token / SSH 密码）。',
       parameters: { type: 'object', additionalProperties: false, properties: {} },
       loadMode: 'essential',
       execute: (_args, ctx) => {
@@ -1393,12 +1564,13 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
       name: 'moss_bot_studio_settings_update',
       label: '修改非敏感系统配置',
       description:
-        '仅维护模式可用：修改严格白名单的 9 项非敏感 MossStudio 设置（功能开关、主题、动效、网络模式、下载并发），每次均需单次确认卡批准。',
+        '仅维护模式可用：修改严格白名单的 10 项非敏感 MossStudio 设置（功能开关含 workerHostsEnabled、主题、动效、网络模式、下载并发），每次均需单次确认卡批准。',
       parameters: {
         type: 'object',
         additionalProperties: false,
         properties: {
           remoteHostsEnabled: { type: 'boolean' },
+          workerHostsEnabled: { type: 'boolean' },
           gbcEnabled: { type: 'boolean' },
           trainingEnabled: { type: 'boolean' },
           externalImageEditEnabled: { type: 'boolean' },
@@ -1438,6 +1610,113 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
         }
         const updated = updateSettings(patch)
         return JSON.stringify({ ok: true, settings: readSafeMaintenanceSettings(updated) })
+      },
+    },
+    {
+      name: 'moss_bot_remote_host_save',
+      label: '新增或更新远端 SSH/Worker 主机',
+      description:
+        '仅维护模式可用：可直接粘贴 sshCommand（如 ssh -p 12345 root@a.pinggy.io）或填 host/user/port 配置无密码 SSH / GPU Worker 远程主机（默认使用本机默认 SSH 密钥/agent）。严禁要求用户粘贴私钥正文、密码、HF Token 或 -i/-o 参数；每次均需单次确认卡批准。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['name'],
+        properties: {
+          id: { type: 'string', description: '可选：更新已有主机编号（ssh-...）' },
+          name: { type: 'string' },
+          sshCommand: { type: 'string', description: '可选：如 ssh -p 12345 root@a.pinggy.io（仅解析 user/host/port，拒绝 -i/-o）' },
+          host: { type: 'string' },
+          user: { type: 'string' },
+          port: { type: 'integer', minimum: 1, maximum: 65535 },
+          authMethod: { type: 'string', enum: ['identityFile'] },
+          identityFile: { type: 'string', description: '可选：通常留空以使用本机默认 SSH 密钥；禁止传入私钥正文' },
+          remoteBackend: { type: 'string', enum: ['moss-ssh', 'worker-daemon'] },
+          workerDiscoveryPath: { type: 'string' },
+          workerWorkflow: { type: 'string' },
+          trainerRoot: { type: 'string' },
+          engineRoot: { type: 'string' },
+          outputRoot: { type: 'string' },
+          modelPath: { type: 'string' },
+          instanceRoot: { type: 'string' },
+          modelsRoot: { type: 'string' },
+        },
+      },
+      loadMode: 'essential',
+      execute: async (args, ctx) => {
+        assertNotAborted(ctx.signal)
+        const parsed = maintenanceRemoteHostSaveSchema.parse(args)
+        const cmdParsed = parsed.sshCommand ? parseSshConnectionInput(parsed.sshCommand) : null
+        const resolvedUser = cmdParsed?.user ?? parsed.user!
+        const resolvedHost = cmdParsed?.host ?? parsed.host!
+        const resolvedPort = cmdParsed?.port ?? parsed.port ?? 22
+        const existingHost = parsed.id ? getTrainingHost(getSettings(), parsed.id) : undefined
+        if (existingHost && existingHost.authMethod === 'password') {
+          return {
+            content: JSON.stringify({ ok: false, error: '该远程主机使用密码认证，Bot 维护工具不能覆盖或清除已保存的密码' }),
+            isError: true,
+          }
+        }
+        // Never echo `identityFile` path or any key material in approval previews or LLM tool results.
+        const preview = {
+          ...(parsed.id ? { id: parsed.id } : {}),
+          name: parsed.name,
+          target: `${resolvedUser}@${resolvedHost}:${resolvedPort}`,
+          auth: 'local-ssh-key',
+          ...(parsed.remoteBackend ? { remoteBackend: parsed.remoteBackend } : {}),
+          trainerRoot: parsed.trainerRoot,
+        }
+        const capturedGen = getSelfEditGeneration()
+        const blocked = await guardSelfEdit(
+          {
+            actionId: 'moss_bot.self_edit.remote_host_save',
+            title: parsed.id ? '更新远程主机配置' : '添加远程主机',
+            summary: `${parsed.id ? '更新' : '添加'}远程主机「${parsed.name}」（${preview.target}）`,
+            argsPreview: JSON.stringify(preview),
+            planPreview: preview,
+          },
+          ctx.signal,
+        )
+        if (blocked) return blocked
+        assertNotAborted(ctx.signal)
+        if (!getSelfEditEnabled() || getSelfEditGeneration() !== capturedGen) {
+          return { content: JSON.stringify({ ok: false, error: '维护模式已退出或会话已变更，已取消远程主机配置' }), isError: true }
+        }
+        const rechecked = parsed.id ? getTrainingHost(getSettings(), parsed.id) : undefined
+        if (rechecked && rechecked.authMethod === 'password') {
+          return {
+            content: JSON.stringify({ ok: false, error: '该远程主机已改为密码认证，已取消覆盖' }),
+            isError: true,
+          }
+        }
+        const saved = saveTrainingHost({
+          id: parsed.id,
+          name: parsed.name,
+          host: resolvedHost,
+          user: resolvedUser,
+          port: resolvedPort,
+          authMethod: 'identityFile',
+          identityFile: parsed.identityFile,
+          remoteBackend: parsed.remoteBackend,
+          workerDiscoveryPath: parsed.workerDiscoveryPath,
+          workerWorkflow: parsed.workerWorkflow,
+          trainerRoot: parsed.trainerRoot,
+          engineRoot: parsed.engineRoot,
+          outputRoot: parsed.outputRoot,
+          modelPath: parsed.modelPath,
+          instanceRoot: parsed.instanceRoot,
+          modelsRoot: parsed.modelsRoot,
+        })
+        return JSON.stringify({
+          ok: true,
+          host: {
+            id: saved.id,
+            name: saved.name,
+            target: `${saved.user}@${saved.host}:${saved.port}`,
+            auth: 'local-ssh-key',
+            remoteBackend: saved.remoteBackend,
+            status: saved.status,
+          },
+        })
       },
     },
     {

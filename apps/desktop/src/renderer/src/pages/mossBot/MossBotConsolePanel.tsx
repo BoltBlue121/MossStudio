@@ -130,7 +130,7 @@ export function MossBotConsolePanel({
           <Pill tone={selfEditEnabled ? 'warn' : 'neutral'}>{selfEditEnabled ? '已开启' : '未开启'}</Pill>
         </div>
         <span className="text-micro text-ink-2">
-          开启后将启动独立维护 OMP 进程，可维护 Bot 记忆、技能、模板与 9 项非敏感系统配置（每次修改均需确认卡）。
+          开启后将启动独立维护 OMP 进程，可维护 Bot 记忆、技能、模板、无密码远程主机与 10 项非敏感系统配置（每次修改均需确认卡）。
         </span>
         <Button
           size="xs"

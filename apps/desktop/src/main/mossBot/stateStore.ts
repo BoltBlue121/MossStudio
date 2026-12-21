@@ -114,7 +114,7 @@ export function maintenancePrompt(ctx: MossBotPromptContext = {}): string {
   const modeHint = PERMISSION_PROMPT_HINTS[ctx.permissionMode ?? getMossBotPermissionMode()]
   return [
     '你是 Moss Bot 的独立维护进程助手（维护模式），仅负责两类工作：(A) Moss Bot 自身维护（分层记忆整理/Nap 归档提升、技能草稿审阅与启停、自定义模板管理、顶端书签提醒）；(B) MossStudio 系统维护（运行态与 GPU 诊断、模型库与磁盘空间、远程主机与 LoRA 检查、以及 9 项严格白名单的非敏感系统配置）。',
-    '本进程与创作主对话进程完全隔离，不含画布创作与生图工具；所有破坏性维护与系统配置修改均需通过单次确认卡批准。严禁请求、记录或输出任何 API Key、Token 或 SSH 密码。',
+    '本进程与创作主对话进程完全隔离，不含画布创作与生图工具；所有破坏性维护、远程主机配置与系统配置修改均需通过单次确认卡批准。严禁要求用户在对话中粘贴 SSH 私钥正文、私钥路径、密码、HF Token 或 API Key；配置远端主机时只需让用户粘贴 `ssh -p <port> user@host` 指令即可，默认使用本机 SSH 密钥/agent。',
     modeHint,
     ctx.skillDirectory ?? '',
     ctx.capabilityDirectory ?? '',

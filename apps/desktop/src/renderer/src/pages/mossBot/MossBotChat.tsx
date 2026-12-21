@@ -53,6 +53,12 @@ const QUICK_PROMPTS = [
   '记住我偏爱的画风与常用尺寸，并整理到长期记忆里',
 ]
 
+const MAINTENANCE_QUICK_PROMPTS = [
+  '帮我检查引擎、显卡状态并配置一台新的远端生图主机',
+  '盘点当前分层记忆，把重复或过时的经验整理归并',
+  '查看当前所有技能与提炼草稿，帮我优化启停配置',
+]
+
 const PERMISSION_OPTIONS: Array<{ value: MossBotPermissionMode; label: string; shortLabel: string; hint: string }> = [
   { value: 'readonly', label: '只读规划', shortLabel: '只读', hint: '仅查不改，拦截所有写/生图操作' },
   { value: 'plan', label: '仅提方案', shortLabel: '方案', hint: '可整理便利贴，创作页仅出预览方案' },
@@ -419,16 +425,18 @@ export function MossBotChat({
           <div className="my-auto flex flex-col gap-3">
             <EmptyState
               size="section"
-              title={isWorker ? '后台任务已就绪' : '你好，我是 Moss Bot'}
+              title={isWorker ? '后台任务已就绪' : isMaintenance ? '独立维护进程已就绪' : '你好，我是 Moss Bot'}
               description={
                 isWorker
                   ? '这里显示该后台创作助手的执行过程与成果。'
-                  : '告诉我你想画什么或想整理什么灵感，我会一边对话一边把配方和成果贴到画板。'
+                  : isMaintenance
+                    ? '这里只挂载自我维护、系统诊断、远程主机配置与白名单设置工具，与创作主对话完全隔离。'
+                    : '告诉我你想画什么或想整理什么灵感，我会一边对话一边把配方和成果贴到画板。'
               }
             />
             {!isWorker && ready ? (
               <div className="flex flex-col gap-1.5">
-                {QUICK_PROMPTS.map((sample) => (
+                {(isMaintenance ? MAINTENANCE_QUICK_PROMPTS : QUICK_PROMPTS).map((sample) => (
                   <button
                     key={sample}
                     type="button"
@@ -611,7 +619,7 @@ export function MossBotChat({
                   ? '维护模式已开启（独立 OMP 进程），点击退出'
                   : permissionMode === 'readonly' || permissionMode === 'plan'
                     ? '切换到「确认」或「自主」模式后可开启维护模式'
-                    : '启动独立的维护 OMP 进程，维护记忆/技能/模板与 9 项非敏感系统配置'
+                    : '启动独立的维护 OMP 进程，维护记忆/技能/模板、远程主机与 10 项非敏感系统配置'
               }
               disabled={!selfEditEnabled && (permissionMode === 'readonly' || permissionMode === 'plan')}
               onClick={() => {
@@ -668,7 +676,7 @@ export function MossBotChat({
       <ConfirmDialog
         open={confirmSelfEdit}
         title="开启维护模式？"
-        description="开启后将启动独立的维护 OMP 进程并切换到维护线程，可协助整理记忆、管理自定义/提炼技能、删除自定义模板与修改白名单内的 9 项非敏感 MossStudio 配置（不含密钥）。每次修改均需单次确认卡，退出后立即关闭维护进程并回到主对话。"
+        description="开启后将启动独立的维护 OMP 进程并切换到维护线程，可协助整理记忆、管理自定义/提炼技能、删除自定义模板、配置无密码远程主机与修改白名单内的 10 项非敏感 MossStudio 配置（不含密钥）。每次修改均需单次确认卡，退出后立即关闭维护进程并回到主对话。"
         confirmLabel="开启维护模式"
         onClose={() => setConfirmSelfEdit(false)}
         onConfirm={() => {

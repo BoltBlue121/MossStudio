@@ -427,6 +427,8 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     await page.getByRole('dialog', { name: '开启维护模式？' }).getByRole('button', { name: '开启维护模式' }).click()
     await page.locator('[data-moss-bot-self-edit-banner]').waitFor()
     expect(await page.locator('[data-moss-bot-header]').textContent()).toContain('独立维护进程')
+    expect(await page.locator('[data-moss-bot-messages]').textContent()).toContain('独立维护进程已就绪')
+    expect(await page.locator('[data-moss-bot-messages]').textContent()).toContain('远端生图主机')
     await page.locator('[data-bot-bookmark-edit-dot]').waitFor()
     await page.locator('[data-moss-bot-self-edit-exit]').click()
     await expect.poll(() => page.locator('[data-moss-bot-self-edit-banner]').count()).toBe(0)
