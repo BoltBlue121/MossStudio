@@ -14,24 +14,74 @@ const MAX_CUSTOM_SKILLS = 40
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/
 const PROVENANCE_RE = /^(?:profile|topic:[a-z0-9][a-z0-9_-]{0,79}|lesson:les-[a-z0-9-]{1,32})$/
 
-const BOARD_CRAFT_SKILL_MD = `# Moss Bot 无限便利贴画板与自定义卡片编排
+const BOARD_CRAFT_SKILL_MD = `# Moss Bot 无限便利贴画板与分层工作台规范
 
-1. **按信息形态选卡片类型**：
-   - 自由想法/背景设定 → \`note\`
-   - 完整出图提示词/负向/画幅 → \`prompt\`（把关键摘要放 \`summary\`，完整描述放 \`body\`）
-   - 参考图与成品图 → \`image\`
-   - 分步待办与检查项 → \`checklist\`
-   - 角色设定、分镜镜头、审片记录、色板或用户自定义结构 → \`custom\`（设置清晰短标签 \`badge\` 与结构化 \`fields\`）
-2. **先看模板、善用复用**：创建结构化卡片前先用 \`moss_bot_template_list\` 查看内置或用户已保存模板；如果用户反复使用某种卡片结构，可用 \`moss_bot_template_save\` 沉淀为可复用模板。
-3. **用连线表达创作流**：用 \`moss_bot_sticky_link\` 把「参考图 / 角色卡 → 画面配方 → 审片卡」串起来，连线标签保持 2-6 个字。
-4. **卡片保持可读**：折叠态只展示摘要或前 4 个字段，长内容放在 \`body\` 或多行 \`fields\` 供用户点开展开编辑。`
+1. **三层单一事实源（SSOT）**：
+   - **原生画布卡片** = 可执行真值（实际提示词、区域、尺寸、种子、模型与成图）。
+   - **便利贴卡片** = 蓝图、意图、配方草稿与审片结论（绝不重复复制全量配置）。
+   - **顶端常驻书签** = 全局持久状态（算力机器、模型、记忆、技能、控制台）与跨项目提醒。
+2. **极简与排版纪律**：
+   - 简单单图任务保持极简卡片数量；复杂创作按从左到右「参考/锚点 → 配方/区域 → 成图/审片」排列，卡片间留出呼吸间距避免遮挡。
+   - 连线标签保持 2–4 字动词短语（如 \`提炼配方\`、\`关联画面\`、\`审片依据\`）。
+3. **何时使用顶端提醒书签**：
+   - 只有跨项目持久事项（如「导出 2× 定稿」「检查远端 LoRA」）或反复纠偏的关键提醒，才用 \`moss_bot_bookmark_pin\` 钉到顶端书签（精简标题、最多 8 条）。
+4. **分层长期记忆分工**：
+   - 当前项目专属角色锚点、场景与种子结论 → 写入 **L2 项目记忆**（\`scope: 'project'\`）。
+   - 跨项目审美偏好与通用工作流 → 写入 **L3 全局记忆**（\`scope: 'global'\`）。
+   - 单次审片教训与临时纠偏 → 记录为 **L4 经验沉淀**，满 15–20 条可提示用户开启「编辑模式」整理提升。`
 
-const REVIEW_LOOP_SKILL_MD = `# Moss Bot 出图评审与多轮精修闭环
+const REVIEW_LOOP_SKILL_MD = `# Moss Bot 出图评审、预检门禁与定向精修闭环
 
 1. **先读后改**：修改创作页之前先调用 \`studio__board__read_context\`（必要时配 \`models__catalog__installed\` 或 \`remote__hosts__loras_list\`）确认当前画布、模型、LoRA 触发词和运行位置。
-2. **生图前必诊断**：写完提示词或区域盒子后先运行 \`studio__board__diagnose\`，清空报错再调用 \`studio__runs__generate\`。
-3. **视觉审片闭环**：生成完成后可用 \`library__assets__list\` / \`library__assets__read_image\` 检查成图效果，把观察、缺陷和下轮修改方案写入 \`system__reviews__record\`，并在右侧画板贴一张「审片」自定义便利贴方便用户对照迭代。
-4. **定种微调原则**：固定种子迭代时保留未出错的全局描述与区域，只修改有缺陷的局部区域或关键词。`
+2. **Pre-flight 预检门禁（上 GPU 前必过）**：
+   - 确认模型已就绪、宽高满足 16px 对齐、LoRA 触发词与权重合理、无越界或异常重叠的 BBox 区域、画面文字与正文无冲突。
+   - 必须先运行 \`studio__board__diagnose\` 清空报错，再调用 \`studio__runs__generate\`。
+3. **像素级视觉审片**：
+   - 出图完成后用 \`library__assets__list\` / \`library__assets__read_image\` 实际看图检查主体结构、光影、手部/面部、文字清晰度与构图平衡。
+   - 将客观观察、缺陷清单与下轮改进方案写入 \`system__reviews__record\`，并在画板贴一张「审片」便利贴。
+4. **定向修订分流（Targeted Revision Triage）**：
+   - **骨架/构图/多人关系错误** → 回到 **T2I** 修正提示词或 BBox 空间布局重新抽卡。
+   - **95%+ 整体满意、仅局部细节需修补** → 优先走 **I2I 局部重绘 / 高清放大 (1.5×–2×) / 外接重绘 (\`image.edit.run\`)**，不盲目推翻重抽。
+5. **分层记忆沉淀**：把本项目特有修正写入 L2 项目记忆，把通用避坑结论写入 L4 经验沉淀。`
+
+const WORKFLOW_T2I_SKILL_MD = `# 文生图工作流：快抽与空间布局（workflow-t2i）
+
+适用场景：从零文字生成单张画面、海报或复杂多主体场景。**每次仅加载本剧本，不与其他 workflow-* 混用。**
+
+1. **路线选择**：
+   - **快抽路线（单主体/简单氛围）**：保持最少画布卡片，优先清晰宏观主体 + 光影光学 + 质感词，快速多 seed 对比。
+   - **空间布局路线（多主体/海报/精确文字）**：先对齐蓝图与主次关系，使用 \`0..1\` 归一化 BBox 明确前景/中景/背景边界以防串色串脸，确保物体接触地面/支撑面符合重力透视。
+2. **文字排版**：准确渲染的标题/招牌放在 \`text\` 区域框，纯画面内容放在 \`caption\` 描述，二者不要互相冲突。
+3. **预检与迭代**：执行 \`studio__board__diagnose\` 确认零报错后生图；若构图跑偏优先改 BBox 或主描述，若细节出色只微调关键词并锁定 seed。`
+
+const WORKFLOW_I2I_SKILL_MD = `# 图生图与精修工作流（workflow-i2i）
+
+适用场景：已有起始图、参考图、草图或成图需要精修、改图、放大或风格迁移。**每次仅加载本剧本，不与其他 workflow-* 混用。**
+
+1. **输入连线角色分工**：
+   - \`init\`（起始图）：控制重绘幅度（\`0.25–0.35\` 轻度润色保结构 / \`0.45–0.6\` 平衡重绘 / \`0.7+\` 大幅重构）。
+   - \`reference\`（参考图）：锁定角色特征、服装或配色氛围。
+   - \`control\`（控制图）：绑定 \`depth\` / \`canny\` / \`pose\` 约束轮廓与姿态。
+2. **看图拆区域与局部修补**：
+   - 复杂参考图可借助 KohakuGBC（\`studio.gbc.*\`）拆解为结构化区域框；如开关关闭则引导用户在「设置 › 功能」开启。
+   - 大体满意、只需局部提细节或提分辨率 → 新建 **高清放大（1.5× / 2×）** 节点。
+   - 仅局部文字、手部、小物件或局部换装需精准修改 → 走 **外接重绘（\`image.edit.run\`）**，调用前说明可能产生的外部费用。`
+
+const WORKFLOW_MANGA_SKILL_MD = `# 漫画连载制作工作流（workflow-manga）
+
+适用场景：系列漫画分镜、角色一致性维护、对白气泡与章节推进。**每次仅加载本剧本，不与其他 workflow-* 混用。**
+
+1. **角色锚点进 L2 项目记忆**：将本连载主要角色的发色、瞳色、服装、标志道具固定写入当前项目 L2 记忆（\`scope: 'project'\`），必要时把当前章节检查项钉到顶端提醒书签。
+2. **分格节奏与留白**：合理交替远景建立、中景动作与特写情绪格；提前为对白气泡预留干净安全边距，避免遮挡眼睛与关键动作。
+3. **跨页协同**：规划阶段用画板「漫画连载」便利贴梳理分格，确认后同步至 \`/manga\` 漫画页；重要主视觉封面或关键跨页可回到 Studio 画板做区域精细化出图与审片。`
+
+const WORKFLOW_TRAINING_SKILL_MD = `# LoRA 训练工作流（workflow-training）
+
+适用场景：整理训练集、审校打标、选择本地/远端算力训练 LoRA 并对比检查点。**每次仅加载本剧本，不与其他 workflow-* 混用。**
+
+1. **数据一致性审查**：训练前确认图片清晰、无水印裁切异常、风格或主体锚点高度一致；如 \`trainingEnabled\` 未开启则引导用户前往「设置 › 功能」开启。
+2. **打标规范**：保留统一触发词并剔除冲突属性标签；角色 LoRA 重点描述可变服装/动作，避免把背景噪声写死。
+3. **算力与检查点对比**：先确认当前算力机器（本机 vs 远端 Worker），训练后用 \`training.runs.samples\` 对比不同步数采样图，挑选不欠拟合也不过拟合的最佳步数登记到模型库。`
 
 interface BuiltinSkillSpec {
   slug: string
@@ -76,9 +126,37 @@ const BUILTIN_SKILLS: readonly BuiltinSkillSpec[] = [
   {
     slug: 'moss-bot-review-loop',
     name: '出图评审与多轮精修闭环',
-    description: '诊断画布、生图、看图审片、记录评审与局部微调的完整迭代方法',
+    description: 'Pre-flight 预检门禁、像素级审片、T2I/I2I 定向修订分流与分层记忆沉淀',
     source: 'moss-bot',
     content: REVIEW_LOOP_SKILL_MD,
+  },
+  {
+    slug: 'workflow-t2i',
+    name: '文生图工作流：快抽与空间布局',
+    description: '单剧本：覆盖快抽与 normalized 0..1 BBox 多主体防串色布局、文字排版与预检门禁',
+    source: 'moss-bot',
+    content: WORKFLOW_T2I_SKILL_MD,
+  },
+  {
+    slug: 'workflow-i2i',
+    name: '图生图与精修工作流',
+    description: '单剧本：覆盖 init 重绘强度、reference/control 连线、看图拆区域、高清放大与外接重绘',
+    source: 'moss-bot',
+    content: WORKFLOW_I2I_SKILL_MD,
+  },
+  {
+    slug: 'workflow-manga',
+    name: '漫画连载制作工作流',
+    description: '单剧本：L2 角色锚点一致性、分格节奏、对白安全边距与 /manga 跨页协同',
+    source: 'moss-bot',
+    content: WORKFLOW_MANGA_SKILL_MD,
+  },
+  {
+    slug: 'workflow-training',
+    name: 'LoRA 训练工作流',
+    description: '单剧本：数据集一致性、打标审校、本机/远端算力选择与采样检查点对比',
+    source: 'moss-bot',
+    content: WORKFLOW_TRAINING_SKILL_MD,
   },
 ]
 
@@ -232,6 +310,7 @@ export function buildSkillDirectoryPrompt(dispatcher?: MainCapabilityDispatcher 
     '## Moss Bot 已启用技能（按需用 moss_bot_skill_read 加载完整规范）',
     ...enabled.map((s) => `- \`${s.slug}\` · **${s.name}**：${s.description}`),
     '- 遇到写提示词、做区域/多主体版式、画板编排、多轮审片或用户自定义规范任务时，先调用 `moss_bot_skill_read` 读取对应技能全文再执行。',
+    '- **场景剧本单选路由**：按任务主交付目标最多加载一个 `workflow-*` 技能（文生图 → `workflow-t2i`；参考图编辑/精修 → `workflow-i2i`；漫画连载 → `workflow-manga`；模型训练 → `workflow-training`），避免规则冲突。',
   ].join('\n')
 }
 

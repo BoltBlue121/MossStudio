@@ -1035,4 +1035,25 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     const promoted = await updateMemoryLesson({ id: projALesson.lesson.id, scope: 'project', projectId: 'proj_a', status: 'promoted' })
     expect(promoted.lesson.status).toBe('promoted')
   })
+
+  it('exposes core and 4 single-playbook scenario workflow skills with router prompt', () => {
+    const dispatcher = createBuiltinMainDispatcher()
+    const skills = listMossBotSkills(dispatcher)
+    for (const slug of [
+      'moss-bot-board-craft',
+      'moss-bot-review-loop',
+      'workflow-t2i',
+      'workflow-i2i',
+      'workflow-manga',
+      'workflow-training',
+    ]) {
+      expect(skills.some((s) => s.slug === slug && s.builtin)).toBe(true)
+    }
+    const dir = buildSkillDirectoryPrompt(dispatcher)
+    expect(dir).toContain('workflow-t2i')
+    expect(dir).toContain('workflow-i2i')
+    expect(dir).toContain('workflow-manga')
+    expect(dir).toContain('workflow-training')
+    expect(dir).toContain('场景剧本单选路由')
+  })
 })
