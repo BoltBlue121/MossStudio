@@ -90,6 +90,8 @@ export interface StudioCapabilityDeps {
   settings: Settings | null
   update: UpdaterState | null
   remoteHost: ManagedHost | null
+  /** True when the selected catalog bundle is completely installed on the picked pure-SSH host. */
+  remoteBundleInstalled?: boolean
   boardFeatures: EngineFeatures | null | undefined
   controlAdapters: readonly ControlAdapterEntry[]
   controlAdaptersLoaded: boolean
@@ -199,6 +201,7 @@ export function registerStudioCapabilities(
       remote: deps.remoteHost
         ? { name: deps.remoteHost.name, modelPath: deps.remoteHost.modelPath, remoteBackend: deps.remoteHost.remoteBackend }
         : null,
+      remoteBundleInstalled: deps.remoteBundleInstalled,
       inputBlockers,
       update: deps.update,
       features,

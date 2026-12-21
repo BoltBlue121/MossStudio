@@ -19,6 +19,7 @@ import { capabilityApprovalQueue } from '../agentHub'
 import type { MainCapabilityDispatcher } from '../capabilities/dispatcher'
 import { codedError } from '../lib/codedError'
 import { emit } from '../lib/events'
+import { invalidateRemoteHello, remoteEngineHello } from '../services/remoteEngine'
 import { remoteEngineInfo } from '../services/engines'
 import { getCatalog, invalidateCatalog } from '../services/models'
 import { listRemoteDownloads, refreshRemoteDownloads } from '../services/remoteDownloads'
@@ -70,9 +71,10 @@ export const OPS_SHARED_TOOL_NAMES = new Set<string>([
   'moss_bot_studio_settings_update',
   'moss_bot_remote_host_save',
   'moss_bot_remote_engine_install',
-  'moss_bot_remote_models_scan',
   'moss_bot_remote_model_prepare',
 ])
+
+const WORKER_ALLOWED_OPS_READ_NAMES = new Set<string>(['moss_bot_remote_models_scan'])
 
 const CREATIVE_ONLY_NATIVE_NAMES = new Set<string>([
   'moss_bot_board_inspect',
@@ -1886,7 +1888,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
       name: 'moss_bot_remote_engine_install',
       label: '安装远端推理引擎',
       description:
-        '使用 MossStudio 内置安全安装器在指定的 Linux x86_64 SSH 主机上安装或更新推理引擎（无任意 shell 执行）。每次均需单次确认卡批准，并会实时推送安装进度。',
+        '使用 MossStudio 内置安全安装器在指定的 Linux x86_64 SSH 主机上安装或更新推理引擎（无任意 shell 执行）。默认推荐省略 variant 或传 "bundled"（自带匹配 CUDA/cuBLASLt 运行库，兼容 Colab 等系统库较旧的主机）；仅在确认系统 cuBLASLt >= 13.6 时才传 "system-cuda"。每次均需单次确认卡批准，并会实时推送安装进度。',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -1949,14 +1951,19 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
             installOptions,
           )
           invalidateCatalog()
-          const status = await remoteEngineInfo(hostId, true).catch((err: unknown) => ({
-            online: false,
-            available: false,
-            version: installed.version,
-            gpu: '',
-            cuda: undefined,
-            error: err instanceof Error ? err.message : String(err),
-          }))
+          invalidateRemoteHello(freshHost)
+          const [status, hello] = await Promise.all([
+            remoteEngineInfo(hostId, true).catch((err: unknown) => ({
+              online: false,
+              available: false,
+              version: installed.version,
+              gpu: '',
+              cuda: undefined,
+              error: err instanceof Error ? err.message : String(err),
+            })),
+            remoteEngineHello(freshHost).catch(() => null),
+          ])
+          const cublasltError = hello?.probe?.cublasLt?.error
           emit(Events.hostsChanged, { id: hostId })
           return JSON.stringify({
             ok: true,
@@ -1968,6 +1975,14 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
             asset: installed.asset,
             gpu: status.gpu,
             cuda: status.cuda,
+            ...(cublasltError
+              ? {
+                  cublasltError,
+                  ...(installOptions.variant === 'system-cuda'
+                    ? { recommendation: '检测到系统 cuBLASLt 版本不兼容，建议使用 variant: "bundled" 重新安装引擎' }
+                    : {}),
+                }
+              : {}),
             ...(status.error ? { error: status.error } : {}),
           })
         } catch (error) {
@@ -2012,6 +2027,9 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
               [b.components.dit, b.components.textEncoder, b.components.vae, b.support].every((id) => !id || installedModelSet.has(id)),
             )
             .map((b) => ({ id: b.id, name: b.name }))
+          if (installedBundles.length > 0) {
+            emit(Events.modelsChanged, { reason: 'remote-scan', hostId })
+          }
           return JSON.stringify({
             ok: true,
             hostId,
@@ -2379,6 +2397,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
     if (isMaintenance) return !CREATIVE_ONLY_NATIVE_NAMES.has(tool.name)
     if (SELF_EDIT_TOOL_NAMES.has(tool.name)) return false
     if (OPS_SHARED_TOOL_NAMES.has(tool.name) && options.role !== 'concierge') return false
+    if (WORKER_ALLOWED_OPS_READ_NAMES.has(tool.name) && options.role !== 'concierge' && options.role !== 'worker') return false
     return true
   })
 

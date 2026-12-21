@@ -47,7 +47,15 @@ import { StudioPanels, type PanelId } from './StudioPanels'
 import { GbcPanel } from './GbcPanel'
 import { sizeLike, withParsedRegions } from './pictureRegions'
 import type { GbcPicture } from '@shared/gbc'
-import { deriveReadiness, installedBundles, isWorkerRun, resolveBundle, type Blocker } from './readiness'
+import {
+  catalogWithRemoteInventory,
+  deriveReadiness,
+  installedBundles,
+  isWorkerRun,
+  resolveBundle,
+  type Blocker,
+  type RemoteModelInventoryView,
+} from './readiness'
 import {
   canvasModelForWorkerPick,
   isWorkerDaemonHost,
@@ -208,6 +216,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
   const [gpuInventory, setGpuInventory] = useState<GpuInventorySnapshot | null>(null)
   const [hosts, setHosts] = useState<ManagedHost[]>([])
   const [remoteHostId, setRemoteHostId] = useState(() => readStorage(HOST_KEY) ?? '')
+  const [remoteInventory, setRemoteInventory] = useState<{ hostId: string; data: RemoteModelInventoryView } | null>(null)
   // The model picked on each Worker host, kept apart from the 画面's own (see canvasModelForWorkerPick).
   const [workerPicks, setWorkerPicks] = useState(() => parseWorkerModelPicks(readStorage(WORKER_MODEL_KEY)))
   useEffect(() => writeStorage(LEGACY_WORKER_MODEL_KEY, null), [])
@@ -255,6 +264,12 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
   const remoteHost = remoteEnabled ? (hosts.find((host) => host.id === remoteHostId) ?? null) : null
   // A Worker daemon picked as 运行位置 reports its own detected models and registered LoRAs.
   const workerHost = isWorkerDaemonHost(remoteHost) ? remoteHost : null
+  const sshRemoteHost = remoteHost && !workerHost ? remoteHost : null
+  const activeRemoteInventory = sshRemoteHost && remoteInventory?.hostId === sshRemoteHost.id ? remoteInventory.data : null
+  const effectiveCatalog = useMemo(
+    () => (sshRemoteHost && activeRemoteInventory ? (catalogWithRemoteInventory(catalog, activeRemoteInventory) ?? null) : catalog),
+    [catalog, sshRemoteHost, activeRemoteInventory],
+  )
   const workerModels = useWorkerModels(workerHost?.id ?? null)
   const workerModelPick = workerHost ? (workerPicks.get(workerHost.id) ?? null) : null
   const workerLoras = useWorkerLoras(workerHost?.id ?? null)
@@ -266,9 +281,10 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
         workerModelOrder(workerModelPick, selected?.modelBundleId, preferredBundleId),
         catalog,
       )
-    : resolveBundle(catalog, selected?.modelBundleId, preferredBundleId)
+    : resolveBundle(effectiveCatalog, selected?.modelBundleId, preferredBundleId)
+  const remoteBundleInstalled = Boolean(sshRemoteHost && activeRemoteInventory && bundle.bundle && bundle.installed)
   const worker = isWorkerRun(bundle.bundle, remoteHost)
-  const localInstalledBundles = useMemo(() => installedBundles(catalog), [catalog])
+  const localInstalledBundles = useMemo(() => installedBundles(effectiveCatalog), [effectiveCatalog])
   const workerAvailableBundles = useMemo(
     () => (workerHost && workerModels.inventory ? workerModelBundles(workerModels.inventory.models) : []),
     [workerHost, workerModels.inventory],
@@ -443,12 +459,13 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
   const loraProfiles = useLoraProfiles()
   const derived = deriveReadiness({
     canvas: generating,
-    catalog,
+    catalog: effectiveCatalog,
     bundle,
     engine: engineReadiness,
     // While first-run preparation is still going ('active'), its page is where progress shows.
     setupDone: settings ? settings.onboardingState === 'completed' || settings.onboardingState === 'dismissed' : true,
     remote: remoteHost ? { name: remoteHost.name, modelPath: remoteHost.modelPath, remoteBackend: remoteHost.remoteBackend } : null,
+    remoteBundleInstalled,
     // Until a Worker's model list is read, a run would quietly go to the daemon's default model.
     inputBlockers:
       workerHost && !workerModels.inventory
@@ -488,9 +505,10 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
   const selectedFull = selectedQueued >= MAX_QUEUED_RUNS
   const { generate } = useGenerate({
     project,
-    catalog,
+    catalog: effectiveCatalog,
     preferredBundleId,
     remoteHost,
+    remoteInventory: activeRemoteInventory,
     workerModels: workerHost ? workerModels.inventory : null,
     workerModelPick,
     workerAdapters,
@@ -543,6 +561,34 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
       stop()
     }
   }, [remoteEnabled])
+
+  // Pure-SSH machines scan their installed catalog bundles so generation needs no duplicate local weights.
+  useEffect(() => {
+    const hostId = sshRemoteHost?.id
+    if (!hostId) return
+    let alive = true
+    const load = (): void => {
+      void call<RemoteModelInventoryView>(Ipc.modelsRemoteInventory, { hostId })
+        .then((data) => {
+          if (alive) setRemoteInventory({ hostId, data })
+        })
+        .catch(() => undefined)
+    }
+    load()
+    const stopHosts = onEvent(Events.hostsChanged, (payload: unknown) => {
+      const id = (payload as { id?: string } | null)?.id
+      if (!id || id === hostId) load()
+    })
+    const stopModels = onEvent(Events.modelsChanged, (payload: unknown) => {
+      const id = (payload as { hostId?: string } | null)?.hostId
+      if (!id || id === hostId) load()
+    })
+    return () => {
+      alive = false
+      stopHosts()
+      stopModels()
+    }
+  }, [sshRemoteHost?.id])
 
   // `project` is a new object every render; its refs and actions are stable.
   // Effects depend on those, so a job progress tick does not re-run them.
@@ -892,12 +938,13 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
       select: externalSteps.wrap(project.select),
     },
     cancelJob,
-    catalog,
+    catalog: effectiveCatalog,
     preferredBundleId,
     engineReadiness,
     settings,
     update,
     remoteHost,
+    remoteBundleInstalled,
     boardFeatures,
     controlAdapters,
     controlAdaptersLoaded,

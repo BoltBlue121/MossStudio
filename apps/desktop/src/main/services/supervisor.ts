@@ -44,6 +44,7 @@ import {
 import { probeLocalEngineGpuCompatibility } from './engines'
 import { getTrainingHost } from './trainingHosts'
 import { cancelRemoteEngineJob, runRemoteEngineJob } from './remoteEngine'
+import { resolveRemoteBundleSource, scanRemoteModels, type RemoteBundleSource } from './remoteModels'
 import { remoteAbsolute } from './ssh'
 import { connectWorkerHost, isWorkerDaemonHost } from './workerHostManager'
 import { runRemoteWorkerJob, cancelRemoteWorkerJob } from './remoteWorker'
@@ -1023,12 +1024,18 @@ async function startEngineJobNow(input: StartEngineJobInput, queuedJob?: JobReco
       throw codedError('E_MODEL', `「${name ?? input.modelBinding.bundleId}」${problem}，请换一个模型`)
     }
   }
-  if (input.hostId && input.modelBinding && !workerHost) {
-    // Another computer runs the model folder at its remote path; single files load only here.
+  let remoteBundle: RemoteBundleSource | null = null
+  if (input.hostId && input.modelBinding && !workerHost && host?.kind === 'ssh') {
     const catalog = await getCatalog(settings)
     const bundle = catalog.bundles.find((item) => item.id === input.modelBinding!.bundleId)
-    if (bundle && !isRemoteWorkerBundleId(bundle.id) && isLocalOnlyBundle(bundle, catalog.models)) {
-      throw codedError('E_MODEL', `「${bundle.name}」只能在这台电脑上运行，在其他电脑上请用官方模型`)
+    if (bundle && !isRemoteWorkerBundleId(bundle.id)) {
+      const inventory = await scanRemoteModels(host, catalog).catch(() => null)
+      if (inventory) {
+        remoteBundle = await resolveRemoteBundleSource(host, bundle, catalog.models, inventory).catch(() => null)
+      }
+      if (!remoteBundle && isLocalOnlyBundle(bundle, catalog.models)) {
+        throw codedError('E_MODEL', `「${bundle.name}」只能在这台电脑上运行，在其他电脑上请用官方模型`)
+      }
     }
   }
   if (!input.hostId) {
@@ -1106,7 +1113,7 @@ async function startEngineJobNow(input: StartEngineJobInput, queuedJob?: JobReco
       ? input.modelBinding.bundleId.slice('remote-worker:'.length)
       : undefined
     if (workerId && !isWorkerDaemonHost(host)) throw codedError('E_WORKER_CONFIG', '所选主机不是远端服务')
-    if (!workerHost && !input.remoteModelPath?.trim()) throw new Error('远端模型路径未配置')
+    if (!workerHost && !remoteBundle && !input.remoteModelPath?.trim()) throw new Error('远端模型路径未配置')
     const outputRoot = workerHost ? '' : await remoteAbsolute(host, host.outputRoot ?? '~/.mossstudio/outputs')
     const remoteOutput = `${outputRoot.replace(/\/$/, '')}/${Date.now().toString(36)}-${randomUUID().slice(0, 6)}.png`
     const localOutput = join(paths.outputs(), `${channelSafe(host.id)}-${Date.now().toString(36)}.png`)
@@ -1212,7 +1219,10 @@ async function startEngineJobNow(input: StartEngineJobInput, queuedJob?: JobReco
       host,
       {
         engineRoot: host.engineRoot,
-        model: input.remoteModelPath!,
+        model: remoteBundle?.model ?? input.remoteModelPath!,
+        ditFile: remoteBundle?.ditFile,
+        textEncoderFile: remoteBundle?.textEncoderFile,
+        vaeFile: remoteBundle?.vaeFile,
         output: remoteOutput,
         localOutput,
         params,

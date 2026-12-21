@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { ALL_CAPABILITY_PACKS, createCapabilityRegistry, type BuiltinCapabilityPack } from '@shared/capabilities'
-import type { ManagedHost, ProjectCanvas, Settings } from '@shared/types'
+import type { Catalog, ManagedHost, ProjectCanvas, Settings } from '@shared/types'
 import { runExternalToolCall, legacyToolName, registerStudioTools, type StudioToolApi } from '@renderer/lib/agentTools'
 import { createRendererCapabilityHost } from '@renderer/lib/capabilities'
 import { LOCAL_HOST_ID, registerStudioCapabilities, type StudioCapabilityDeps } from '@renderer/pages/studio/studioCapabilities'
+import { catalogWithRemoteInventory, deriveReadiness, resolveBundle } from '@renderer/pages/studio/readiness'
 import { externalFocusMessage, externalFocusOf } from '@renderer/pages/studio/useStudioProject'
 import { canvas } from './fixtures'
 
@@ -300,5 +301,62 @@ describe('studio.projects.import_image', () => {
     expect(groups).toEqual(['external:call-9'])
     expect(placed).toEqual(['external:call-9'])
     expect(live.state.selected).toBe(live.state.canvases.at(-1)!.id)
+  })
+})
+
+describe('pure-SSH remote catalog readiness', () => {
+  it('clears remote-path and local-only blockers when the bundle is installed on the SSH host', () => {
+    const baseCatalog = {
+      models: [
+        {
+          id: 'dit-int4',
+          name: 'DiT INT4',
+          role: 'dit',
+          format: 'comfyui',
+          repo: 'org/dit',
+          files: ['dit.safetensors'],
+          tags: [],
+          installed: false,
+        },
+        { id: 'te-1', name: 'TE', role: 'text_encoder', format: 'diffusers', repo: 'org/te', files: [], tags: [], installed: false },
+        { id: 'vae-1', name: 'VAE', role: 'vae', format: 'diffusers', repo: 'org/vae', files: [], tags: [], installed: false },
+        { id: 'cfg-1', name: 'Config', role: 'support', format: 'diffusers', repo: 'org/cfg', files: [], tags: [], installed: false },
+      ],
+      adapters: [],
+      bundles: [
+        {
+          id: 'moss-sft-int4',
+          name: 'MOSS SFT INT4',
+          description: 'int4',
+          components: { dit: 'dit-int4', textEncoder: 'te-1', vae: 'vae-1' },
+          support: 'cfg-1',
+        },
+      ],
+    } as unknown as Catalog
+
+    const overlaid = catalogWithRemoteInventory(baseCatalog, {
+      root: '/root/.mossstudio/models',
+      files: 4,
+      models: [
+        { id: 'dit-int4', installed: true, path: '/r/dit' },
+        { id: 'te-1', installed: true, path: '/r/te' },
+        { id: 'vae-1', installed: true, path: '/r/vae' },
+        { id: 'cfg-1', installed: true, path: '/r/cfg' },
+      ],
+      adapters: [],
+    })!
+    const choice = resolveBundle(overlaid, 'moss-sft-int4', null)
+    expect(choice.installed).toBe(true)
+
+    const result = deriveReadiness({
+      canvas: canvas({ prompt: '一只在雨夜发光的橘猫', width: 1024, height: 1024, adapters: [] }),
+      catalog: overlaid,
+      bundle: choice,
+      engine: null,
+      setupDone: true,
+      remote: { name: 'Colab L4', modelPath: '' },
+      remoteBundleInstalled: true,
+    })
+    expect(result.blockers).toEqual([])
   })
 })

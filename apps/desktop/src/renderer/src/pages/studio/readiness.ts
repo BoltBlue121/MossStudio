@@ -86,6 +86,31 @@ export function resolveBundle(
   return { bundle, installed: Boolean(bundle), unavailable: false }
 }
 
+export interface RemoteModelInventoryView {
+  root: string
+  files: number
+  models: Array<{ id: string; installed: boolean; path?: string }>
+  adapters: Array<{ id: string; installed: boolean; path?: string }>
+}
+
+/**
+ * Overlay a pure-SSH remote host's scanned inventory onto catalog `installed` flags
+ * so remote catalog bundles work without duplicate local weights.
+ */
+export function catalogWithRemoteInventory(
+  catalog: Catalog | null | undefined,
+  inventory: RemoteModelInventoryView | null | undefined,
+): Catalog | null | undefined {
+  if (!catalog || !inventory) return catalog
+  const remoteModels = new Set(inventory.models.filter((item) => item.installed).map((item) => item.id))
+  const remoteAdapters = new Set(inventory.adapters.filter((item) => item.installed).map((item) => item.id))
+  return {
+    ...catalog,
+    models: catalog.models.map((model) => ({ ...model, installed: remoteModels.has(model.id) })),
+    adapters: catalog.adapters.map((adapter) => ({ ...adapter, installed: remoteAdapters.has(adapter.id) })),
+  }
+}
+
 export interface ReadinessInput {
   canvas: Pick<ProjectCanvas, 'prompt' | 'summary' | 'layers' | 'width' | 'height' | 'adapters'> | null
   catalog: (Pick<Catalog, 'bundles' | 'models'> & { adapters?: readonly AdapterEntry[] }) | null | undefined
@@ -96,6 +121,8 @@ export interface ReadinessInput {
   setupDone: boolean
   /** The SSH machine this run goes to, when remote hosts are enabled and one is picked. */
   remote: { name: string; modelPath?: string; remoteBackend?: RemoteHostBackend } | null
+  /** True when the selected catalog bundle is completely installed on the picked pure-SSH host. */
+  remoteBundleInstalled?: boolean
   /** What is wrong with the canvas's pictures and sampling (from `resolveJobInputs`). */
   inputBlockers?: readonly Blocker[]
   /** The app update state: this version may be too old to generate (main refuses it too). */
@@ -198,7 +225,7 @@ export function deriveReadiness(input: ReadinessInput): Readiness {
   const picked = !weights && !worker && input.catalog && input.bundle.installed ? input.bundle.bundle : null
   if (picked && input.catalog) {
     const problem = input.remote
-      ? isLocalOnlyBundle(picked, input.catalog.models)
+      ? !input.remoteBundleInstalled && isLocalOnlyBundle(picked, input.catalog.models)
         ? '只能在这台电脑上运行，在其他电脑上请换成官方模型'
         : null
       : cli
@@ -213,7 +240,7 @@ export function deriveReadiness(input: ReadinessInput): Readiness {
 
   // A Worker reports its own engine and model problems when the job starts there.
   if (input.remote && !worker) {
-    if (!input.remote.modelPath?.trim()) {
+    if (!input.remote.modelPath?.trim() && !input.remoteBundleInstalled) {
       blockers.push({
         id: 'remote-path',
         message: `「${input.remote.name}」还没有设置模型位置`,

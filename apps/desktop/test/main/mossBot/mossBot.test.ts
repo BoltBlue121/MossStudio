@@ -67,6 +67,7 @@ import {
   zoomMemory,
 } from '@main/mossBot/memoryStore'
 import { createTextDeltaFilter } from '@main/mossBot/service'
+import { planRemoteBundleSource } from '@main/services/remoteModels'
 import { getMossBotSelfEditEnabled, getMossBotSelfEditGeneration, setMossBotSelfEditState } from '@main/mossBot/stateStore'
 import {
   buildIsolatedOmpEnv,
@@ -1344,8 +1345,13 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     })
     for (const name of ['moss_bot_remote_engine_install', 'moss_bot_remote_models_scan', 'moss_bot_remote_model_prepare']) {
       expect(mainTools.tools.some((t) => t.name === name)).toBe(true)
+    }
+    expect(workerTools.tools.some((t) => t.name === 'moss_bot_remote_models_scan')).toBe(true)
+    for (const name of ['moss_bot_remote_engine_install', 'moss_bot_remote_model_prepare']) {
       expect(workerTools.tools.some((t) => t.name === name)).toBe(false)
     }
+    const installDesc = mainTools.tools.find((t) => t.name === 'moss_bot_remote_engine_install')!.description
+    expect(installDesc).toContain('bundled')
 
     const ctx = () => ({ toolCallId: 'rm-1', signal: new AbortController().signal, sendUpdate: () => undefined })
     const installTool = mainTools.tools.find((t) => t.name === 'moss_bot_remote_engine_install')!
@@ -1440,5 +1446,72 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     } finally {
       stopEmit()
     }
+  })
+
+  it('plans remote SSH bundle symlinks and single-file slots without requiring local weights', () => {
+    const models = [
+      {
+        id: 'dit-int4',
+        name: 'DiT INT4',
+        role: 'dit',
+        format: 'comfyui',
+        repo: 'org/dit-int4',
+        files: ['moss_sft_int4.safetensors'],
+        installed: false,
+      },
+      {
+        id: 'te-qwen',
+        name: 'TE',
+        role: 'text_encoder',
+        format: 'diffusers',
+        repo: 'org/te',
+        files: ['config.json'],
+        installed: false,
+      },
+      {
+        id: 'vae-main',
+        name: 'VAE',
+        role: 'vae',
+        format: 'diffusers',
+        repo: 'org/vae',
+        files: ['config.json'],
+        installed: false,
+      },
+      {
+        id: 'cfg-support',
+        name: 'Runtime Config',
+        role: 'support',
+        format: 'diffusers',
+        repo: 'org/cfg',
+        files: ['model_index.json'],
+        installed: false,
+      },
+    ] as unknown as Parameters<typeof planRemoteBundleSource>[1]
+    const bundle = {
+      id: 'moss-sft-int4',
+      name: 'MOSS SFT INT4',
+      description: 'int4',
+      components: { dit: 'dit-int4', textEncoder: 'te-qwen', vae: 'vae-main' },
+      support: 'cfg-support',
+    }
+    const complete = planRemoteBundleSource(bundle, models, {
+      root: '/root/.mossstudio/models',
+      models: [
+        { id: 'dit-int4', installed: true, path: '/root/.mossstudio/models/hub/dit/snapshots/abc' },
+        { id: 'te-qwen', installed: true, path: '/root/.mossstudio/models/hub/te/snapshots/def' },
+        { id: 'vae-main', installed: true, path: '/root/.mossstudio/models/hub/vae/snapshots/ghi' },
+        { id: 'cfg-support', installed: true, path: '/root/.mossstudio/models/hub/cfg/snapshots/jkl' },
+      ],
+    })
+    expect(complete).not.toBeNull()
+    expect(complete!.modelDir).toMatch(/^\/root\/\.mossstudio\/models\/bundles\/[0-9a-f]{24}$/)
+    expect(complete!.singleFiles.map((s) => s.slot)).toEqual(['ditFile'])
+    expect(complete!.folders.map((f) => f.entry.id)).toEqual(['te-qwen', 'vae-main', 'cfg-support'])
+
+    const missing = planRemoteBundleSource(bundle, models, {
+      root: '/root/.mossstudio/models',
+      models: [{ id: 'dit-int4', installed: false }],
+    })
+    expect(missing).toBeNull()
   })
 })

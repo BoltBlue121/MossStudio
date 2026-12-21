@@ -14,7 +14,7 @@ import { resolveJobInputs } from './jobInputs'
 import { compileCanvasPrompt } from './prompt'
 import { loraProfileStore } from '../../components/studio/loraProfilesClient'
 import type { RemoteWorkerModelInventory } from '@shared/remoteWorker'
-import { isWorkerRun, resolveBundle } from './readiness'
+import { isWorkerRun, resolveBundle, type RemoteModelInventoryView } from './readiness'
 import {
   isWorkerDaemonHost,
   missingWorkerAdapters,
@@ -86,6 +86,8 @@ export function useGenerate(options: {
   catalog: Catalog | null
   preferredBundleId: string | null
   remoteHost: ManagedHost | null
+  /** Scanned catalog inventory on a pure-SSH remote host (clears `remote-path` when a bundle is installed remotely). */
+  remoteInventory?: RemoteModelInventoryView | null
   /** Real models detected on the picked Worker host (`unsupported` for an older daemon); null while not read. */
   workerModels?: RemoteWorkerModelInventory | null
   /** The model last picked on the picked Worker host; the 画面 keeps a model of this computer's library. */
@@ -143,10 +145,13 @@ export function useGenerate(options: {
       if (!choice.bundle)
         return { error: choice.unavailable ? '这个画面用的模型已经不在模型库里，请换一个模型' : '还没有可用的模型，请先到模型页下载' }
       if (!choice.installed) return { error: `「${choice.bundle.name}」还没有下载完` }
-      // A Worker daemon owns its model files and LoRA; the SSH model location does not apply.
+      // A Worker daemon owns its model files and LoRA; an SSH host can also run any bundle installed remotely.
       const worker = isWorkerRun(choice.bundle, remoteHost)
+      const remoteBundleInstalled = Boolean(
+        remoteHost && !workerHost && latest.current.remoteInventory && choice.bundle && choice.installed,
+      )
       const remoteModelPath = remoteHost?.modelPath?.trim()
-      if (remoteHost && !worker && !remoteModelPath)
+      if (remoteHost && !worker && !remoteBundleInstalled && !remoteModelPath)
         return { error: `「${remoteHost.name}」还没有设置模型位置，请到 设置 › 设备与引擎 填写` }
       // Strength 0 turns a LoRA off: it is neither required nor sent.
       const adapters = normalizeCanvasAdapters(generating.adapters).filter((adapter) => adapter.strength > 0)

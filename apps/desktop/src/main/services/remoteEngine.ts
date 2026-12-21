@@ -18,6 +18,9 @@ export interface RemoteEngineSink {
 export interface RemoteEngineOptions {
   engineRoot?: string
   model: string
+  ditFile?: string
+  textEncoderFile?: string
+  vaeFile?: string
   output: string
   localOutput: string
   params: JobParams
@@ -79,6 +82,11 @@ const helloRequests = new Map<string, Promise<EngineHello | null>>()
 /** Remember what a host's engine said in a job's hello (so features need no extra SSH round). */
 export function rememberRemoteHello(host: TrainingHost, hello: EngineHello): void {
   helloCache.set(hostKey(host), { at: Date.now(), hello })
+}
+
+/** Drop the cached hello for a host (after installing or updating its remote engine). */
+export function invalidateRemoteHello(host: TrainingHost): void {
+  helloCache.delete(hostKey(host))
 }
 
 /**
@@ -444,13 +452,17 @@ export async function runRemoteEngineJob(host: TrainingHost, opts: RemoteEngineO
     if (!protocolCompatible(hello)) throw new Error('远端 moss-server 协议不兼容，需要 protocol 2（MossInfer ≥ 2.0）')
     rememberRemoteHello(host, hello)
     sink.event({ type: 'hello', protocol: 1, runner_version: `mossinfer-remote-${hello.version ?? ''}` })
-    await request('load', {
+    const loadPayload: Record<string, unknown> = {
       model: opts.model,
       mode: opts.mode,
       device: opts.device ?? -1,
       tier: opts.tier,
       cache_dir: `${root.replace(/\/$/, '')}/cache`,
-    })
+    }
+    if (opts.ditFile) loadPayload.dit_file = opts.ditFile
+    if (opts.textEncoderFile) loadPayload.text_encoder_file = opts.textEncoderFile
+    if (opts.vaeFile) loadPayload.vae_file = opts.vaeFile
+    await request('load', loadPayload)
     sink.event({
       type: 'ready',
       device: opts.device === undefined ? 'cuda:auto' : `cuda:${opts.device}`,

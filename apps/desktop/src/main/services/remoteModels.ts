@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto'
+import { isSingleFile } from '@shared/modelCombos'
 import type { RemoteWorkerModelItem, RemoteWorkerProfile } from '@shared/remoteWorker'
-import type { AdapterEntry, Catalog, DownloadTask, ModelEntry, TrainingHost } from '@shared/types'
+import type { AdapterEntry, Catalog, DownloadTask, ModelBundle, ModelEntry, TrainingHost } from '@shared/types'
 import { posixQuote, remoteAbsolute, sshExec } from './ssh'
 import { startRemoteDownload } from './remoteDownloads'
 import { assertSafeSteps, planRemoteDelete, type RemoteEntryFiles } from './remoteModelDelete'
@@ -177,6 +179,109 @@ export async function scanRemoteModels(host: TrainingHost, catalog: Catalog, mod
   if (profile) return scanWorkerDaemonModels(profile, catalog)
   const { root, files } = await listRemoteModelFiles(host, modelsRoot)
   return { root, files: files.length, ...inventoryFrom(catalog, files) }
+}
+
+export interface RemoteBundleSource {
+  model: string
+  ditFile?: string
+  textEncoderFile?: string
+  vaeFile?: string
+}
+
+/**
+ * Pure helper mapping a catalog bundle's installed remote HF snapshots to
+ * `moss-server` `load` parameters (`model` folder + optional single-file paths).
+ * Returns `null` when any required component snapshot is missing remotely.
+ */
+export function planRemoteBundleSource(
+  bundle: ModelBundle,
+  catalogModels: readonly ModelEntry[],
+  inventory: Pick<RemoteModelInventory, 'root' | 'models'>,
+): {
+  modelDir: string
+  folders: Array<{ entry: ModelEntry; snapshot: string }>
+  singleFiles: Array<{ slot: 'ditFile' | 'textEncoderFile' | 'vaeFile'; entry: ModelEntry; snapshot: string }>
+} | null {
+  const supportEntry = catalogModels.find((m) => m.id === bundle.support)
+  const supportSnap = inventory.models.find((m) => m.id === bundle.support && m.installed && m.path)?.path
+  if (!supportEntry || !supportSnap) return null
+  const slots: Array<{ slot: 'ditFile' | 'textEncoderFile' | 'vaeFile'; id: string }> = [
+    { slot: 'ditFile', id: bundle.components.dit },
+    { slot: 'textEncoderFile', id: bundle.components.textEncoder },
+    { slot: 'vaeFile', id: bundle.components.vae },
+  ]
+  const resolved: Array<{ slot: 'ditFile' | 'textEncoderFile' | 'vaeFile'; entry: ModelEntry; snapshot: string }> = []
+  for (const { slot, id } of slots) {
+    const entry = catalogModels.find((m) => m.id === id)
+    const snapshot = inventory.models.find((m) => m.id === id && m.installed && m.path)?.path
+    if (!entry || !snapshot) return null
+    resolved.push({ slot, entry, snapshot })
+  }
+  const key = createHash('sha256')
+    .update(JSON.stringify([bundle.id, supportSnap, ...resolved.map((r) => [r.slot, r.entry.id, r.snapshot])]))
+    .digest('hex')
+    .slice(0, 24)
+  const modelDir = `${inventory.root.replace(/\/$/, '')}/bundles/${key}`
+  const folders = [
+    ...resolved.filter((r) => !isSingleFile(r.entry)).map((r) => ({ entry: r.entry, snapshot: r.snapshot })),
+    { entry: supportEntry, snapshot: supportSnap },
+  ]
+  const singleFiles = resolved.filter((r) => isSingleFile(r.entry))
+  return { modelDir, folders, singleFiles }
+}
+
+/**
+ * Materialize lightweight symlinks on a remote SSH host so `moss-server` can
+ * load an installed catalog bundle directly without any local copy or manual `host.modelPath`.
+ */
+export async function resolveRemoteBundleSource(
+  host: TrainingHost,
+  bundle: ModelBundle,
+  catalogModels: readonly ModelEntry[],
+  inventory: Pick<RemoteModelInventory, 'root' | 'models'>,
+): Promise<RemoteBundleSource | null> {
+  const plan = planRemoteBundleSource(bundle, catalogModels, inventory)
+  if (!plan) return null
+
+  const source: RemoteBundleSource = { model: plan.modelDir }
+  for (const { slot, entry, snapshot } of plan.singleFiles) {
+    const concrete = entry.files?.filter((file) => !file.includes('*') && file.endsWith('.safetensors')) ?? []
+    let remoteFile = concrete.length === 1 ? `${snapshot.replace(/\/$/, '')}/${concrete[0]}` : undefined
+    if (!remoteFile) {
+      const found = await sshExec(host, `find ${posixQuote(snapshot)} -maxdepth 3 -type f -name '*.safetensors' | head -n 2`, 20_000)
+      const lines = found.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+      if (lines.length !== 1) return null
+      remoteFile = lines[0]
+    }
+    source[slot] = remoteFile
+  }
+
+  const cmds: string[] = ['set -e', `mkdir -p ${posixQuote(plan.modelDir)}`]
+  for (const { entry, snapshot } of plan.folders) {
+    const snap = snapshot.replace(/\/$/, '')
+    if (entry.role === 'support') {
+      cmds.push(
+        `for p in ${posixQuote(snap)}/*; do [ -e "$p" ] || continue; ln -sfn "$p" ${posixQuote(plan.modelDir)}/"$(basename "$p")"; done`,
+      )
+    } else {
+      const targetSub = entry.role === 'dit' ? 'transformer' : entry.role === 'vae' ? 'vae' : 'text_encoder'
+      const srcSub = entry.subfolder ? `${snap}/${entry.subfolder}` : snap
+      cmds.push(`mkdir -p ${posixQuote(`${plan.modelDir}/${targetSub}`)}`)
+      cmds.push(
+        `for p in ${posixQuote(srcSub)}/*; do [ -e "$p" ] || continue; base="$(basename "$p")"; [ "$base" = "tokenizer" ] && continue; ln -sfn "$p" ${posixQuote(`${plan.modelDir}/${targetSub}`)}/"$base"; done`,
+      )
+      if (entry.role === 'text_encoder') {
+        cmds.push(
+          `if [ -d ${posixQuote(`${snap}/tokenizer`)} ]; then ln -sfn ${posixQuote(`${snap}/tokenizer`)} ${posixQuote(`${plan.modelDir}/tokenizer`)}; fi`,
+        )
+      }
+    }
+  }
+  await sshExec(host, cmds.join('; '), 30_000)
+  return source
 }
 
 /**
