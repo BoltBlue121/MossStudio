@@ -242,17 +242,22 @@ interface SessionSlot {
   lastTurnBoardId?: string
   lastMemoryRevision: number
   lastMemoryProjectId?: string
+  effectiveThinkingLevel?: MossBotThinkingLevel
   activeTurn: ActiveTurn | null
 }
 
 /**
  * Compact `<memory_sync>` block injected into a turn prompt only when memory or
  * active project changed, keeping `--append-system-prompt` 100% cache-stable.
+ * Escapes XML delimiters so untrusted memory text cannot break out of the wrapper.
  */
-export function buildMemorySyncBlock(projectId?: string): string {
+export function buildMemorySyncBlock(projectId?: string, opts?: { emitWhenEmpty?: boolean }): string {
   const digest = formatMemoryDigest(projectId).trim()
-  if (!digest) return ''
-  return `<memory_sync>\n${digest}\n</memory_sync>`
+  if (!digest) {
+    return opts?.emitWhenEmpty ? '<memory_sync>\n（当前记忆已清空，请忽略先前同步的记忆内容。）\n</memory_sync>' : ''
+  }
+  const safeDigest = sanitizeContextTag(digest)
+  return `<memory_sync>\n${safeDigest}\n</memory_sync>`
 }
 
 let lifecycleGen = 0
@@ -731,16 +736,33 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
     })
 
     placeholderSlot.client = client
+    placeholderSlot.effectiveThinkingLevel = thinkingLevel
     await client.start()
     if (lifecycleGen !== gen || getSettings().mossBotEnabled !== true || sessions.get(thread.id) !== placeholderSlot) {
       await releaseSlot(placeholderSlot)
       throw codedError('E_FEATURE_OFF', 'Moss Bot 已关闭或已重置')
     }
-    const latestThinking = getMossBotThinkingLevel()
-    if (latestThinking !== thinkingLevel) {
-      await client.setThinkingLevel(latestThinking).catch((error: unknown) => {
+    let appliedThinking = thinkingLevel
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const latestThinking = getMossBotThinkingLevel()
+      if (latestThinking === appliedThinking) break
+      try {
+        await client.setThinkingLevel(latestThinking)
+        appliedThinking = latestThinking
+        placeholderSlot.effectiveThinkingLevel = latestThinking
+      } catch (error) {
         console.warn(`[moss-bot] failed to reconcile thinking level after startup on ${thread.id}`, error)
-      })
+        placeholderSlot.effectiveThinkingLevel = undefined
+        break
+      }
+      if (lifecycleGen !== gen || getSettings().mossBotEnabled !== true || sessions.get(thread.id) !== placeholderSlot) {
+        await releaseSlot(placeholderSlot)
+        throw codedError('E_FEATURE_OFF', 'Moss Bot 已关闭或已重置')
+      }
+    }
+    if (lifecycleGen !== gen || getSettings().mossBotEnabled !== true || sessions.get(thread.id) !== placeholderSlot) {
+      await releaseSlot(placeholderSlot)
+      throw codedError('E_FEATURE_OFF', 'Moss Bot 已关闭或已重置')
     }
     placeholderSlot.settled = true
     return placeholderSlot
@@ -990,14 +1012,27 @@ async function startTurn(
   try {
     const turnProjectId = tryParseProjectIdFromBoardId(turnBoardId)
     const curMemRev = getMemoryRevision()
+    const desiredThinking = getMossBotThinkingLevel()
+    if (slot.effectiveThinkingLevel !== desiredThinking) {
+      try {
+        await slot.client.setThinkingLevel(desiredThinking)
+        slot.effectiveThinkingLevel = desiredThinking
+      } catch (error) {
+        console.warn(`[moss-bot] failed to retry thinking level sync on ${threadId}`, error)
+      }
+    }
     let ompPrompt = buildOmpPromptWithContext(input.message, input.contextRefs)
-    if (slot.lastMemoryRevision !== curMemRev || slot.lastMemoryProjectId !== turnProjectId) {
-      const syncBlock = buildMemorySyncBlock(turnProjectId)
+    const memoryChanged = slot.lastMemoryRevision !== curMemRev || slot.lastMemoryProjectId !== turnProjectId
+    if (memoryChanged) {
+      const syncBlock = buildMemorySyncBlock(turnProjectId, { emitWhenEmpty: slot.lastMemoryRevision > 0 })
       if (syncBlock) ompPrompt = `${syncBlock}\n\n${ompPrompt}`
+    }
+    turn.promptId = await slot.client.prompt(ompPrompt, { images })
+    // Commit synced memory markers ONLY after `prompt()` succeeds so failed sends retry the delta cleanly.
+    if (memoryChanged) {
       slot.lastMemoryRevision = curMemRev
       slot.lastMemoryProjectId = turnProjectId
     }
-    turn.promptId = await slot.client.prompt(ompPrompt, { images })
   } catch (error) {
     const rawMsg = error instanceof Error ? error.message : String(error)
     finishTurn(slot, { status: 'error', errorMessage: `发送失败：${rawMsg}`, settled: true })

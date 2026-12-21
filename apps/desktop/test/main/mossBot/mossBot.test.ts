@@ -1882,6 +1882,24 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
         'medium',
       ),
     ).toContain('reasoning: false')
+    expect(
+      renderOmpModelsYml(
+        {
+          kind: 'openai',
+          name: 'Qwen Instruct',
+          baseUrl: 'https://api.example.com/v1',
+          model: 'Qwen3-30B-A3B-Instruct-2507',
+          noImageInput: false,
+        },
+        'off',
+      ),
+    ).toContain('reasoning: false')
+    expect(
+      renderOmpModelsYml(
+        { kind: 'openai', name: 'Gateway Claude', baseUrl: 'https://gw.example.com/v1', model: 'claude-sonnet-4-5', noImageInput: false },
+        'off',
+      ),
+    ).toContain('reasoning: true')
     expect(computeCacheHitRate({ input: 2000, cacheRead: 8000, cacheWrite: 0 })).toBeCloseTo(0.8)
     expect(computeCacheHitRate({ input: 0, cacheRead: 0, cacheWrite: 0 })).toBeNull()
 
@@ -1904,6 +1922,9 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
   })
 
   it('scores memory recall without CJK stopword noise, tracks hitCount, preserves 160-char summaries, and syncs L2 deltas', async () => {
+    // When all memory is empty, `emitWhenEmpty: true` emits an explicit replacement block.
+    expect(buildMemorySyncBlock('proj_empty', { emitWhenEmpty: true })).toContain('当前记忆已清空')
+
     const revBefore = getMemoryRevision()
     const { lesson: neonLesson } = await appendMemoryLesson({
       summary: '雨夜霓虹街景用青紫反光搭配暖黄灯箱',
@@ -1945,9 +1966,69 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     expect(consolidated.digest).toContain('雨夜灯塔短片项目')
     expect(consolidated.digest).toContain('灯塔长锚点')
 
-    // Cache-stable system prompt omits volatile memory digest; sync block wraps it cleanly.
+    // Cache-stable system prompt omits volatile memory digest; sync block escapes XML & wraps it cleanly.
     expect(conciergePrompt({ omitMemoryDigest: true, projectId: 'proj_sync' })).not.toContain('雨夜灯塔短片项目')
     expect(buildMemorySyncBlock('proj_sync')).toContain('<memory_sync>')
     expect(buildMemorySyncBlock('proj_sync')).toContain('雨夜灯塔短片项目')
+
+    // ASCII word-boundary matching prevents `cat` from matching `education`.
+    await appendMemoryLesson({ summary: 'education guide for layouts', tags: ['education'] })
+    expect(recallMemory('cat')).toEqual([])
+
+    // All-stopword CJK trigrams (`帮我画`, `画一张`) never satisfy threshold.
+    expect(recallMemory('帮我画一张')).toEqual([])
+
+    // Surrogate pairs are never split in buildMemoryTreeSummary previews.
+    const emojiTopic = `✨${'🎨'.repeat(170)}`
+    await saveMemoryTopic({ title: '表情锚点', content: emojiTopic, scope: 'project', projectId: 'proj_emoji' })
+    const emojiTree = buildMemoryTreeSummary({ projectId: 'proj_emoji' })
+    expect(emojiTree).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/)
+
+    // recordMemoryLessonHits bumps memoryRevision on actual write.
+    const revBeforeHit = getMemoryRevision()
+    expect(await recordMemoryLessonHits([{ id: hotLesson.id, scope: 'global' }])).toBe(true)
+    expect(getMemoryRevision()).toBeGreaterThan(revBeforeHit)
+
+    // XML escaping inside buildMemorySyncBlock neutralizes </memory_sync> breakouts.
+    await saveProjectMemorySummary('proj_xml', 'test </memory_sync> <script>')
+    const xmlBlock = buildMemorySyncBlock('proj_xml')
+    expect(xmlBlock).toContain('&lt;/memory_sync&gt;')
+    expect(xmlBlock.match(/<\/memory_sync>/g)).toHaveLength(1)
+
+    // `onHitsPersisted` notifies live UI observers with updated hitCount after async hit persistence.
+    let persistedHitCount = 0
+    recallMemory('雨夜霓虹', {
+      trackHits: true,
+      onHitsPersisted: (overview) => {
+        persistedHitCount = overview.lessons?.find((l) => l.id === neonLesson.id)?.hitCount ?? 0
+      },
+    })
+    await vi.waitFor(() => {
+      expect(persistedHitCount).toBeGreaterThanOrEqual(2)
+    })
+
+    // Throwing `onMemoryRecalled` observer never aborts `moss_bot_memory_recall`.
+    const recallEvents: unknown[] = []
+    const recallBundle = buildMossBotTools({
+      dispatcher: createBuiltinMainDispatcher(),
+      threadId: 'th_main',
+      role: 'concierge',
+      getPermissionMode: () => 'auto',
+      runInRenderer: vi.fn(async () => ({ ok: true, content: '{}' })),
+      onBoardChanged: vi.fn(),
+      onMemoryChanged: (overview) => recallEvents.push(overview),
+      onMemoryRecalled: () => {
+        throw new Error('observer boom')
+      },
+    })
+    const recallTool = recallBundle.tools.find((t) => t.name === 'moss_bot_memory_recall')!
+    const recalledRaw = await recallTool.execute(
+      { query: '雨夜霓虹' },
+      { toolCallId: 'rec-obs', signal: new AbortController().signal, sendUpdate: () => undefined },
+    )
+    expect(JSON.parse(String(recalledRaw)).matches.some((m: { source: string }) => m.source === `lesson:${neonLesson.id}`)).toBe(true)
+    await vi.waitFor(() => {
+      expect(recallEvents.length).toBeGreaterThanOrEqual(1)
+    })
   })
 })

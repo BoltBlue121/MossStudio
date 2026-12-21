@@ -1431,12 +1431,19 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
           scope: parsed.scope,
           includeArchived: parsed.includeArchived,
           trackHits: true,
+          onHitsPersisted: (overview) => options.onMemoryChanged(overview),
         })
-        if (matches.length) {
-          options.onMemoryRecalled?.(
-            ctx.toolCallId,
-            matches.map((m) => m.title),
-          )
+        if (matches.length && options.onMemoryRecalled) {
+          try {
+            void Promise.resolve(
+              options.onMemoryRecalled(
+                ctx.toolCallId,
+                matches.map((m) => m.title),
+              ),
+            ).catch(() => undefined)
+          } catch {
+            // Isolate observer failures so a successful recall never aborts.
+          }
         }
         return JSON.stringify({ matches })
       },

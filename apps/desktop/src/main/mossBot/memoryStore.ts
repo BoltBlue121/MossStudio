@@ -605,6 +605,26 @@ interface WeightedTerm {
   weight: number
 }
 
+function truncateCodePoints(text: string, maxChars: number): string {
+  const chars = Array.from(text)
+  return chars.length <= maxChars ? text : chars.slice(0, maxChars).join('')
+}
+
+function escapeTokenRegex(term: string): string {
+  return term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+const ASCII_TERM_RE = /^[a-z0-9_-]+$/
+
+function haystackMatchesTerm(haystack: string, term: string): boolean {
+  if (!term) return false
+  if (ASCII_TERM_RE.test(term)) {
+    const re = new RegExp(`(?<![a-z0-9_-])${escapeTokenRegex(term)}(?![a-z0-9_-])`)
+    return re.test(haystack)
+  }
+  return haystack.includes(term)
+}
+
 function tokenizeWeightedQuery(query: string): WeightedTerm[] {
   const normalized = query.normalize('NFKC').toLowerCase()
   const byTerm = new Map<string, number>()
@@ -617,7 +637,8 @@ function tokenizeWeightedQuery(query: string): WeightedTerm[] {
     const word = m[0]
     if (!EN_STOPWORDS.has(word)) add(word, 4)
   }
-  // CJK trigrams & bigrams (drop stopwords and noisy unigrams inside multi-char runs).
+  // CJK trigrams & bigrams (drop all-stopword n-grams and noisy unigrams inside multi-char runs).
+  const isAllStopword = (gram: string): boolean => CJK_STOPWORDS.has(gram) || Array.from(gram).every((ch) => CJK_STOPWORDS.has(ch))
   for (const m of normalized.matchAll(/[\u4e00-\u9fff]+/g)) {
     const run = m[0]
     if (run.length === 1) {
@@ -627,13 +648,11 @@ function tokenizeWeightedQuery(query: string): WeightedTerm[] {
     for (let i = 0; i < run.length; i += 1) {
       if (i + 3 <= run.length) {
         const tri = run.slice(i, i + 3)
-        if (!CJK_STOPWORDS.has(tri)) add(tri, 4)
+        if (!isAllStopword(tri)) add(tri, 4)
       }
       if (i + 2 <= run.length) {
         const bi = run.slice(i, i + 2)
-        if (!CJK_STOPWORDS.has(bi) && (!CJK_STOPWORDS.has(bi[0]!) || !CJK_STOPWORDS.has(bi[1]!))) {
-          add(bi, 3)
-        }
+        if (!isAllStopword(bi)) add(bi, 3)
       }
     }
   }
@@ -645,8 +664,10 @@ function tokenizeWeightedQuery(query: string): WeightedTerm[] {
 
 const RECALL_MIN_SCORE = 4
 
-export function recordMemoryLessonHits(hits: ReadonlyArray<{ id: string; scope: MossBotMemoryScope; projectId?: string }>): Promise<void> {
-  if (!hits.length) return Promise.resolve()
+export function recordMemoryLessonHits(
+  hits: ReadonlyArray<{ id: string; scope: MossBotMemoryScope; projectId?: string }>,
+): Promise<boolean> {
+  if (!hits.length) return Promise.resolve(false)
   return withMemoryLock(async () => {
     const grouped = new Map<string, { scope: MossBotMemoryScope; projectId?: string; ids: Set<string> }>()
     for (const hit of hits) {
@@ -660,6 +681,7 @@ export function recordMemoryLessonHits(hits: ReadonlyArray<{ id: string; scope: 
       }
       bucket.ids.add(hit.id)
     }
+    let anyChanged = false
     for (const bucket of grouped.values()) {
       try {
         const existing = listMemoryLessons({ strict: true, scope: bucket.scope, projectId: bucket.projectId })
@@ -672,11 +694,14 @@ export function recordMemoryLessonHits(hits: ReadonlyArray<{ id: string; scope: 
         if (changed) {
           const payload = next.map((item) => JSON.stringify(item)).join('\n') + '\n'
           await writeFileAtomic(lessonsFile(bucket.scope, bucket.projectId), payload)
+          bumpMemoryRevision()
+          anyChanged = true
         }
       } catch {
         // Best-effort telemetry counter; never fail recall or corrupt existing records.
       }
     }
+    return anyChanged
   })
 }
 
@@ -687,6 +712,8 @@ export interface RecallMemoryOptions {
   limit?: number
   /** When true, increment `hitCount` on recalled lessons asynchronously. */
   trackHits?: boolean
+  /** Optional callback fired after `hitCount` persistence succeeds so open UI panels refresh live. */
+  onHitsPersisted?: (overview: MossBotMemoryOverview) => void
 }
 
 export function recallMemory(
@@ -832,12 +859,12 @@ export function recallMemory(
       const bodyHay = item.content.normalize('NFKC').toLowerCase()
       let score = 0
       for (const tag of tagSet) {
-        if (tag && normalizedQuery.includes(tag)) score += 6
+        if (tag && haystackMatchesTerm(normalizedQuery, tag)) score += 6
       }
       for (const term of terms) {
-        if (tagSet.some((tag) => tag.includes(term.text))) score += 6
-        if (titleHay.includes(term.text)) score += 3 * term.weight
-        if (bodyHay.includes(term.text)) score += term.weight
+        if (tagSet.some((tag) => haystackMatchesTerm(tag, term.text))) score += 6
+        if (haystackMatchesTerm(titleHay, term.text)) score += 3 * term.weight
+        if (haystackMatchesTerm(bodyHay, term.text)) score += term.weight
       }
       if (score > 0 && item.scope === 'project' && safeProject) score += 3
       return { item, score }
@@ -854,7 +881,19 @@ export function recallMemory(
         scope: item.scope,
         ...(item.scope === 'project' && safeProject ? { projectId: safeProject } : {}),
       }))
-    if (lessonHits.length) void recordMemoryLessonHits(lessonHits)
+    if (lessonHits.length) {
+      void recordMemoryLessonHits(lessonHits)
+        .then((changed) => {
+          if (changed && opts.onHitsPersisted) {
+            try {
+              opts.onHitsPersisted(getMemoryOverview(safeProject))
+            } catch {
+              // Isolate observer errors so hit persistence stays silent.
+            }
+          }
+        })
+        .catch(() => undefined)
+    }
   }
 
   return matched.map(({ item }) => toResult(item, 500))
@@ -919,7 +958,7 @@ export function buildMemoryTreeSummary(options?: { projectId?: string }): string
   if (overview.topics.length) {
     lines.push(`【L3 全局主题索引 (${overview.topics.length}) — 按需用 moss_bot_memory_zoom 查看全文】`)
     for (const t of [...overview.topics].sort((a, b) => a.slug.localeCompare(b.slug)).slice(0, 16)) {
-      const oneLine = sanitizeMemoryLine(t.content).slice(0, 160)
+      const oneLine = truncateCodePoints(sanitizeMemoryLine(t.content), 160)
       lines.push(`- ${sanitizeMemoryLine(t.slug)} | ${sanitizeMemoryLine(t.title)} | ${oneLine}`)
     }
   }
@@ -929,10 +968,10 @@ export function buildMemoryTreeSummary(options?: { projectId?: string }): string
     if (overview.projectSummary?.trim() || pTopics.length || pLessons.length) {
       lines.push(`【L2 当前项目记忆 · ${safeProject}】`)
       if (overview.projectSummary?.trim()) {
-        lines.push(`- 摘要：${sanitizeMemoryLine(overview.projectSummary).slice(0, 160)}`)
+        lines.push(`- 摘要：${truncateCodePoints(sanitizeMemoryLine(overview.projectSummary), 160)}`)
       }
       for (const t of [...pTopics].sort((a, b) => a.slug.localeCompare(b.slug)).slice(0, 12)) {
-        const oneLine = sanitizeMemoryLine(t.content).slice(0, 160)
+        const oneLine = truncateCodePoints(sanitizeMemoryLine(t.content), 160)
         lines.push(`- ${sanitizeMemoryLine(t.slug)} | ${sanitizeMemoryLine(t.title)} | ${oneLine}`)
       }
       if (pLessons.length) {

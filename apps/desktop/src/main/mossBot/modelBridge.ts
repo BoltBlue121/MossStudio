@@ -297,7 +297,8 @@ function normalizeBaseUrl(kind: AiProviderKind, rawUrl: string): string {
 }
 
 const REASONING_MODEL_RE =
-  /deepseek|reasoner|\bo[134](?:[-_.]|$)|\br1\b|gpt-5|gpt5|qwen3|qwq|thinking|claude-3-7|claude-4|gemini-2\.5|gemini-3|glm-4\.5|kimi-k2|minimax-m2|grok-[34]/i
+  /deepseek|reasoner|\bo[134](?:[-_.]|$)|\br1\b|gpt-5|gpt5|qwq|thinking|claude-(?:3[-.]7|4|sonnet-4|opus-4|haiku-4)|gemini-2\.5|gemini-3|glm-4\.5|kimi-k2|minimax-m2|grok-[34]/i
+const NON_REASONING_VARIANT_RE = /\b(?:instruct|chat)\b/i
 
 function isDeepSeekModel(baseUrl: string, model: string): boolean {
   return /deepseek/i.test(baseUrl) || /^deepseek/i.test(model)
@@ -307,9 +308,12 @@ function isDeepSeekModel(baseUrl: string, model: string): boolean {
  * Determine model reasoning capability strictly from provider/model identity (independent of
  * initial `thinkingLevel`) so live `set_thinking_level` hot-switches `off -> high` safely.
  */
-function modelSupportsReasoning(kind: AiProviderKind, baseUrl: string, model: string): boolean {
+export function modelSupportsReasoning(kind: AiProviderKind, baseUrl: string, model: string): boolean {
   if (isDeepSeekModel(baseUrl, model)) return true
   if (kind === 'anthropic' || kind === 'gemini') return true
+  if (/qwen3/i.test(model)) {
+    return /thinking/i.test(model) || !NON_REASONING_VARIANT_RE.test(model)
+  }
   return REASONING_MODEL_RE.test(model)
 }
 
