@@ -56,6 +56,21 @@ describe('mossBot regionParser', () => {
 
     const overLimit = parseStickyRegions(makeCard({ body: 'x=0.1 y=0.1 w=0.2 h=0.2 | 合法' }), 32)
     expect(overLimit.ok).toBe(false)
+
+    // Missing `x` still triggers rejection instead of silently skipping.
+    const missingX = parseStickyRegions(makeCard({ body: 'y=0.2 w=0.3 h=0.4 | 缺 x' }))
+    expect(missingX.ok).toBe(false)
+
+    // Leading `text:` prefix does not leak coordinates into rendered text.
+    const prefixedText = parseStickyRegions(makeCard({ body: 'text: x=0.1 y=0.1 w=0.5 h=0.2 | 海报标题' }))
+    expect(prefixedText.ok).toBe(true)
+    if (prefixedText.ok) {
+      expect(prefixedText.regions[0]).toMatchObject({ kind: 'text', text: '海报标题', caption: '海报标题' })
+    }
+
+    // Invalid existingCount fails closed.
+    expect(parseStickyRegions(makeCard({ body: 'x=0.1 y=0.1 w=0.2 h=0.2 | 合法' }), Number.NaN).ok).toBe(false)
+    expect(parseStickyRegions(makeCard({ body: 'x=0.1 y=0.1 w=0.2 h=0.2 | 合法' }), -1).ok).toBe(false)
   })
 
   it('parses size hints cleanly', () => {

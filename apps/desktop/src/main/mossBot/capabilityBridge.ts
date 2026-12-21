@@ -1122,6 +1122,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
         const targetScope = resolveToolProjectScope(parsed.scope)
         if ('error' in targetScope) return { content: JSON.stringify({ ok: false, error: targetScope.error }), isError: true }
         const target = parsed.kind === 'topic' ? parsed.slug : parsed.id
+        const capturedGen = getSelfEditGeneration()
         const blocked = await guardSelfEdit(
           {
             actionId: 'moss_bot.self_edit.memory.forget',
@@ -1133,8 +1134,16 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
           ctx.signal,
         )
         if (blocked) return blocked
+        const beforeWrite = (): void => {
+          assertNotAborted(ctx.signal)
+          if (!getSelfEditEnabled() || getSelfEditGeneration() !== capturedGen) {
+            throw codedError('E_SELF_EDIT_REVOKED', '维护模式已退出或会话已变更，已取消记忆删除')
+          }
+        }
         const overview =
-          parsed.kind === 'topic' ? await forgetMemoryTopic(parsed.slug, targetScope) : await forgetMemoryLesson(parsed.id, targetScope)
+          parsed.kind === 'topic'
+            ? await forgetMemoryTopic(parsed.slug, { ...targetScope, beforeWrite })
+            : await forgetMemoryLesson(parsed.id, { ...targetScope, beforeWrite })
         options.onMemoryChanged(overview)
         return JSON.stringify({ ok: true, removed: { ...parsed, ...targetScope } })
       },

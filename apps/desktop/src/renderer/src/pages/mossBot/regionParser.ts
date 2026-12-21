@@ -13,8 +13,6 @@ export interface ParsedStickyRegion {
 
 export type RegionParseResult = { ok: true; regions: ParsedStickyRegion[] } | { ok: false; error: string }
 
-const EPS = 1e-6
-
 function defaultKindForField(label: string): ProjectLayerKind {
   if (label.includes('文字') || label.toLowerCase().includes('text')) return 'text'
   if (label.includes('主体') || label.includes('人物') || label.includes('角色')) return 'character'
@@ -36,11 +34,24 @@ function parseRegionLine(
   const line = rawLine.trim().replace(/^[-*•]\s*/, '')
   if (!line) return { skip: true }
 
-  const hasCoordHint = /(?:^|[\s,;|(])x\s*[:=]/i.test(line)
+  // Recognize coordinate lines by ANY of x/y/w/h so partial/broken lines fail closed instead of skipping.
+  const hasCoordHint = /(?:^|[\s,;|(])[xywh]\s*[:=]/i.test(line)
   if (!hasCoordHint) return { skip: true }
 
+  // Strip an optional leading kind prefix (`text:`, `character:`, `object:`) BEFORE parsing payload/coords.
+  let kind: ProjectLayerKind = defaultKind
+  let bodyLine = line
+  const kindMatch = /^(character|object|text|主体|人物|角色|物体|文字)\s*[:：]\s*/i.exec(line)
+  if (kindMatch) {
+    const raw = kindMatch[1]!.toLowerCase()
+    if (raw === 'text' || raw === '文字') kind = 'text'
+    else if (raw === 'character' || raw === '主体' || raw === '人物' || raw === '角色') kind = 'character'
+    else kind = 'object'
+    bodyLine = line.slice(kindMatch[0].length)
+  }
+
   const readNum = (axis: 'x' | 'y' | 'w' | 'h'): number | 'missing' | 'ambiguous' | 'invalid' => {
-    const matches = [...line.matchAll(new RegExp(`(?:^|[\\s,;|(])${axis}\\s*[:=]\\s*([^\\s,;|)]+)`, 'gi'))]
+    const matches = [...bodyLine.matchAll(new RegExp(`(?:^|[\\s,;|(])${axis}\\s*[:=]\\s*([^\\s,;|)]+)`, 'gi'))]
     if (matches.length === 0) return 'missing'
     if (matches.length > 1) return 'ambiguous'
     const token = matches[0]![1]!
@@ -64,23 +75,14 @@ function parseRegionLine(
     return { error: `第 ${lineNo} 行坐标不是有效小数，请检查格式` }
   }
 
-  if (x < 0 || x >= 1 || y < 0 || y >= 1 || w <= 0 || w > 1 || h <= 0 || h > 1 || x + w > 1 + EPS || y + h > 1 + EPS) {
+  if (x < 0 || x >= 1 || y < 0 || y >= 1 || w <= 0 || w > 1 || h <= 0 || h > 1 || x + w > 1 || y + h > 1) {
     return { error: `第 ${lineNo} 行坐标越界（需满足 0≤x,y<1，0<w,h≤1，且 x+w≤1、y+h≤1）` }
   }
 
-  // Extract explicit kind prefix if given (`character:`, `object:`, `text:`).
-  let kind: ProjectLayerKind = defaultKind
-  const kindMatch = /^(character|object|text|主体|人物|角色|物体|文字)\s*[:：]/i.exec(line)
-  if (kindMatch) {
-    const raw = kindMatch[1]!.toLowerCase()
-    if (raw === 'text' || raw === '文字') kind = 'text'
-    else if (raw === 'character' || raw === '主体' || raw === '人物' || raw === '角色') kind = 'character'
-    else kind = 'object'
-  }
-
-  const textMatch = /(?:text|文字)\s*[:=：]\s*(.+)$/i.exec(line)
-  const captionMatch = /(?:caption|描述|内容|标题)\s*[:=：]\s*(.+)$/i.exec(line)
-  const pipePart = line.includes('|') ? line.split('|').slice(1).join('|').trim() : ''
+  const pipePart = bodyLine.includes('|') ? bodyLine.split('|').slice(1).join('|').trim() : ''
+  const payloadSource = pipePart || bodyLine
+  const textMatch = /(?:^|[\s,;])(?:text|文字)\s*[:=：]\s*(.+)$/i.exec(payloadSource)
+  const captionMatch = /(?:^|[\s,;])(?:caption|描述|内容|标题)\s*[:=：]\s*(.+)$/i.exec(payloadSource)
 
   let text: string | undefined
   let caption = ''
@@ -115,6 +117,9 @@ function parseRegionLine(
  * Rejects the entire batch if any coordinate line is invalid, ambiguous, or out of bounds.
  */
 export function parseStickyRegions(card: MossBotStickyCard, existingCount = 0): RegionParseResult {
+  if (!Number.isInteger(existingCount) || existingCount < 0) {
+    return { ok: false, error: '当前画布区域计数无效，已停止写入' }
+  }
   const sources: Array<{ label: string; text: string }> = []
   for (const field of card.fields ?? []) {
     if (field.value.trim()) sources.push({ label: field.label, text: field.value })
