@@ -1,28 +1,19 @@
-import { createHash } from 'node:crypto'
-import { chmodSync, createReadStream, createWriteStream, existsSync, lstatSync, readFileSync } from 'node:fs'
+import { createHash, randomBytes } from 'node:crypto'
+import { chmodSync, createWriteStream, existsSync, lstatSync } from 'node:fs'
 import { mkdir, mkdtemp, rename, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { MossBotOmpInstallState } from '@shared/mossBot'
-import { contentDir } from '../lib/content'
+import { isNetworkPath, pathLinksToNetwork } from '../lib/localPath'
 import { paths } from '../lib/paths'
-import { ompBinaryName, probeOmpFile } from './modelBridge'
+import { hasSymlinkUnder, loadOmpManifest, ompBinaryName, probeOmpFile, resolveOmpPlatformKey, sha256File } from './modelBridge'
 import { getMossBotRuntimeInfo } from './service'
 import { pushMossBotEvent } from './stateStore'
 
-const SHA256_RE = /^[a-f0-9]{64}$/
-const SAFE_SEGMENT_RE = /^[A-Za-z0-9_.-]+$/
+export { loadOmpManifest, resolveOmpPlatformKey }
 
-type ManifestAsset = { asset: string; sha256: string }
-
-export interface OmpManifest {
-  schemaVersion: 1
-  repo: string
-  version: string
-  license: ManifestAsset
-  platforms: Record<string, ManifestAsset>
-}
+const ALLOWED_HOSTS = new Set(['github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com'])
 
 export interface InstallManagedOmpOptions {
   fetchImpl?: typeof fetch
@@ -36,52 +27,29 @@ export interface InstallManagedOmpOptions {
 
 let activeInstall: Promise<MossBotOmpInstallState> | null = null
 
-function assertAsset(entry: unknown, label: string): ManifestAsset {
-  const rec = entry as Partial<ManifestAsset> | undefined
-  if (!rec || typeof rec.asset !== 'string' || !SAFE_SEGMENT_RE.test(rec.asset) || rec.asset.includes('..')) {
-    throw new Error(`omp.json 中 ${label} 资源名称无效`)
+function assertAllowedUrl(raw: string): string {
+  const url = new URL(raw)
+  if (url.protocol !== 'https:' || url.username || url.password || !ALLOWED_HOSTS.has(url.hostname)) {
+    throw new Error(`拒绝访问不受信任的下载地址：${url.origin}`)
   }
-  if (typeof rec.sha256 !== 'string' || !SHA256_RE.test(rec.sha256)) {
-    throw new Error(`omp.json 中 ${label} SHA-256 校验值无效`)
-  }
-  return { asset: rec.asset, sha256: rec.sha256 }
+  return url.toString()
 }
 
-export function loadOmpManifest(overridePath?: string): OmpManifest {
-  const dir = overridePath ? null : contentDir()
-  const file = overridePath ?? (dir ? join(dir, 'omp.json') : null)
-  if (!file || !existsSync(file)) throw new Error('未找到内置的 omp.json 清单文件')
-  const raw = JSON.parse(readFileSync(file, 'utf8')) as Partial<OmpManifest>
-  const okRepo = typeof raw.repo === 'string' && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(raw.repo)
-  const okVer = typeof raw.version === 'string' && SAFE_SEGMENT_RE.test(raw.version)
-  if (raw.schemaVersion !== 1 || !okRepo || !okVer || !raw.platforms || typeof raw.platforms !== 'object') {
-    throw new Error('omp.json 清单格式无效')
+async function fetchGithubAsset(fetchImpl: typeof fetch, initialUrl: string): Promise<Response> {
+  let url = assertAllowedUrl(initialUrl)
+  for (let hop = 0; hop <= 5; hop++) {
+    const res = await fetchImpl(url, { redirect: 'manual', signal: AbortSignal.timeout(10 * 60_000) })
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location')
+      if (!loc) throw new Error(`下载重定向缺少 Location（HTTP ${res.status}）`)
+      url = assertAllowedUrl(new URL(loc, url).toString())
+      await res.body?.cancel().catch(() => undefined)
+      continue
+    }
+    if (!res.ok || !res.body) throw new Error(`下载 omp 失败：HTTP ${res.status}`)
+    return res
   }
-  const platforms: Record<string, ManifestAsset> = {}
-  for (const [key, value] of Object.entries(raw.platforms)) platforms[key] = assertAsset(value, key)
-  return { schemaVersion: 1, repo: raw.repo!, version: raw.version!, license: assertAsset(raw.license, 'license'), platforms }
-}
-
-export function resolveOmpPlatformKey(
-  platform: NodeJS.Platform = process.platform,
-  arch: NodeJS.Architecture = process.arch,
-  glibcVersion?: string,
-): string {
-  if (arch !== 'x64' && arch !== 'arm64') throw new Error(`托管 omp 暂不支持架构 ${arch}`)
-  if (platform === 'win32' || platform === 'darwin') return `${platform}-${arch}`
-  if (platform === 'linux') {
-    const glibc =
-      glibcVersion ??
-      (process.report?.getReport() as { header?: { glibcVersionRuntime?: string } } | undefined)?.header?.glibcVersionRuntime
-    return glibc ? `linux-${arch}` : `linux-musl-${arch}`
-  }
-  throw new Error(`托管 omp 暂不支持系统 ${platform}`)
-}
-
-async function sha256File(filePath: string): Promise<string> {
-  const hash = createHash('sha256')
-  for await (const chunk of createReadStream(filePath)) hash.update(chunk)
-  return hash.digest('hex')
+  throw new Error('下载重定向次数过多')
 }
 
 async function downloadVerified(
@@ -92,9 +60,7 @@ async function downloadVerified(
   report?: (bytes: number, totalBytes: number) => void,
 ): Promise<void> {
   if (!url.startsWith('https://github.com/')) throw new Error('拒绝从非 GitHub 官方地址下载 omp')
-  const res = await fetchImpl(url, { redirect: 'follow', signal: AbortSignal.timeout(10 * 60_000) })
-  if (!res.ok || !res.body) throw new Error(`下载 omp 失败：HTTP ${res.status}`)
-  if (res.url && !res.url.startsWith('https://')) throw new Error('拒绝非 HTTPS 的下载重定向')
+  const res = await fetchGithubAsset(fetchImpl, url)
   const total = Math.max(0, Number(res.headers?.get('content-length')) || 0)
   const hash = createHash('sha256')
   let [bytes, lastEmit] = [0, 0]
@@ -106,7 +72,7 @@ async function downloadVerified(
       cb(null, chunk)
     },
   })
-  await pipeline(Readable.fromWeb(res.body as import('node:stream/web').ReadableStream), meter, createWriteStream(dest))
+  await pipeline(Readable.fromWeb(res.body as import('node:stream/web').ReadableStream), meter, createWriteStream(dest, { flags: 'wx' }))
   if (hash.digest('hex') !== expectedSha256) throw new Error('omp SHA-256 校验失败，已中止安装')
   report?.(bytes, total || bytes)
 }
@@ -118,46 +84,62 @@ async function runInstall(opts: InstallManagedOmpOptions): Promise<MossBotOmpIns
     if (opts.onProgress) opts.onProgress(state)
     else pushMossBotEvent({ kind: 'omp-install-progress', state })
   }
-  const [fetchImpl, probeFile, runtimeRoot] = [
-    opts.fetchImpl ?? globalThis.fetch,
-    opts.probeFile ?? probeOmpFile,
-    opts.runtimeRoot ?? paths.mossBotRuntime(),
-  ]
+  const [fetchImpl, probeFile] = [opts.fetchImpl ?? globalThis.fetch, opts.probeFile ?? probeOmpFile]
+  const runtimeRoot = opts.runtimeRoot ?? paths.mossBotRuntime()
+  const anchorDir = opts.runtimeRoot ? runtimeRoot : paths.root()
   let work: string | undefined
   let backup: string | undefined
+  let promoted = false
   try {
+    if (isNetworkPath(runtimeRoot) || (await pathLinksToNetwork(runtimeRoot)) || hasSymlinkUnder(anchorDir, runtimeRoot)) {
+      throw new Error('拒绝在网络路径或符号链接目录下安装 omp')
+    }
     const manifest = loadOmpManifest(opts.manifestPath)
     const platformKey = opts.platformKey ?? resolveOmpPlatformKey()
     const asset = manifest.platforms[platformKey]
     if (!asset) throw new Error(`omp.json 未提供适用于 ${platformKey} 的发布包`)
     const binName = ompBinaryName(platformKey.startsWith('win32-') ? 'win32' : platformKey.startsWith('darwin-') ? 'darwin' : 'linux')
     const destDir = join(runtimeRoot, `omp-${manifest.version}`)
-    const destBin = join(destDir, binName)
+    const [destBin, destLic] = [join(destDir, binName), join(destDir, 'LICENSE')]
+    if (hasSymlinkUnder(anchorDir, destBin) || hasSymlinkUnder(anchorDir, destLic)) {
+      throw new Error('拒绝覆盖符号链接指向的 omp 目录')
+    }
     const reuse =
       lstatSync(destBin, { throwIfNoEntry: false })?.isFile() &&
-      lstatSync(join(destDir, 'LICENSE'), { throwIfNoEntry: false })?.isFile() &&
+      lstatSync(destLic, { throwIfNoEntry: false })?.isFile() &&
       (await sha256File(destBin)) === asset.sha256 &&
+      (await sha256File(destLic)) === manifest.license.sha256 &&
       Boolean(await probeFile(destBin))
     if (!reuse) {
       publish({ phase: 'downloading', version: manifest.version, bytes: 0, totalBytes: 0, percent: 0 })
       await mkdir(runtimeRoot, { recursive: true })
+      if (hasSymlinkUnder(anchorDir, runtimeRoot)) throw new Error('拒绝在符号链接目录下安装 omp')
       work = await mkdtemp(join(runtimeRoot, '.install-'))
       const stagedDir = join(work, 'pkg')
-      await mkdir(stagedDir, { recursive: true })
-      const stagedBin = join(stagedDir, binName)
+      await mkdir(stagedDir)
+      const [stagedBin, stagedLic] = [join(stagedDir, binName), join(stagedDir, 'LICENSE')]
       const baseUrl = `https://github.com/${manifest.repo}/releases/download/${manifest.version}/`
       await downloadVerified(fetchImpl, `${baseUrl}${asset.asset}`, stagedBin, asset.sha256, (bytes, totalBytes) => {
         publish({ phase: 'downloading', bytes, totalBytes, percent: totalBytes ? Math.min(99, Math.round((bytes / totalBytes) * 100)) : 0 })
       })
       publish({ phase: 'verifying', percent: 100 })
-      await downloadVerified(fetchImpl, `${baseUrl}${manifest.license.asset}`, join(stagedDir, 'LICENSE'), manifest.license.sha256)
+      await downloadVerified(fetchImpl, `${baseUrl}${manifest.license.asset}`, stagedLic, manifest.license.sha256)
       if (!platformKey.startsWith('win32-')) chmodSync(stagedBin, 0o755)
       if (!(await probeFile(stagedBin))) throw new Error('下载的 omp 无法正常运行（--version 校验未通过）')
       if (existsSync(destDir)) {
-        backup = `${destDir}.broken-${Date.now()}`
+        backup = `${destDir}.broken-${Date.now()}-${randomBytes(4).toString('hex')}`
         await rename(destDir, backup)
       }
-      await rename(stagedDir, destDir)
+      try {
+        await rename(stagedDir, destDir)
+        promoted = true
+      } catch (error) {
+        if (backup) {
+          await rename(backup, destDir).catch(() => undefined)
+          backup = undefined
+        }
+        throw error
+      }
     }
     publish({ phase: 'done', version: manifest.version, percent: 100, path: destBin })
     if (opts.notifyRuntime !== false) pushMossBotEvent({ kind: 'runtime-updated', runtime: await getMossBotRuntimeInfo() })
@@ -165,7 +147,7 @@ async function runInstall(opts: InstallManagedOmpOptions): Promise<MossBotOmpIns
     publish({ phase: 'error', error: error instanceof Error ? error.message : String(error) })
   } finally {
     if (work) await rm(work, { recursive: true, force: true }).catch(() => undefined)
-    if (backup) await rm(backup, { recursive: true, force: true }).catch(() => undefined)
+    if (backup && promoted) await rm(backup, { recursive: true, force: true }).catch(() => undefined)
   }
   return state
 }

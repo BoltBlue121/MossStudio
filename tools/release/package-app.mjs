@@ -11,7 +11,7 @@
 // (npm_config_arch is honoured, so darwin-x64 can be packaged on an arm64 Mac), and macOS
 // bundles can only be signed and turned into a DMG on macOS.
 import { createHash } from 'node:crypto'
-import { chmodSync, copyFileSync, cpSync, createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { accessSync, chmodSync, constants, copyFileSync, cpSync, createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, posix, relative, resolve, sep } from 'node:path'
@@ -54,7 +54,7 @@ async function resolveVerifiedOmpBundle({ platform, ompDir, requireOmp, noOmp })
     const actual = await sha256File(file)
     if (actual !== sha) throw new Error(`${label} SHA-256 mismatch for ${file}: expected ${sha}, got ${actual}`)
   }
-  return { binName, binPath, licensePath }
+  return { binName, binPath, licensePath, binSha: entry.sha256, licenseSha: manifest.license.sha256 }
 }
 
 /** pnpm, as the release script was started with (`pnpm release:package`), else pnpm on PATH. */
@@ -214,10 +214,13 @@ async function packageApp({ platform, versions, out, ompDir, requireOmp, noOmp }
       if (ompBundle) {
         const ompDestDir = join(resourceRoot, 'tools', 'omp')
         mkdirSync(ompDestDir, { recursive: true })
-        const ompDestBin = join(ompDestDir, ompBundle.binName)
+        const [ompDestBin, ompDestLic] = [join(ompDestDir, ompBundle.binName), join(ompDestDir, 'LICENSE')]
         copyFileSync(ompBundle.binPath, ompDestBin)
-        copyFileSync(ompBundle.licensePath, join(ompDestDir, 'LICENSE'))
+        copyFileSync(ompBundle.licensePath, ompDestLic)
         if (os !== 'win32') chmodSync(ompDestBin, 0o755)
+        for (const [file, sha] of [[ompDestBin, ompBundle.binSha], [ompDestLic, ompBundle.licenseSha]]) {
+          if (!lstatSync(file).isFile() || (await sha256File(file)) !== sha) throw new Error(`staged omp verification failed: ${file}`)
+        }
       }
       const target = join(out, version, platform)
       rmSync(target, { recursive: true, force: true })
@@ -255,10 +258,16 @@ function checkPackage(target, os, version, bundledOmpBin) {
     join(resources, 'rules.json'),
     join(resources, 'omp.json'),
     join(resources, 'tools', 'mcp', 'mossstudio-mcp-stdio.mjs'),
-    ...(bundledOmpBin ? [join(resources, 'tools', 'omp', bundledOmpBin), join(resources, 'tools', 'omp', 'LICENSE')] : []),
   ]
   for (const path of required) {
     if (!existsSync(path)) throw new Error(`packaged app lacks ${path}`)
+  }
+  if (bundledOmpBin) {
+    const [ompBin, ompLic] = [join(resources, 'tools', 'omp', bundledOmpBin), join(resources, 'tools', 'omp', 'LICENSE')]
+    if (!lstatSync(ompBin, { throwIfNoEntry: false })?.isFile() || !lstatSync(ompLic, { throwIfNoEntry: false })?.isFile()) {
+      throw new Error(`packaged app lacks regular omp bundle files in ${join(resources, 'tools', 'omp')}`)
+    }
+    if (os !== 'win32') accessSync(ompBin, constants.X_OK)
   }
   if (os === 'darwin') {
     const plist = readFileSync(join(target, 'MossStudio.app', 'Contents', 'Info.plist'), 'utf8')
