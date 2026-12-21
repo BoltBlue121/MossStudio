@@ -93,21 +93,41 @@ export interface RemoteModelInventoryView {
   adapters: Array<{ id: string; installed: boolean; path?: string }>
 }
 
+/** True when every component of `bundle` is installed in a scanned pure-SSH inventory. */
+export function isBundleInRemoteInventory(
+  bundle: ModelBundle | null | undefined,
+  inventory: RemoteModelInventoryView | null | undefined,
+): boolean {
+  if (!bundle || !inventory) return false
+  const remoteModels = new Set(inventory.models.filter((item) => item.installed).map((item) => item.id))
+  const ids = [bundle.components.dit, bundle.components.textEncoder, bundle.components.vae, bundle.support].filter(Boolean)
+  return ids.every((id) => remoteModels.has(id))
+}
+
 /**
  * Overlay a pure-SSH remote host's scanned inventory onto catalog `installed` flags
  * so remote catalog bundles work without duplicate local weights.
+ * When a legacy manual `host.modelPath` is configured, union with local flags so
+ * existing manual-path setups remain routable even when the managed remote cache is empty.
  */
 export function catalogWithRemoteInventory(
   catalog: Catalog | null | undefined,
   inventory: RemoteModelInventoryView | null | undefined,
+  preserveLocalWhenManualPath = false,
 ): Catalog | null | undefined {
   if (!catalog || !inventory) return catalog
   const remoteModels = new Set(inventory.models.filter((item) => item.installed).map((item) => item.id))
   const remoteAdapters = new Set(inventory.adapters.filter((item) => item.installed).map((item) => item.id))
   return {
     ...catalog,
-    models: catalog.models.map((model) => ({ ...model, installed: remoteModels.has(model.id) })),
-    adapters: catalog.adapters.map((adapter) => ({ ...adapter, installed: remoteAdapters.has(adapter.id) })),
+    models: catalog.models.map((model) => ({
+      ...model,
+      installed: preserveLocalWhenManualPath ? model.installed || remoteModels.has(model.id) : remoteModels.has(model.id),
+    })),
+    adapters: catalog.adapters.map((adapter) => ({
+      ...adapter,
+      installed: preserveLocalWhenManualPath ? adapter.installed || remoteAdapters.has(adapter.id) : remoteAdapters.has(adapter.id),
+    })),
   }
 }
 

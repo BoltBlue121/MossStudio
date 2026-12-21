@@ -5,7 +5,7 @@ import type { Catalog, ManagedHost, ProjectCanvas, Settings } from '@shared/type
 import { runExternalToolCall, legacyToolName, registerStudioTools, type StudioToolApi } from '@renderer/lib/agentTools'
 import { createRendererCapabilityHost } from '@renderer/lib/capabilities'
 import { LOCAL_HOST_ID, registerStudioCapabilities, type StudioCapabilityDeps } from '@renderer/pages/studio/studioCapabilities'
-import { catalogWithRemoteInventory, deriveReadiness, resolveBundle } from '@renderer/pages/studio/readiness'
+import { catalogWithRemoteInventory, deriveReadiness, isBundleInRemoteInventory, resolveBundle } from '@renderer/pages/studio/readiness'
 import { externalFocusMessage, externalFocusOf } from '@renderer/pages/studio/useStudioProject'
 import { canvas } from './fixtures'
 
@@ -358,5 +358,31 @@ describe('pure-SSH remote catalog readiness', () => {
       remoteBundleInstalled: true,
     })
     expect(result.blockers).toEqual([])
+    expect(
+      isBundleInRemoteInventory(choice.bundle, {
+        root: '/root/.mossstudio/models',
+        files: 4,
+        models: [
+          { id: 'dit-int4', installed: true },
+          { id: 'te-1', installed: true },
+          { id: 'vae-1', installed: true },
+          { id: 'cfg-1', installed: true },
+        ],
+        adapters: [],
+      }),
+    ).toBe(true)
+
+    // Legacy manual `host.modelPath` hosts stay routable when remote managed inventory is empty.
+    const localCatalog = {
+      ...baseCatalog,
+      models: baseCatalog.models.map((m) => ({ ...m, installed: true })),
+    } as unknown as Catalog
+    const manualOverlaid = catalogWithRemoteInventory(
+      localCatalog,
+      { root: '/root/.mossstudio/models', files: 0, models: [], adapters: [] },
+      true,
+    )!
+    expect(resolveBundle(manualOverlaid, 'moss-sft-int4', null).installed).toBe(true)
+    expect(isBundleInRemoteInventory(choice.bundle, { root: '/root/.mossstudio/models', files: 0, models: [], adapters: [] })).toBe(false)
   })
 })

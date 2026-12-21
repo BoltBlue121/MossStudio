@@ -51,6 +51,7 @@ import {
   catalogWithRemoteInventory,
   deriveReadiness,
   installedBundles,
+  isBundleInRemoteInventory,
   isWorkerRun,
   resolveBundle,
   type Blocker,
@@ -266,9 +267,13 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
   const workerHost = isWorkerDaemonHost(remoteHost) ? remoteHost : null
   const sshRemoteHost = remoteHost && !workerHost ? remoteHost : null
   const activeRemoteInventory = sshRemoteHost && remoteInventory?.hostId === sshRemoteHost.id ? remoteInventory.data : null
+  const hasManualRemotePath = Boolean(sshRemoteHost?.modelPath?.trim())
   const effectiveCatalog = useMemo(
-    () => (sshRemoteHost && activeRemoteInventory ? (catalogWithRemoteInventory(catalog, activeRemoteInventory) ?? null) : catalog),
-    [catalog, sshRemoteHost, activeRemoteInventory],
+    () =>
+      sshRemoteHost && activeRemoteInventory
+        ? (catalogWithRemoteInventory(catalog, activeRemoteInventory, hasManualRemotePath) ?? null)
+        : catalog,
+    [catalog, sshRemoteHost, activeRemoteInventory, hasManualRemotePath],
   )
   const workerModels = useWorkerModels(workerHost?.id ?? null)
   const workerModelPick = workerHost ? (workerPicks.get(workerHost.id) ?? null) : null
@@ -282,7 +287,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
         catalog,
       )
     : resolveBundle(effectiveCatalog, selected?.modelBundleId, preferredBundleId)
-  const remoteBundleInstalled = Boolean(sshRemoteHost && activeRemoteInventory && bundle.bundle && bundle.installed)
+  const remoteBundleInstalled = Boolean(sshRemoteHost && isBundleInRemoteInventory(bundle.bundle, activeRemoteInventory))
   const worker = isWorkerRun(bundle.bundle, remoteHost)
   const localInstalledBundles = useMemo(() => installedBundles(effectiveCatalog), [effectiveCatalog])
   const workerAvailableBundles = useMemo(

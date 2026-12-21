@@ -14,7 +14,7 @@ import { resolveJobInputs } from './jobInputs'
 import { compileCanvasPrompt } from './prompt'
 import { loraProfileStore } from '../../components/studio/loraProfilesClient'
 import type { RemoteWorkerModelInventory } from '@shared/remoteWorker'
-import { isWorkerRun, resolveBundle, type RemoteModelInventoryView } from './readiness'
+import { isBundleInRemoteInventory, isWorkerRun, resolveBundle, type RemoteModelInventoryView } from './readiness'
 import {
   isWorkerDaemonHost,
   missingWorkerAdapters,
@@ -148,7 +148,7 @@ export function useGenerate(options: {
       // A Worker daemon owns its model files and LoRA; an SSH host can also run any bundle installed remotely.
       const worker = isWorkerRun(choice.bundle, remoteHost)
       const remoteBundleInstalled = Boolean(
-        remoteHost && !workerHost && latest.current.remoteInventory && choice.bundle && choice.installed,
+        remoteHost && !workerHost && isBundleInRemoteInventory(choice.bundle, latest.current.remoteInventory),
       )
       const remoteModelPath = remoteHost?.modelPath?.trim()
       if (remoteHost && !worker && !remoteBundleInstalled && !remoteModelPath)

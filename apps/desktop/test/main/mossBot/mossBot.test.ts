@@ -67,7 +67,7 @@ import {
   zoomMemory,
 } from '@main/mossBot/memoryStore'
 import { createTextDeltaFilter } from '@main/mossBot/service'
-import { planRemoteBundleSource } from '@main/services/remoteModels'
+import { isSafeRelativeRemotePath, planRemoteBundleSource } from '@main/services/remoteModels'
 import { getMossBotSelfEditEnabled, getMossBotSelfEditGeneration, setMossBotSelfEditState } from '@main/mossBot/stateStore'
 import {
   buildIsolatedOmpEnv,
@@ -1513,5 +1513,11 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
       models: [{ id: 'dit-int4', installed: false }],
     })
     expect(missing).toBeNull()
+
+    expect(isSafeRelativeRemotePath('weights/moss_sft_int4.safetensors')).toBe(true)
+    expect(isSafeRelativeRemotePath('../escape.safetensors')).toBe(false)
+    expect(isSafeRelativeRemotePath('/abs/path.safetensors')).toBe(false)
+    expect(isSafeRelativeRemotePath('a//b.safetensors')).toBe(false)
+    expect(isSafeRelativeRemotePath('')).toBe(false)
   })
 })

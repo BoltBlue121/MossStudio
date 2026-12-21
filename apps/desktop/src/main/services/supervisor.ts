@@ -1031,7 +1031,7 @@ async function startEngineJobNow(input: StartEngineJobInput, queuedJob?: JobReco
     if (bundle && !isRemoteWorkerBundleId(bundle.id)) {
       const inventory = await scanRemoteModels(host, catalog).catch(() => null)
       if (inventory) {
-        remoteBundle = await resolveRemoteBundleSource(host, bundle, catalog.models, inventory).catch(() => null)
+        remoteBundle = await resolveRemoteBundleSource(host, bundle, catalog.models, inventory)
       }
       if (!remoteBundle && isLocalOnlyBundle(bundle, catalog.models)) {
         throw codedError('E_MODEL', `「${bundle.name}」只能在这台电脑上运行，在其他电脑上请用官方模型`)
