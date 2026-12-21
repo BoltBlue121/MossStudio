@@ -44,7 +44,7 @@ import {
 import { probeLocalEngineGpuCompatibility } from './engines'
 import { getTrainingHost } from './trainingHosts'
 import { cancelRemoteEngineJob, runRemoteEngineJob } from './remoteEngine'
-import { resolveRemoteBundleSource, scanRemoteModels, type RemoteBundleSource } from './remoteModels'
+import { resolveRemoteBundleSource, resolveRemoteBundleTier, scanRemoteModels, type RemoteBundleSource } from './remoteModels'
 import { remoteAbsolute } from './ssh'
 import { connectWorkerHost, isWorkerDaemonHost } from './workerHostManager'
 import { runRemoteWorkerJob, cancelRemoteWorkerJob } from './remoteWorker'
@@ -1025,10 +1025,13 @@ async function startEngineJobNow(input: StartEngineJobInput, queuedJob?: JobReco
     }
   }
   let remoteBundle: RemoteBundleSource | null = null
+  let remoteTier = settings.mossInferTier
   if (input.hostId && input.modelBinding && !workerHost && host?.kind === 'ssh') {
     const catalog = await getCatalog(settings)
     const bundle = catalog.bundles.find((item) => item.id === input.modelBinding!.bundleId)
     if (bundle && !isRemoteWorkerBundleId(bundle.id)) {
+      modelBundle = bundle
+      remoteTier = resolveRemoteBundleTier(settings.mossInferTier, bundle, catalog.models)
       const inventory = await scanRemoteModels(host, catalog).catch(() => null)
       if (inventory) {
         remoteBundle = await resolveRemoteBundleSource(host, bundle, catalog.models, inventory)
@@ -1227,7 +1230,7 @@ async function startEngineJobNow(input: StartEngineJobInput, queuedJob?: JobReco
         localOutput,
         params,
         mode: settings.mossInferMemoryMode,
-        tier: settings.mossInferTier,
+        tier: remoteTier,
         device: input.deviceId?.startsWith('cuda:') ? Number(input.deviceId.slice(5)) : undefined,
         jobId: job.id,
       },

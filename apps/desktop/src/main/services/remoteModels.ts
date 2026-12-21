@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { tierForWeights, type EngineTier } from '@shared/gpuProfile'
 import { isSingleFile } from '@shared/modelCombos'
 import type { RemoteWorkerModelItem, RemoteWorkerProfile } from '@shared/remoteWorker'
 import type { AdapterEntry, Catalog, DownloadTask, ModelBundle, ModelEntry, TrainingHost } from '@shared/types'
@@ -186,6 +187,28 @@ export interface RemoteBundleSource {
   ditFile?: string
   textEncoderFile?: string
   vaeFile?: string
+}
+
+/** Resolve the engine tier required by a remote catalog bundle from its metadata and component precisions. */
+export function resolveRemoteBundleTier(
+  requested: EngineTier,
+  bundle: Pick<ModelBundle, 'tier' | 'components'> | null | undefined,
+  catalogModels: readonly ModelEntry[],
+): EngineTier {
+  if (bundle?.tier) return bundle.tier
+  if (!bundle) return requested
+  const ditPrecision = catalogModels.find((m) => m.id === bundle.components.dit)?.precision
+  const tePrecision = catalogModels.find((m) => m.id === bundle.components.textEncoder)?.precision
+  const dit =
+    ditPrecision === 'int4' || ditPrecision === 'nvfp4'
+      ? 'w4a4'
+      : ditPrecision === 'int8'
+        ? 'int8'
+        : ditPrecision === 'bf16'
+          ? 'bf16'
+          : null
+  const textEncoder = tePrecision === 'int8' ? 'int8' : tePrecision === 'bf16' ? 'bf16' : null
+  return tierForWeights(requested, { dit, textEncoder }, { computeCapability: undefined }).tier
 }
 
 /**

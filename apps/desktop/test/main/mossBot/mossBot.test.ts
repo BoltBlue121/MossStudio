@@ -67,7 +67,7 @@ import {
   zoomMemory,
 } from '@main/mossBot/memoryStore'
 import { createTextDeltaFilter } from '@main/mossBot/service'
-import { isSafeRelativeRemotePath, planRemoteBundleSource } from '@main/services/remoteModels'
+import { isSafeRelativeRemotePath, planRemoteBundleSource, resolveRemoteBundleTier } from '@main/services/remoteModels'
 import { getMossBotSelfEditEnabled, getMossBotSelfEditGeneration, setMossBotSelfEditState } from '@main/mossBot/stateStore'
 import {
   buildIsolatedOmpEnv,
@@ -1519,5 +1519,23 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     expect(isSafeRelativeRemotePath('/abs/path.safetensors')).toBe(false)
     expect(isSafeRelativeRemotePath('a//b.safetensors')).toBe(false)
     expect(isSafeRelativeRemotePath('')).toBe(false)
+
+    // Remote bundle tier matches component precisions (e.g. INT4 DiT -> turbo) and falls back when unspecified.
+    const int4Models = [
+      { id: 'dit-int4', precision: 'int4' },
+      { id: 'te-int8', precision: 'int8' },
+    ] as unknown as Parameters<typeof resolveRemoteBundleTier>[2]
+    expect(resolveRemoteBundleTier('high', { components: { dit: 'dit-int4', textEncoder: 'te-int8', vae: 'v' } }, int4Models)).toBe('turbo')
+    expect(
+      resolveRemoteBundleTier(
+        'high',
+        { tier: 'turbo', components: { dit: 'dit-unknown', textEncoder: 'te-unknown', vae: 'v' } },
+        int4Models,
+      ),
+    ).toBe('turbo')
+    expect(resolveRemoteBundleTier('high', null, int4Models)).toBe('high')
+    expect(resolveRemoteBundleTier('reference', { components: { dit: 'dit-unknown', textEncoder: 'te-int8', vae: 'v' } }, int4Models)).toBe(
+      'high',
+    )
   })
 })
