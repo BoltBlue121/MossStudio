@@ -1354,12 +1354,22 @@ export const schemas = {
       slug: z.string().trim().min(1).max(120).optional(),
       title: z.string().trim().min(1).max(120),
       content: z.string().max(40_000),
+      scope: z.enum(['global', 'project']).optional(),
+      projectId: z
+        .string()
+        .regex(/^[A-Za-z0-9_-]{1,128}$/, '项目编号无效')
+        .optional(),
     })
     .strict(),
 
   mossBotMemoryForgetTopic: z
     .object({
       slug: z.string().trim().min(1).max(120),
+      scope: z.enum(['global', 'project']).optional(),
+      projectId: z
+        .string()
+        .regex(/^[A-Za-z0-9_-]{1,128}$/, '项目编号无效')
+        .optional(),
     })
     .strict(),
 
@@ -1367,20 +1377,57 @@ export const schemas = {
     .object({
       summary: z.string().trim().min(1).max(600),
       context: z.string().max(600).optional(),
+      scope: z.enum(['global', 'project']).optional(),
+      projectId: z
+        .string()
+        .regex(/^[A-Za-z0-9_-]{1,128}$/, '项目编号无效')
+        .optional(),
+      tags: z.array(z.string().trim().min(1).max(32)).max(16).optional(),
     })
     .strict(),
 
   mossBotMemoryLessonUpdate: z
     .object({
       id: z.string().regex(/^les-[a-z0-9-]{1,32}$/, '经验编号无效'),
-      summary: z.string().trim().min(1).max(600),
+      summary: z.string().trim().min(1).max(600).optional(),
       context: z.string().max(600).optional(),
+      scope: z.enum(['global', 'project']).optional(),
+      projectId: z
+        .string()
+        .regex(/^[A-Za-z0-9_-]{1,128}$/, '项目编号无效')
+        .optional(),
+      tags: z.array(z.string().trim().min(1).max(32)).max(16).optional(),
+      status: z.enum(['active', 'promoted', 'archived']).optional(),
     })
-    .strict(),
+    .strict()
+    .refine((v) => v.summary !== undefined || v.status !== undefined || v.tags !== undefined || v.context !== undefined, {
+      message: '请至少指定一项要更新的经验字段',
+    }),
 
   mossBotMemoryLessonDelete: z
     .object({
       id: z.string().regex(/^les-[a-z0-9-]{1,32}$/, '经验编号无效'),
+      scope: z.enum(['global', 'project']).optional(),
+      projectId: z
+        .string()
+        .regex(/^[A-Za-z0-9_-]{1,128}$/, '项目编号无效')
+        .optional(),
+    })
+    .strict(),
+
+  mossBotMemoryProjectGet: z
+    .object({
+      projectId: z
+        .string()
+        .regex(/^[A-Za-z0-9_-]{1,128}$/, '项目编号无效')
+        .optional(),
+    })
+    .strict(),
+
+  mossBotMemorySummarySave: z
+    .object({
+      projectId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/, '项目编号无效'),
+      summary: z.string().max(4096),
     })
     .strict(),
 

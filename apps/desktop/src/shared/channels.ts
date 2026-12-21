@@ -63,6 +63,8 @@ export const Ipc = {
   mossBotMemoryLessonAdd: 'moss-bot:memory-lesson-add',
   mossBotMemoryLessonUpdate: 'moss-bot:memory-lesson-update',
   mossBotMemoryLessonDelete: 'moss-bot:memory-lesson-delete',
+  mossBotMemoryProjectGet: 'moss-bot:memory-project-get',
+  mossBotMemorySummarySave: 'moss-bot:memory-summary-save',
   mossBotBookmarksGet: 'moss-bot:bookmarks-get',
   mossBotBookmarksSetBuiltins: 'moss-bot:bookmarks-set-builtins',
   mossBotBookmarkUpsert: 'moss-bot:bookmark-upsert',

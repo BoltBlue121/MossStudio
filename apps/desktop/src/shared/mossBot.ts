@@ -219,10 +219,15 @@ export interface MossBotThread {
   lastError?: string
 }
 
+export type MossBotMemoryScope = 'global' | 'project'
+export type MossBotMemoryLessonStatus = 'active' | 'promoted' | 'archived'
+
 export interface MossBotMemoryTopic {
   slug: string
   title: string
   content: string
+  scope?: MossBotMemoryScope
+  projectId?: string
   updatedAt: string
 }
 
@@ -230,6 +235,11 @@ export interface MossBotMemoryLesson {
   id: string
   summary: string
   context?: string
+  scope?: MossBotMemoryScope
+  projectId?: string
+  tags?: string[]
+  status?: MossBotMemoryLessonStatus
+  hitCount?: number
   createdAt: string
 }
 
@@ -237,6 +247,11 @@ export interface MossBotMemoryOverview {
   profile: string
   topics: MossBotMemoryTopic[]
   lessons?: MossBotMemoryLesson[]
+  activeProjectId?: string
+  projectSummary?: string
+  projectTopics?: MossBotMemoryTopic[]
+  projectLessons?: MossBotMemoryLesson[]
+  consolidationHint?: boolean
 }
 
 export interface MossBotRuntimeInfo {

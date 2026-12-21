@@ -1427,7 +1427,23 @@ const cases = {
 
   mossBotMemoryLessonDelete: {
     valid: { id: 'les-abcd1234' },
-    rejects: { 'bad id': { id: 'invalid' }, extra: { id: 'les-abcd1234', all: true } },
+    accepts: { project: { id: 'les-abcd1234', scope: 'project', projectId: 'proj_1' } },
+    rejects: {
+      'bad id': { id: 'invalid' },
+      'bad project': { id: 'les-abcd1234', scope: 'project', projectId: '../x' },
+      extra: { id: 'les-abcd1234', all: true },
+    },
+  },
+
+  mossBotMemoryProjectGet: {
+    valid: {},
+    accepts: { withProject: { projectId: 'proj_1' } },
+    rejects: { traversal: { projectId: '../etc' }, extra: { projectId: 'p1', raw: true } },
+  },
+
+  mossBotMemorySummarySave: {
+    valid: { projectId: 'proj_1', summary: '海边夏夜海报设定摘要' },
+    rejects: { traversal: { projectId: '../x', summary: 'x' }, extra: { projectId: 'p1', summary: 'x', extra: 1 } },
   },
 
   mossBotBookmarksSetBuiltins: {
@@ -1528,6 +1544,8 @@ const STRICT = new Set<keyof Schemas>([
   'mossBotMemoryLessonAdd',
   'mossBotMemoryLessonUpdate',
   'mossBotMemoryLessonDelete',
+  'mossBotMemoryProjectGet',
+  'mossBotMemorySummarySave',
   'mossBotBookmarksSetBuiltins',
   'mossBotBookmarkUpsert',
   'mossBotBookmarkRemove',
