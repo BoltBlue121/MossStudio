@@ -77,13 +77,12 @@ import { useControlAdapters } from '../../lib/useControlAdapters'
 import { GalleryPicker } from './GalleryPicker'
 import { linksOf, removeLink, roleLabel, setControlAdapter, setLink, type CanvasLinkEntry, type LinkRole, type PickTarget } from './links'
 import { starterCanvas, type Recipe } from './recipes'
-import { BOARD_GAP, cardWidth, type Rect } from './boardLayout'
+import type { Rect } from './boardLayout'
 import {
   createStyleCanvas,
   generationCanvas,
   nodeBlockers,
   seriesFromStyle,
-  STYLE_CARD,
   adaptersWithStyles,
   styleLoraNote,
   tryLoraOnBoard,
@@ -805,11 +804,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
     const near = canvasId ? list.find((canvas) => canvas.id === canvasId) : undefined
     const style = createStyleCanvas(
       list,
-      at
-        ? { at, extraOccupied: stickyBoundsRef.current }
-        : near
-          ? { at: { x: near.x - cardWidth(STYLE_CARD) - BOARD_GAP * 2, y: near.y }, extraOccupied: stickyBoundsRef.current }
-          : { extraOccupied: stickyBoundsRef.current },
+      at ? { at } : near ? { near, extraOccupied: stickyBoundsRef.current } : { extraOccupied: stickyBoundsRef.current },
     )
     project.setCanvases((previous) => {
       const next = [...previous, style]

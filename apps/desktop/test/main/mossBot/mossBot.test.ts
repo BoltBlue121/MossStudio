@@ -1594,6 +1594,11 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     const { card: dragged } = await upsertStickyCard({ id: botPlaced!.id, x: 40, y: 40 }, `proj-${proj.id}`)
     expect(dragged!.x).toBe(40)
     expect(dragged!.y).toBe(40)
+    // Moving an existing sticky with `avoidCollisions: true` also nudges away from native obstacles.
+    const { card: botMoved } = await upsertStickyCard({ id: botPlaced!.id, x: 40, y: 40 }, `proj-${proj.id}`, {
+      avoidCollisions: true,
+    })
+    expect(botMoved!.x !== 40 || botMoved!.y !== 40).toBe(true)
 
     // Dynamic L2 project memory: tools built with `boardId: undefined` (th_main) follow activeBoardId switches.
     const dispatcher = createBuiltinMainDispatcher()

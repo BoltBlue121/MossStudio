@@ -200,7 +200,8 @@ export function nextStickySpot(
       if (!all.some((r) => rectsClash(x, y, w, h, r.x, r.y, r.w, r.h, 16))) return { x, y }
     }
   }
-  return { x: 36, y: 36 }
+  const maxBottom = all.reduce((max, r) => Math.max(max, r.y + r.h), 0)
+  return { x: 36, y: maxBottom + gap }
 }
 
 /** Nudge an explicit Bot-supplied coordinate to the nearest free spot when it collides with stickies or native cards. */
@@ -318,6 +319,18 @@ export function upsertStickyCard(
 
     let card: MossBotStickyCard
     if (existing) {
+      const nextW = typeof patch.w === 'number' ? Math.round(patch.w) : existing.w
+      const nextH = typeof patch.h === 'number' ? Math.round(patch.h) : existing.h
+      const movedSpot =
+        options?.avoidCollisions && (typeof patch.x === 'number' || typeof patch.y === 'number')
+          ? findFreeSpotNear(
+              { x: typeof patch.x === 'number' ? patch.x : existing.x, y: typeof patch.y === 'number' ? patch.y : existing.y },
+              board.cards.filter((item) => item.id !== existing.id),
+              nextW,
+              nextH,
+              projectCanvasObstacles(targetId),
+            )
+          : null
       card = {
         ...existing,
         ...(patch.kind && VALID_KINDS.has(patch.kind) ? { kind: patch.kind } : {}),
@@ -325,10 +338,11 @@ export function upsertStickyCard(
         ...(patch.summary !== undefined ? { summary: patch.summary.slice(0, 1000) } : {}),
         ...(patch.body !== undefined ? { body: patch.body.slice(0, 40_000) } : {}),
         ...(patch.tone && VALID_TONES.has(patch.tone) ? { tone: patch.tone } : {}),
-        ...(typeof patch.x === 'number' ? { x: Math.round(patch.x) } : {}),
-        ...(typeof patch.y === 'number' ? { y: Math.round(patch.y) } : {}),
-        ...(typeof patch.w === 'number' ? { w: Math.round(patch.w) } : {}),
-        ...(typeof patch.h === 'number' ? { h: Math.round(patch.h) } : {}),
+        ...(movedSpot ? { x: movedSpot.x, y: movedSpot.y } : {}),
+        ...(!movedSpot && typeof patch.x === 'number' ? { x: Math.round(patch.x) } : {}),
+        ...(!movedSpot && typeof patch.y === 'number' ? { y: Math.round(patch.y) } : {}),
+        ...(typeof patch.w === 'number' ? { w: nextW } : {}),
+        ...(typeof patch.h === 'number' ? { h: nextH } : {}),
         ...(typeof patch.expanded === 'boolean' ? { expanded: patch.expanded } : {}),
         ...(typeof patch.pinned === 'boolean' ? { pinned: patch.pinned } : {}),
         ...(patch.imagePath !== undefined ? { imagePath: verifiedImagePath } : {}),

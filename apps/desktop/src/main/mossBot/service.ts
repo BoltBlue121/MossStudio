@@ -108,6 +108,7 @@ export function createTextDeltaFilter(): {
 interface ActiveTurn {
   messageId: string
   promptId: string | null
+  turnBoardId?: string
   startedAt: number
   text: string
   deltaFilter: ReturnType<typeof createTextDeltaFilter>
@@ -128,6 +129,7 @@ interface SessionSlot {
   settled: boolean
   lastActiveAt: number
   idleTimer: ReturnType<typeof setTimeout> | null
+  lastTurnBoardId?: string
   activeTurn: ActiveTurn | null
 }
 
@@ -369,7 +371,10 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
       threadId: thread.id,
       role: thread.role,
       boardId,
-      getBoardId: () => boardId ?? listBoards().activeBoardId,
+      getBoardId: () => {
+        const current = sessions.get(thread.id)
+        return boardId ?? current?.activeTurn?.turnBoardId ?? current?.lastTurnBoardId ?? listBoards().activeBoardId
+      },
       getPermissionMode: getMossBotPermissionMode,
       getSelfEditEnabled: getMossBotSelfEditEnabled,
       getSelfEditGeneration: getMossBotSelfEditGeneration,
@@ -707,9 +712,12 @@ async function startTurn(
   }, TURN_TIMEOUT_MS)
   timer.unref?.()
 
+  const turnBoardId = opts?.boardId ?? listBoards().activeBoardId
+  slot.lastTurnBoardId = turnBoardId
   const turn: ActiveTurn = {
     messageId: assistantId,
     promptId: null,
+    turnBoardId,
     startedAt: Date.now(),
     text: '',
     deltaFilter: createTextDeltaFilter(),

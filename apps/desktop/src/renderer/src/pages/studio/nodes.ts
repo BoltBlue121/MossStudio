@@ -1,6 +1,6 @@
 import type { CanvasAdapter, CanvasImageLink, ProjectCanvas, ProjectLayer } from '@shared/types'
 import { normalizeCanvasAdapters } from '@shared/adapters'
-import { nextFreeSpot, type Rect } from './boardLayout'
+import { BOARD_GAP, cardRect, cardWidth, nextFreeSpot, overlaps, type Rect } from './boardLayout'
 import { createLayoutCanvas, resizeCanvas, settingsFrom, type CanvasSettings } from './canvases'
 import { MIN_DIMENSION, DIMENSION_STEP, nextNodeTitle } from './defaults'
 import { linkSourceCanvas, setLink } from './links'
@@ -250,12 +250,40 @@ export function styleLoraNote(own: ProjectCanvas, canvases: readonly ProjectCanv
   return styles.length ? `（其中有${styles.map((style) => `风格「${style.title}」`).join('、')}里的）` : ''
 }
 
-/** A new, empty 风格 node in the first free spot (or at `at`). */
+/** A new, empty 风格 node in the first free spot (beside `near` if given, avoiding `extraOccupied`, or at explicit `at`). */
 export function createStyleCanvas(
   existing: readonly ProjectCanvas[],
-  options: { at?: { x: number; y: number }; id?: string; extraOccupied?: readonly Rect[] } = {},
+  options: {
+    at?: { x: number; y: number }
+    near?: Pick<ProjectCanvas, 'x' | 'y' | 'width' | 'height'>
+    id?: string
+    extraOccupied?: readonly Rect[]
+  } = {},
 ): ProjectCanvas {
-  const spot = options.at ?? nextFreeSpot(boardCanvases(existing), STYLE_CARD, 4, options.extraOccupied)
+  let spot: { x: number; y: number }
+  if (options.at) {
+    spot = options.at
+  } else if (options.near) {
+    const pad = BOARD_GAP / 2
+    const occupied = options.extraOccupied ?? []
+    const taken = [
+      ...boardCanvases(existing).map(cardRect),
+      ...occupied.map((r) => ({ x: r.x - pad, y: r.y - pad, w: r.w + pad * 2, h: r.h + pad * 2 })),
+    ]
+    const rect = cardRect({
+      x: options.near.x - cardWidth(STYLE_CARD) - BOARD_GAP * 2,
+      y: options.near.y,
+      width: STYLE_CARD.width,
+      height: STYLE_CARD.height,
+    })
+    for (let guard = 0; guard < 200; guard += 1) {
+      if (!taken.some((item) => overlaps(rect, item))) break
+      rect.y += rect.h + BOARD_GAP
+    }
+    spot = { x: rect.x, y: rect.y }
+  } else {
+    spot = nextFreeSpot(boardCanvases(existing), STYLE_CARD, 4, options.extraOccupied)
+  }
   return {
     id: options.id ?? crypto.randomUUID(),
     kind: 'style',

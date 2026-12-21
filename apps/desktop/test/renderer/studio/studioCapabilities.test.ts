@@ -5,6 +5,8 @@ import type { Catalog, ManagedHost, ProjectCanvas, Settings } from '@shared/type
 import { runExternalToolCall, legacyToolName, registerStudioTools, type StudioToolApi } from '@renderer/lib/agentTools'
 import { createRendererCapabilityHost } from '@renderer/lib/capabilities'
 import { LOCAL_HOST_ID, registerStudioCapabilities, type StudioCapabilityDeps } from '@renderer/pages/studio/studioCapabilities'
+import { createStyleCanvas } from '@renderer/pages/studio/nodes'
+import { copyAsLayout } from '@renderer/pages/studio/canvases'
 import { nextFreeSpot, overlaps, resultSpot, cardRect } from '@renderer/pages/studio/boardLayout'
 import { spotBeside } from '@renderer/pages/studio/runs'
 import { catalogWithRemoteInventory, deriveReadiness, isBundleInRemoteInventory, resolveBundle } from '@renderer/pages/studio/readiness'
@@ -401,6 +403,21 @@ describe('pure-SSH remote catalog readiness', () => {
     const besideSticky = { x: 336, y: 0, w: 256, h: 328 }
     const beside = spotBeside(source, { width: 1024, height: 1024 }, [], [besideSticky])
     expect(overlaps({ x: beside.x, y: beside.y, w: 256, h: 328 }, besideSticky)).toBe(false)
+
+    // `createStyleCanvas` with `near` and `copyAsLayout` for image cards also respect `extraOccupied`.
+    const leftSticky = { x: -300, y: 0, w: 260, h: 200 }
+    const style = createStyleCanvas([canvas({ id: 'n1', x: 0, y: 0 })], {
+      near: { x: 0, y: 0, width: 1024, height: 1024 },
+      extraOccupied: [leftSticky],
+    })
+    expect(overlaps(cardRect(style), leftSticky)).toBe(false)
+    const imgCopy = copyAsLayout(
+      canvas({ id: 'img1', kind: 'image', imagePath: 'p/a.png', x: 0, y: 0, width: 512, height: 512 }),
+      [],
+      'img-copy',
+      [sticky],
+    )
+    expect(overlaps(cardRect(imgCopy), sticky)).toBe(false)
 
     const host = createRendererCapabilityHost()
     const live = deps([], null)
