@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { accessSync, constants, createReadStream, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, relative } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { languageProvider, type AiProviderInfo, type AiProviderKind } from '@shared/ai'
 import type { MossBotOmpSource, MossBotThinkingLevel } from '@shared/mossBot'
 import type { Settings } from '@shared/types'
@@ -114,7 +114,7 @@ export async function sha256File(filePath: string): Promise<string> {
 }
 
 function isRelativeEscape(rel: string): boolean {
-  return rel === '..' || rel.startsWith('../') || rel.startsWith('..\\') || isAbsolute(rel)
+  return rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)
 }
 
 function isWithinDir(root: string, target: string): boolean {
