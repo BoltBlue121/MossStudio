@@ -76,6 +76,109 @@ export const OPS_SHARED_TOOL_NAMES = new Set<string>([
 
 const WORKER_ALLOWED_OPS_READ_NAMES = new Set<string>(['moss_bot_remote_models_scan'])
 
+export const DEDUP_READ_TOOLS = new Set<string>([
+  'models__catalog__get',
+  'models__catalog__installed',
+  'moss_bot_remote_models_scan',
+  'moss_bot_studio_settings_read',
+  'moss_bot_skill_list',
+  'moss_bot_skill_read',
+  'moss_bot_memory_list',
+  'moss_bot_memory_recall',
+  'moss_bot_memory_zoom',
+  'remote__hosts__list',
+  'remote__hosts__status',
+  'remote__hosts__loras_list',
+  'studio__board__read_context',
+  'system__context__get',
+  'system__jobs__list',
+])
+
+const READ_ONLY_NATIVE_TOOLS = new Set<string>([
+  'moss_bot_board_inspect',
+  'moss_bot_bookmark_list',
+  'moss_bot_template_list',
+  'moss_bot_memory_list',
+  'moss_bot_memory_recall',
+  'moss_bot_memory_zoom',
+  'moss_bot_skill_list',
+  'moss_bot_skill_read',
+  'moss_bot_studio_settings_read',
+  'moss_bot_remote_models_scan',
+  'moss_bot_delegate_status',
+])
+
+const DEDUP_HINT =
+  '本轮已用相同参数查询过此工具，请勿重复扫描。如未找到用户提到的模型/LoRA/角色，请立即停止检索，用简短中文向用户说明现状并给出 2–3 个清晰选项。'
+
+function canonicalizeForKey(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalizeForKey)
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const entry = (value as Record<string, unknown>)[key]
+      if (entry !== undefined) out[key] = canonicalizeForKey(entry)
+    }
+    return out
+  }
+  return value
+}
+
+/**
+ * Per-turn duplicate read-tool guard. Tracks normalized `(toolName, args)` pairs
+ * for the active turn id and resets automatically on a new turn or after any mutation.
+ */
+export function createTurnReadDedup(getTurnId?: () => string | null): {
+  checkRead: (toolName: string, args: Record<string, unknown>) => { blocked: boolean; rollback: () => void }
+  invalidate: () => void
+} {
+  let activeTurnId: string | null = null
+  let epoch = 0
+  const seen = new Set<string>()
+
+  const syncTurn = (): string | null => {
+    const turnId = getTurnId?.() ?? null
+    if (!turnId) {
+      activeTurnId = null
+      if (seen.size) {
+        seen.clear()
+        epoch += 1
+      }
+      return null
+    }
+    if (turnId !== activeTurnId) {
+      activeTurnId = turnId
+      seen.clear()
+      epoch += 1
+    }
+    return turnId
+  }
+
+  return {
+    checkRead(toolName, args) {
+      const turnId = syncTurn()
+      if (!turnId || !DEDUP_READ_TOOLS.has(toolName)) return { blocked: false, rollback: () => undefined }
+      const key = `${toolName}:${JSON.stringify(canonicalizeForKey(args))}`
+      if (seen.has(key)) return { blocked: true, rollback: () => undefined }
+      const capturedEpoch = epoch
+      seen.add(key)
+      return {
+        blocked: false,
+        rollback: () => {
+          if (epoch === capturedEpoch) seen.delete(key)
+        },
+      }
+    },
+    invalidate() {
+      syncTurn()
+      if (seen.size) {
+        seen.clear()
+        epoch += 1
+      }
+    },
+  }
+}
+
 const CREATIVE_ONLY_NATIVE_NAMES = new Set<string>([
   'moss_bot_board_inspect',
   'moss_bot_sticky_upsert',
@@ -475,6 +578,8 @@ export interface MossBotToolBridgeOptions {
   boardId?: string
   /** Optional dynamic getter so active project board switches update L2 memory scope without restarting OMP. */
   getBoardId?: () => string | undefined
+  /** Optional active turn identifier so duplicate read-tool scans are deduplicated strictly within one turn. */
+  getTurnId?: () => string | null
   /** Dynamic getter so tightening permission mode takes effect immediately on the next tool call. */
   getPermissionMode?: () => MossBotPermissionMode
   /** Dynamic getters for ephemeral session-scoped Edit Mode (never persisted or model-mutable). */
@@ -2408,8 +2513,40 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
     return true
   })
 
+  const readDedup = createTurnReadDedup(options.getTurnId)
+  const mutatingCapabilityWireNames = new Set<string>(
+    projected.actions.filter((action) => isMutatingEffects(action.effects)).map((action) => capabilityWireName(action.id)),
+  )
+  const wrapToolWithReadDedup = (tool: OmpHostToolDef, isMutating: boolean): OmpHostToolDef => ({
+    ...tool,
+    execute: async (args, ctx) => {
+      if (DEDUP_READ_TOOLS.has(tool.name)) {
+        const guard = readDedup.checkRead(tool.name, args)
+        if (guard.blocked) {
+          return {
+            content: JSON.stringify({ ok: false, deduplicated: true, hint: DEDUP_HINT }),
+            isError: false,
+          }
+        }
+        try {
+          const outcome = await tool.execute(args, ctx)
+          if (ctx.signal.aborted) guard.rollback()
+          return outcome
+        } catch (error) {
+          guard.rollback()
+          throw error
+        }
+      }
+      if (isMutating) readDedup.invalidate()
+      return tool.execute(args, ctx)
+    },
+  })
+
   return {
-    tools: [...scopedNativeTools, ...capabilityTools],
+    tools: [
+      ...scopedNativeTools.map((tool) => wrapToolWithReadDedup(tool, !READ_ONLY_NATIVE_TOOLS.has(tool.name))),
+      ...capabilityTools.map((tool) => wrapToolWithReadDedup(tool, mutatingCapabilityWireNames.has(tool.name))),
+    ],
     policySignature: `${options.role}|${policySignature}`,
     capabilityCount: capabilityTools.length,
     capabilityDirectory,

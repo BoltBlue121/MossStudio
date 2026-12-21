@@ -41,6 +41,7 @@ import {
   isLocalOnlyBundle,
   profileForBundle,
 } from '@shared/bundleFit'
+import { isSharedModelId } from '@shared/sharedModels'
 import { probeLocalEngineGpuCompatibility } from './engines'
 import { getTrainingHost } from './trainingHosts'
 import { cancelRemoteEngineJob, runRemoteEngineJob } from './remoteEngine'
@@ -1002,6 +1003,30 @@ async function scheduleEngineJob(input: StartEngineJobInput): Promise<JobRecord>
   }
 }
 
+/**
+ * Build an accurate user-facing error when a remote SSH bundle cannot be resolved,
+ * distinguishing unreachable hosts from missing remote catalog bundles and local-only models.
+ */
+export function describeRemoteBundleError(options: {
+  hostName: string
+  bundleName: string
+  scanError?: unknown
+  isFileBundle: boolean
+  isLocalOrShared: boolean
+}): string {
+  if (options.scanError !== undefined) {
+    const detail = options.scanError instanceof Error ? options.scanError.message : String(options.scanError)
+    return `无法连接远端主机「${options.hostName}」，请检查 SSH 连接或重新粘贴新的 SSH 隧道地址：${detail}`
+  }
+  if (options.isFileBundle && !options.isLocalOrShared) {
+    return `远端主机「${options.hostName}」尚未安装「${options.bundleName}」，请先在远端准备该模型或切换到已装模型`
+  }
+  if (options.isLocalOrShared) {
+    return `「${options.bundleName}」只能在这台电脑上运行，在其他电脑上请用官方模型`
+  }
+  return `远端主机「${options.hostName}」未找到「${options.bundleName}」`
+}
+
 async function startEngineJobNow(input: StartEngineJobInput, queuedJob?: JobRecord): Promise<JobRecord> {
   await loadJobs()
   const settings = getSettings()
@@ -1032,12 +1057,56 @@ async function startEngineJobNow(input: StartEngineJobInput, queuedJob?: JobReco
     if (bundle && !isRemoteWorkerBundleId(bundle.id)) {
       modelBundle = bundle
       remoteTier = resolveRemoteBundleTier(settings.mossInferTier, bundle, catalog.models)
-      const inventory = await scanRemoteModels(host, catalog).catch(() => null)
+      let inventory: Awaited<ReturnType<typeof scanRemoteModels>> | null = null
+      let scanError: unknown
+      try {
+        inventory = await scanRemoteModels(host, catalog)
+      } catch (error) {
+        scanError = error
+      }
+      if (scanError !== undefined && !input.remoteModelPath?.trim()) {
+        throw codedError(
+          'E_REMOTE',
+          describeRemoteBundleError({
+            hostName: host.name,
+            bundleName: bundle.name,
+            scanError,
+            isFileBundle: false,
+            isLocalOrShared: false,
+          }),
+        )
+      }
       if (inventory) {
         remoteBundle = await resolveRemoteBundleSource(host, bundle, catalog.models, inventory)
       }
-      if (!remoteBundle && isLocalOnlyBundle(bundle, catalog.models)) {
-        throw codedError('E_MODEL', `「${bundle.name}」只能在这台电脑上运行，在其他电脑上请用官方模型`)
+      if (!remoteBundle) {
+        const fileBundle = isFileBundle(bundle, catalog.models)
+        const isLocalOrShared = Object.values(bundle.components).some(
+          (id) => isSharedModelId(id) || catalog.models.find((entry) => entry.id === id)?.provider === 'local',
+        )
+        const localOnly = isLocalOnlyBundle(bundle, catalog.models)
+        if (inventory && fileBundle && !isLocalOrShared) {
+          throw codedError(
+            'E_MODEL',
+            describeRemoteBundleError({
+              hostName: host.name,
+              bundleName: bundle.name,
+              isFileBundle: true,
+              isLocalOrShared: false,
+            }),
+          )
+        }
+        if (localOnly) {
+          throw codedError(
+            'E_MODEL',
+            describeRemoteBundleError({
+              hostName: host.name,
+              bundleName: bundle.name,
+              isFileBundle: false,
+              isLocalOrShared: true,
+            }),
+          )
+        }
       }
     }
   }

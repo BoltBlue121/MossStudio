@@ -27,11 +27,13 @@ import {
   upsertStickyCard,
 } from '@main/mossBot/boardStore'
 import {
+  DEDUP_READ_TOOLS,
   OPS_SHARED_TOOL_NAMES,
   SELF_EDIT_TOOL_NAMES,
   buildCapabilityDirectory,
   buildMossBotTools,
   capabilityWireName,
+  createTurnReadDedup,
   parseSshConnectionInput,
   readSafeMaintenanceSettings,
 } from '@main/mossBot/capabilityBridge'
@@ -68,9 +70,10 @@ import {
   validateMemoryProjectId,
   zoomMemory,
 } from '@main/mossBot/memoryStore'
-import { createTextDeltaFilter } from '@main/mossBot/service'
+import { createTextDeltaFilter, createTurnTimeoutController, formatTurnTimeoutMessage } from '@main/mossBot/service'
 import { isSafeRelativeRemotePath, planRemoteBundleSource, resolveRemoteBundleTier } from '@main/services/remoteModels'
-import { getMossBotSelfEditEnabled, getMossBotSelfEditGeneration, setMossBotSelfEditState } from '@main/mossBot/stateStore'
+import { describeRemoteBundleError } from '@main/services/supervisor'
+import { conciergePrompt, getMossBotSelfEditEnabled, getMossBotSelfEditGeneration, setMossBotSelfEditState } from '@main/mossBot/stateStore'
 import {
   buildIsolatedOmpEnv,
   buildOmpRpcArgs,
@@ -1634,5 +1637,128 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     }
     expect(invOther.activeProjectId).toBe('proj_other')
     expect(invOther.projectTopics?.some((t) => t.title === '项目色板')).toBe(false)
+  })
+
+  it('guides conversational clarification, blocks speculative ops, deduplicates turn reads, and pauses turn timeout on approvals', async () => {
+    const prompt = conciergePrompt({ permissionMode: 'auto' })
+    expect(prompt).toContain('1728×1152')
+    expect(prompt).toContain('1632×1216')
+    expect(prompt).toContain('1888×1056')
+    expect(prompt).toContain('moss_bot_remote_host_save')
+    expect(prompt).toContain('moss_bot_remote_engine_install')
+    expect(prompt).toContain('moss_bot_remote_model_prepare')
+    expect(prompt).toContain('moss_bot_studio_settings_update')
+    expect(prompt).toContain('立即停止调用工具')
+
+    // Direct unit check on createTurnReadDedup: key-order normalization, mutation reset, turn reset.
+    let currentTurn: string | null = 'turn-1'
+    const dedup = createTurnReadDedup(() => currentTurn)
+    expect(DEDUP_READ_TOOLS.has('moss_bot_remote_models_scan')).toBe(true)
+    expect(dedup.checkRead('moss_bot_remote_models_scan', { hostId: 'h1', filter: 'sd' }).blocked).toBe(false)
+    expect(dedup.checkRead('moss_bot_remote_models_scan', { filter: 'sd', hostId: 'h1' }).blocked).toBe(true)
+    dedup.invalidate()
+    expect(dedup.checkRead('moss_bot_remote_models_scan', { hostId: 'h1', filter: 'sd' }).blocked).toBe(false)
+    currentTurn = 'turn-2'
+    expect(dedup.checkRead('moss_bot_remote_models_scan', { hostId: 'h1', filter: 'sd' }).blocked).toBe(false)
+
+    // Integration check through buildMossBotTools: 2nd identical read short-circuits cleanly; write resets cache.
+    const dispatcher = createBuiltinMainDispatcher()
+    const runInRenderer = vi.fn(async () => ({ ok: true, content: '{}' }))
+    let activeTurnId: string | null = 'msg-a'
+    const bundle = buildMossBotTools({
+      dispatcher,
+      threadId: 'th_main',
+      role: 'concierge',
+      getTurnId: () => activeTurnId,
+      getPermissionMode: () => 'auto',
+      runInRenderer,
+      onBoardChanged: vi.fn(),
+      onMemoryChanged: vi.fn(),
+    })
+    const ctx = () => ({ toolCallId: 'dedup-1', signal: new AbortController().signal, sendUpdate: () => undefined })
+    const listSkills = bundle.tools.find((t) => t.name === 'moss_bot_skill_list')!
+    const upsertSticky = bundle.tools.find((t) => t.name === 'moss_bot_sticky_upsert')!
+
+    const first = JSON.parse(String(await listSkills.execute({}, ctx()))) as { skills?: unknown[] }
+    expect(Array.isArray(first.skills)).toBe(true)
+    const second = (await listSkills.execute({}, ctx())) as { content: string; isError?: boolean }
+    expect(second.isError).toBe(false)
+    expect(JSON.parse(second.content)).toMatchObject({ ok: false, deduplicated: true })
+
+    await upsertSticky.execute({ kind: 'note', title: '触发失效' }, ctx())
+    const afterMutation = JSON.parse(String(await listSkills.execute({}, ctx()))) as { skills?: unknown[] }
+    expect(Array.isArray(afterMutation.skills)).toBe(true)
+
+    activeTurnId = 'msg-b'
+    const newTurn = JSON.parse(String(await listSkills.execute({}, ctx()))) as { skills?: unknown[] }
+    expect(Array.isArray(newTurn.skills)).toBe(true)
+
+    // Approval-paused timeout controller: pauses during approval, handles overlaps, never resurrects after clear().
+    vi.useFakeTimers()
+    try {
+      const onTimeout = vi.fn()
+      const ctrl = createTurnTimeoutController(1000, onTimeout)
+      vi.advanceTimersByTime(400)
+      const resumeA = ctrl.pause()
+      const resumeB = ctrl.pause()
+      expect(ctrl.paused).toBe(true)
+      vi.advanceTimersByTime(5000)
+      expect(onTimeout).not.toHaveBeenCalled()
+      resumeA()
+      expect(ctrl.paused).toBe(true)
+      resumeA()
+      expect(ctrl.paused).toBe(true)
+      vi.advanceTimersByTime(5000)
+      expect(onTimeout).not.toHaveBeenCalled()
+      resumeB()
+      expect(ctrl.paused).toBe(false)
+      vi.advanceTimersByTime(599)
+      expect(onTimeout).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(1)
+      expect(onTimeout).toHaveBeenCalledOnce()
+
+      const clearedTimeout = vi.fn()
+      const ctrl2 = createTurnTimeoutController(1000, clearedTimeout)
+      const resumeCleared = ctrl2.pause()
+      ctrl2.clear()
+      resumeCleared()
+      vi.advanceTimersByTime(5000)
+      expect(clearedTimeout).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+
+    expect(formatTurnTimeoutMessage(4, '扫描远端模型')).toContain('停在第 4 步「扫描远端模型」')
+    expect(formatTurnTimeoutMessage(4, '扫描远端模型')).toContain('重试上一句')
+    expect(formatTurnTimeoutMessage(0)).toContain('本轮回复超时')
+
+    // Offline remote host prompt guidance & accurate SSH/remote bundle error classification (#150).
+    expect(prompt).toContain('online: false')
+    expect(prompt).toContain('Connection closed')
+    expect(
+      describeRemoteBundleError({
+        hostName: 'Colab L4',
+        bundleName: 'MOSS-Image SFT INT8',
+        scanError: new Error('Connection closed by port 22'),
+        isFileBundle: true,
+        isLocalOrShared: false,
+      }),
+    ).toContain('无法连接远端主机「Colab L4」')
+    expect(
+      describeRemoteBundleError({
+        hostName: 'Colab L4',
+        bundleName: 'MOSS-Image SFT INT8',
+        isFileBundle: true,
+        isLocalOrShared: false,
+      }),
+    ).toContain('尚未安装「MOSS-Image SFT INT8」')
+    expect(
+      describeRemoteBundleError({
+        hostName: 'Colab L4',
+        bundleName: '本地导入权重',
+        isFileBundle: true,
+        isLocalOrShared: true,
+      }),
+    ).toContain('只能在这台电脑上运行')
   })
 })

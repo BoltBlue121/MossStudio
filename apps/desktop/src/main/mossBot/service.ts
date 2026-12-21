@@ -105,6 +105,80 @@ export function createTextDeltaFilter(): {
   }
 }
 
+export interface TurnTimeoutController {
+  readonly paused: boolean
+  readonly remainingMs: number
+  pause: () => () => void
+  clear: () => void
+}
+
+/**
+ * Turn countdown that pauses cleanly while waiting on human approval cards
+ * and refuses to resurrect after clear/finish/abort.
+ */
+export function createTurnTimeoutController(timeoutMs: number, onTimeout: () => void): TurnTimeoutController {
+  let remainingMs = Math.max(0, timeoutMs)
+  let startedAt = Date.now()
+  let pauseCount = 0
+  let cleared = false
+  let timer: ReturnType<typeof setTimeout> | null = null
+
+  const schedule = (): void => {
+    if (cleared || pauseCount > 0 || timer) return
+    startedAt = Date.now()
+    timer = setTimeout(() => {
+      timer = null
+      if (cleared || pauseCount > 0) return
+      remainingMs = 0
+      cleared = true
+      onTimeout()
+    }, remainingMs)
+    timer.unref?.()
+  }
+
+  schedule()
+
+  return {
+    get paused(): boolean {
+      return pauseCount > 0
+    },
+    get remainingMs(): number {
+      if (cleared || pauseCount > 0 || !timer) return remainingMs
+      return Math.max(0, remainingMs - (Date.now() - startedAt))
+    },
+    pause(): () => void {
+      if (cleared) return () => undefined
+      if (pauseCount === 0 && timer) {
+        remainingMs = Math.max(0, remainingMs - (Date.now() - startedAt))
+        clearTimeout(timer)
+        timer = null
+      }
+      pauseCount += 1
+      let released = false
+      return () => {
+        if (released) return
+        released = true
+        pauseCount = Math.max(0, pauseCount - 1)
+        if (!cleared && pauseCount === 0) schedule()
+      }
+    },
+    clear(): void {
+      cleared = true
+      if (timer) {
+        clearTimeout(timer)
+        timer = null
+      }
+    },
+  }
+}
+
+export function formatTurnTimeoutMessage(toolCount: number, lastToolLabel?: string): string {
+  if (lastToolLabel && toolCount > 0) {
+    return `本轮回复超时（停在第 ${toolCount} 步「${lastToolLabel}」），已自动停止；你可以点击下方「重试上一句」或直接补充说明。`
+  }
+  return '本轮回复超时，已自动停止；你可以点击下方「重试上一句」或直接补充说明。'
+}
+
 interface ActiveTurn {
   messageId: string
   promptId: string | null
@@ -113,8 +187,9 @@ interface ActiveTurn {
   text: string
   deltaFilter: ReturnType<typeof createTextDeltaFilter>
   tools: MossBotToolStep[]
+  lastToolLabel?: string
   refs: MossBotCardRef[]
-  timer: ReturnType<typeof setTimeout>
+  timeout: TurnTimeoutController
   finished: boolean
   onFinish?: (msg: MossBotMessage) => void
 }
@@ -235,7 +310,7 @@ function finishTurn(
   const turn = slot.activeTurn
   if (!turn || turn.finished) return
   turn.finished = true
-  clearTimeout(turn.timer)
+  turn.timeout.clear()
   slot.activeTurn = null
   if (outcome.settled !== undefined) slot.settled = outcome.settled
 
@@ -375,9 +450,18 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
         const current = sessions.get(thread.id)
         return boardId ?? current?.activeTurn?.turnBoardId ?? current?.lastTurnBoardId ?? listBoards().activeBoardId
       },
+      getTurnId: () => sessions.get(thread.id)?.activeTurn?.messageId ?? null,
       getPermissionMode: getMossBotPermissionMode,
       getSelfEditEnabled: getMossBotSelfEditEnabled,
       getSelfEditGeneration: getMossBotSelfEditGeneration,
+      requestApproval: async (info, signal) => {
+        const resume = sessions.get(thread.id)?.activeTurn?.timeout.pause()
+        try {
+          return await capabilityApprovalQueue.requestApproval(info, signal)
+        } finally {
+          resume?.()
+        }
+      },
       runInRenderer: boundRendererRunner,
       onBoardChanged: (board, boards) => pushMossBotEvent({ kind: 'board-updated', board, boards }),
       onMemoryChanged: (memory) => pushMossBotEvent({ kind: 'memory-updated', memory }),
@@ -470,6 +554,7 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
           startedAt: new Date().toISOString(),
         }
         turn.tools.push(step)
+        turn.lastToolLabel = step.label
         pushMossBotEvent({ kind: 'tool-step', threadId: thread.id, messageId: turn.messageId, step: { ...step } })
       },
       onToolEnd: (callId, _toolName, isError) => {
@@ -705,15 +790,15 @@ async function startTurn(
   updateMossBotThread(threadId, { status: 'running', lastError: undefined })
 
   slot.settled = false
-  const timer = setTimeout(() => {
-    void slot.client?.abort()
-    finishTurn(slot, { status: 'error', errorMessage: '本轮回复超时，已自动停止', settled: false })
-    void releaseSlot(slot)
-  }, TURN_TIMEOUT_MS)
-  timer.unref?.()
-
   const turnBoardId = opts?.boardId ?? listBoards().activeBoardId
   slot.lastTurnBoardId = turnBoardId
+  const timeout = createTurnTimeoutController(TURN_TIMEOUT_MS, () => {
+    const active = slot.activeTurn
+    const errMsg = formatTurnTimeoutMessage(active?.tools.length ?? 0, active?.lastToolLabel)
+    void slot.client?.abort()
+    finishTurn(slot, { status: 'error', errorMessage: errMsg, settled: false })
+    void releaseSlot(slot)
+  })
   const turn: ActiveTurn = {
     messageId: assistantId,
     promptId: null,
@@ -723,7 +808,7 @@ async function startTurn(
     deltaFilter: createTextDeltaFilter(),
     tools: [],
     refs: [],
-    timer,
+    timeout,
     finished: false,
     onFinish: opts?.onFinish,
   }

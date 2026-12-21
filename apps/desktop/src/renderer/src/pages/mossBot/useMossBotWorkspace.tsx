@@ -385,12 +385,14 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
   }, [enabled])
 
   const sendMessage = useCallback(
-    async ({ message, steer }: { message: string; steer: boolean }): Promise<void> => {
+    async ({ message, steer, keepComposer }: { message: string; steer: boolean; keepComposer?: boolean }): Promise<void> => {
       const prevDraft = draft
       const prevAttachments = attachments
-      const attachmentPaths = prevAttachments.map((item) => item.path)
-      setDraft('')
-      setAttachments([])
+      const attachmentPaths = keepComposer ? [] : prevAttachments.map((item) => item.path)
+      if (!keepComposer) {
+        setDraft('')
+        setAttachments([])
+      }
       try {
         await call(Ipc.mossBotSend, {
           threadId: activeThreadId,
@@ -399,8 +401,10 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
           ...(steer ? { steer: true } : {}),
         })
       } catch (error) {
-        setDraft((current) => (current.trim() ? current : prevDraft))
-        setAttachments((current) => (current.length ? current : prevAttachments))
+        if (!keepComposer) {
+          setDraft((current) => (current.trim() ? current : prevDraft))
+          setAttachments((current) => (current.length ? current : prevAttachments))
+        }
         toast.push(error instanceof Error ? error.message : String(error), 'error')
       }
     },

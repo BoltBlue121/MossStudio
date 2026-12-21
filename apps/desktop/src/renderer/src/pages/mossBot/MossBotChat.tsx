@@ -48,10 +48,24 @@ import { ApprovalDock } from '../studio/assistant/ApprovalDock'
 import type { PendingApproval } from '../studio/assistant/collabClient'
 
 const QUICK_PROMPTS = [
-  '帮我把一个新点子拆成几张灵感便利贴和画面配方卡',
-  '看看当前创作画板和作品库里有什么，给我整理一份清单',
-  '记住我偏爱的画风与常用尺寸，并整理到长期记忆里',
+  '帮我构思一张新画面：先对齐主体、画风和画幅，再上画板出图',
+  '看看当前画板与已装模型/LoRA，推荐最适合的出图参数',
+  '按 2MP 横图（1728×1152）出图，先给我 2–3 个构图方向选',
+  '帮我接入一台远端 GPU 机器（只贴 ssh 地址，自动配置引擎和模型）',
 ]
+
+const CLARIFY_REPLY_RE = /[？?]|哪一种|确认/
+
+/** Deterministic contextual next-step chips for the latest completed `th_main` assistant turn. */
+export function deriveFollowUpChips(message: MossBotMessage): string[] {
+  if (message.tools?.some((step) => step.name === 'studio__runs__generate')) {
+    return ['看图审片并给改进建议', '改成 2MP 横图（1728×1152）重抽一版', '把满意的成品做 1.5× 高清放大']
+  }
+  if (message.tools?.some((step) => step.status === 'error') || CLARIFY_REPLY_RE.test(message.text)) {
+    return ['用当前已装模型先画一版', '查看当前可用的模型与 LoRA']
+  }
+  return []
+}
 
 const MAINTENANCE_QUICK_PROMPTS = [
   '盘点当前分层记忆，把重复或过时的经验整理归并',
@@ -139,7 +153,7 @@ export interface MossBotChatProps {
   resolvingApprovals: ReadonlySet<string>
   onDraftChange: (value: string) => void
   onSelectThread: (threadId: string) => void
-  onSend: (options: { message: string; steer: boolean }) => Promise<void>
+  onSend: (options: { message: string; steer: boolean; keepComposer?: boolean }) => Promise<void>
   onStop: () => Promise<void>
   onReset: () => Promise<void>
   onPickAttachment: () => Promise<void>
@@ -185,6 +199,7 @@ export function MossBotChat({
   onResolveApproval,
 }: MossBotChatProps): React.JSX.Element {
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const composerRef = useRef<HTMLTextAreaElement | null>(null)
   const [confirmReset, setConfirmReset] = useState(false)
   const [confirmSelfEdit, setConfirmSelfEdit] = useState(false)
   const [submittingThreads, setSubmittingThreads] = useState<ReadonlySet<string>>(new Set())
@@ -205,13 +220,13 @@ export function MossBotChat({
     el.scrollTop = el.scrollHeight
   }, [messages.length, lastTextLength])
 
-  const submit = async (): Promise<void> => {
-    const text = draft.trim()
-    if (!text || submitting) return
+  const sendText = async (text: string, steer: boolean, keepComposer = false): Promise<void> => {
+    const trimmed = text.trim()
+    if (!trimmed || submitting) return
     const targetThreadId = activeThreadId
     setSubmittingThreads((prev) => new Set(prev).add(targetThreadId))
     try {
-      await onSend({ message: text, steer: Boolean(running) })
+      await onSend({ message: trimmed, steer, ...(keepComposer ? { keepComposer: true } : {}) })
     } finally {
       setSubmittingThreads((prev) => {
         const next = new Set(prev)
@@ -219,6 +234,15 @@ export function MossBotChat({
         return next
       })
     }
+  }
+
+  const submit = async (): Promise<void> => {
+    await sendText(draft, Boolean(running))
+  }
+
+  const fillComposer = (text: string): void => {
+    onDraftChange(text)
+    requestAnimationFrame(() => composerRef.current?.focus())
   }
 
   const runtimeDot = !runtime.ompFound || !runtime.providerId ? 'warn' : runtime.error ? 'error' : 'ok'
@@ -440,7 +464,7 @@ export function MossBotChat({
                   <button
                     key={sample}
                     type="button"
-                    onClick={() => onDraftChange(sample)}
+                    onClick={() => fillComposer(sample)}
                     className="rounded-lg bg-surface px-3 py-2 text-left text-caption text-ink-2 transition-colors hover:bg-well hover:text-ink"
                   >
                     {sample}
@@ -450,8 +474,21 @@ export function MossBotChat({
             ) : null}
           </div>
         ) : (
-          messages.map((message) => {
+          messages.map((message, index) => {
             const isUser = message.role === 'user'
+            const isLatest = index === messages.length - 1
+            const isLatestAssistant = !isUser && isLatest
+            const runningStep =
+              isLatestAssistant && running ? [...(message.tools ?? [])].reverse().find((s) => s.status === 'running') : null
+            const waitingApproval = isLatestAssistant && running && pendingApprovals.length > 0 ? pendingApprovals[0]! : null
+            const prevUserText =
+              isLatestAssistant && message.error ? ([...messages.slice(0, index)].reverse().find((m) => m.role === 'user')?.text ?? '') : ''
+            const followUpChips =
+              isLatestAssistant && !running && !message.error && !isWorker && !isMaintenance ? deriveFollowUpChips(message) : []
+            const chipToneClass =
+              width === undefined
+                ? 'bg-surface text-ink-2 hover:bg-raised hover:text-ink'
+                : 'bg-well text-ink-2 hover:bg-raised hover:text-ink'
             return (
               <div
                 key={message.id}
@@ -480,8 +517,26 @@ export function MossBotChat({
                   <p className="selectable whitespace-pre-wrap text-ui text-ink [overflow-wrap:anywhere]">{message.text}</p>
                 ) : message.text ? (
                   <MarkdownBody {...safeReplyImages}>{message.text}</MarkdownBody>
+                ) : waitingApproval ? (
+                  <div data-moss-bot-approval-wait className="flex items-center gap-1.5 text-caption text-ink">
+                    <Shield className="size-3.5 shrink-0 text-warn" strokeWidth={1.6} aria-hidden="true" />
+                    <span className="min-w-0 [overflow-wrap:anywhere]">等待你在下方确认卡片批准「{waitingApproval.title}」</span>
+                  </div>
                 ) : running ? (
-                  <LoadingRow label="正在思考…" className="py-0" />
+                  <LoadingRow
+                    label={runningStep ? `正在执行第 ${message.tools?.length ?? 1} 步 · ${runningStep.label}…` : '正在思考…'}
+                    className="py-0"
+                  />
+                ) : null}
+
+                {waitingApproval && message.text ? (
+                  <div
+                    data-moss-bot-approval-wait
+                    className="flex items-center gap-1.5 rounded-lg bg-warn-soft px-2 py-1 text-caption text-ink"
+                  >
+                    <Shield className="size-3.5 shrink-0 text-warn" strokeWidth={1.6} aria-hidden="true" />
+                    <span className="min-w-0 [overflow-wrap:anywhere]">等待你在下方确认卡片批准「{waitingApproval.title}」</span>
+                  </div>
                 ) : null}
 
                 {!isUser && message.refs?.length ? (
@@ -497,6 +552,41 @@ export function MossBotChat({
                         )}
                         <span className="max-w-[160px] truncate">{ref.title}</span>
                       </Button>
+                    ))}
+                  </div>
+                ) : null}
+
+                {isLatestAssistant && message.error && !running && !isWorker ? (
+                  <div data-moss-bot-recovery className="mt-1 flex flex-wrap items-center gap-1.5">
+                    {prevUserText ? (
+                      <Button
+                        size="xs"
+                        tone="secondary"
+                        data-moss-bot-retry
+                        disabled={!ready || submitting}
+                        onClick={() => void sendText(prevUserText, false, true)}
+                      >
+                        <RotateCcw className="size-3.5" strokeWidth={1.6} />
+                        重试上一句
+                      </Button>
+                    ) : null}
+                    <Button size="xs" tone="ghost" data-moss-bot-clarify onClick={() => composerRef.current?.focus()}>
+                      补充说明
+                    </Button>
+                  </div>
+                ) : null}
+
+                {followUpChips.length > 0 ? (
+                  <div data-moss-bot-followups className="mt-1 flex flex-wrap gap-1.5">
+                    {followUpChips.map((chip) => (
+                      <button
+                        key={chip}
+                        type="button"
+                        onClick={() => fillComposer(chip)}
+                        className={cn('rounded-lg px-2.5 py-1 text-left text-caption transition-colors', chipToneClass)}
+                      >
+                        {chip}
+                      </button>
                     ))}
                   </div>
                 ) : null}
@@ -546,6 +636,7 @@ export function MossBotChat({
 
         <div className="flex flex-col gap-2 rounded-xl bg-raised p-2">
           <Textarea
+            ref={composerRef}
             aria-label="发给 Moss Bot 的消息"
             rows={2}
             value={draft}

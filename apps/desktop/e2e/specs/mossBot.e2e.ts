@@ -347,6 +347,16 @@ describe('Moss Bot unified three-column board and dialogue', () => {
       window.__mock.state.mossBot.nextReply = {
         text: '已经为你补充了一张光影配方便利贴。\n\n![tracker](https://evil.invalid/pixel.png)',
         createCard: { id: 'sticky-light', kind: 'prompt', title: '夕阳光影配方', summary: 'golden hour rim light' },
+        tools: [
+          {
+            id: 'tool-gen-1',
+            name: 'studio__runs__generate',
+            label: '生成画面',
+            status: 'ok',
+            startedAt: '2026-12-21T00:00:00.000Z',
+            durationMs: 900,
+          },
+        ],
       }
     })
     const composer = page.getByLabel('发给 Moss Bot 的消息')
@@ -355,6 +365,42 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     await expect.poll(() => page.locator('[data-moss-bot-messages]').textContent()).toContain('已经为你补充了一张光影配方便利贴。')
     expect(await page.locator('[data-moss-bot-messages] img[src*="evil.invalid"]').count()).toBe(0)
     await expect.poll(() => page.locator('article[data-sticky-card="sticky-light"]').count()).toBe(1)
+
+    // Contextual 1-click follow-up guidance chips fill composer without auto-sending.
+    const followUps = page.locator('[data-moss-bot-followups]')
+    await followUps.waitFor()
+    expect(await followUps.textContent()).toContain('看图审片并给改进建议')
+    expect(await followUps.textContent()).toContain('改成 2MP 横图（1728×1152）重抽一版')
+    await followUps.getByRole('button', { name: '看图审片并给改进建议' }).click()
+    await expect.poll(() => composer.inputValue()).toBe('看图审片并给改进建议')
+
+    // Errored turn shows 1-click recovery strip (`重试上一句` preserves unsent composer draft; `补充说明` focuses composer).
+    await page.evaluate(() => {
+      window.__mock.state.mossBot.nextReply = {
+        text: '执行失败：本轮回复超时（停在第 4 步「扫描远端模型」），已自动停止；你可以点击下方「重试上一句」或直接补充说明。',
+        error: true,
+      }
+    })
+    await composer.fill('用 yume 画一张横图')
+    await page.locator('[data-moss-bot-send]').click()
+    const recovery = page.locator('[data-moss-bot-recovery]')
+    await recovery.waitFor()
+    await recovery.locator('[data-moss-bot-clarify]').click()
+    await expect.poll(() => composer.evaluate((el) => document.activeElement === el)).toBe(true)
+    await composer.fill('先别删我这段草稿')
+    await page.evaluate(() => {
+      window.__mock.state.mossBot.nextReply = {
+        text: '未找到名为 yume 的模型或 LoRA，请问要如何继续？',
+      }
+    })
+    await recovery.locator('[data-moss-bot-retry]').click()
+    await expect
+      .poll(() => app.calls('moss-bot:send').then((c) => (c.at(-1) as { message?: string } | undefined)?.message))
+      .toBe('用 yume 画一张横图')
+    expect(await composer.inputValue()).toBe('先别删我这段草稿')
+    await expect.poll(() => page.locator('[data-moss-bot-messages]').textContent()).toContain('未找到名为 yume 的模型或 LoRA')
+    await expect.poll(() => page.locator('[data-moss-bot-followups]').textContent()).toContain('用当前已装模型先画一版')
+    await composer.fill('')
 
     // Header de-duplication: duplicate 技能/记忆 buttons removed from chat header (they live on top peeking rail).
     expect(await page.locator('[data-moss-bot-skills-btn]').count()).toBe(0)
@@ -460,6 +506,14 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     await page.getByRole('menuitem', { name: /逐步确认/ }).click()
     await expect.poll(() => app.calls('moss-bot:permission-set').then((c) => c.at(-1))).toEqual({ mode: 'confirm' })
     await expect.poll(() => page.locator('[data-moss-bot-permission-picker]').textContent()).toContain('确认')
+
+    // Clearing the conversation reveals the upgraded starter guidance prompts.
+    await page.locator('[data-moss-bot-reset-btn]').click()
+    await page.getByRole('dialog', { name: '清空 Moss Bot 对话？' }).getByRole('button', { name: '清空对话' }).click()
+    await expect.poll(() => page.locator('[data-moss-bot-messages]').textContent()).toContain('帮我构思一张新画面')
+    const emptyMsgText = await page.locator('[data-moss-bot-messages]').textContent()
+    expect(emptyMsgText).toContain('2MP 横图（1728×1152）')
+    expect(emptyMsgText).toContain('接入一台远端 GPU 机器')
   })
 
   it('shows moss-bot approvals inline without calling agent-hub when externalAgentsEnabled is false', async () => {
@@ -625,6 +679,28 @@ describe('Moss Bot visual rules', () => {
         await settle(page, 80)
         await expectVisualRules(page, `moss-bot permission popover · ${theme} · ${size.width}x${size.height}`)
         await page.keyboard.press('Escape')
+
+        // Audit errored recovery strip and contextual follow-up chips in both themes.
+        await page.evaluate(() => {
+          window.__mock.state.mossBot.nextReply = {
+            text: '执行失败：本轮回复超时（停在第 4 步「扫描远端模型」），已自动停止；你可以点击下方「重试上一句」或直接补充说明。',
+            error: true,
+          }
+        })
+        await page.getByLabel('发给 Moss Bot 的消息').fill('检查超时恢复样式')
+        await page.locator('[data-moss-bot-send]').click()
+        await page.locator('[data-moss-bot-recovery]').waitFor()
+        await settle(page, 80)
+        await expectVisualRules(page, `moss-bot recovery strip · ${theme} · ${size.width}x${size.height}`)
+        await page.evaluate(() => {
+          window.__mock.state.mossBot.nextReply = {
+            text: '未找到名为 yume 的模型或 LoRA，请问要如何继续？',
+          }
+        })
+        await page.locator('[data-moss-bot-retry]').click()
+        await page.locator('[data-moss-bot-followups]').waitFor()
+        await settle(page, 80)
+        await expectVisualRules(page, `moss-bot followup chips · ${theme} · ${size.width}x${size.height}`)
       }
     })
   }

@@ -50,7 +50,7 @@ export interface MockMossBotState {
   bookmarks: MossBotBookmarksState
   events: MossBotEventEnvelope[]
   /** Optional canned assistant reply when the UI invokes `moss-bot:send`. */
-  nextReply?: { text: string; createCard?: Partial<MossBotStickyCard> }
+  nextReply?: { text: string; createCard?: Partial<MossBotStickyCard>; error?: boolean; tools?: MossBotMessage['tools'] }
 }
 
 export function mossBotStateFixture(patch: Partial<MockMossBotState> = {}): MockMossBotState {
@@ -477,7 +477,7 @@ export function addMossBotHandlers(
       const assistantId = `msg-a-${mb.seq + 1}`
       const replyText = replySpec?.text ?? `已收到：${input.message}`
       const refs: MossBotMessage['refs'] = []
-      const tools: MossBotMessage['tools'] = []
+      const tools: MossBotMessage['tools'] = [...(replySpec?.tools ?? [])]
 
       if (replySpec?.createCard) {
         const board = activeBoardOf(mb)
@@ -519,6 +519,7 @@ export function addMossBotHandlers(
         ...(tools.length ? { tools } : {}),
         ...(refs.length ? { refs } : {}),
         durationMs: 1200,
+        ...(replySpec?.error ? { error: true } : {}),
       }
       mb.messages[threadId] = [...(mb.messages[threadId] ?? []), assistantMsg]
       push(context, { kind: 'message-done', threadId, message: assistantMsg })
