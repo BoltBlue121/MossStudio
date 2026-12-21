@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -7,6 +7,7 @@ import type { JobParams, TrainingHost } from '@shared/types'
 import { useTempDir } from '@test/helpers/tempDir'
 
 const spawn = vi.hoisted(() => vi.fn())
+const scpFrom = vi.hoisted(() => vi.fn())
 const sshExec = vi.hoisted(() => vi.fn())
 const sshWriteFile = vi.hoisted(() => vi.fn())
 vi.mock('node:child_process', async (importOriginal) => {
@@ -16,6 +17,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 vi.mock('@main/services/ssh', () => ({
   posixQuote: (value: string) => `'${value}'`,
   remoteAbsolute: async (_host: TrainingHost, path: string) => path.replace(/^~\//, '/home/me/'),
+  scpFrom,
   sshArgs: (_host: TrainingHost, command: string) => [command],
   sshCommand: () => 'ssh',
   sshEnv: () => ({}),
@@ -107,6 +109,11 @@ beforeEach(async () => {
     })
     return child
   })
+  const validPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])
+  scpFrom.mockReset().mockImplementation(async (_host: TrainingHost, _remotePath: string, localPath: string) => {
+    writeFileSync(localPath, validPng)
+    return { code: 0, stdout: '', stderr: '', timedOut: false }
+  })
   sshExec.mockReset().mockResolvedValue({ code: 0, stdout: '', stderr: '', timedOut: false })
   sshWriteFile.mockReset().mockResolvedValue(undefined)
   remote = await import('@main/services/remoteEngine')
@@ -193,7 +200,11 @@ describe('runRemoteEngineJob', () => {
     expect(events.find((event) => event['type'] === 'result')).toMatchObject({
       images: [{ path: localOutput, width: 1536, height: 1152, seed: 3 }],
     })
-    expect(readFileSync(localOutput, 'utf8')).toBe('PNGDATA')
+    expect(
+      readFileSync(localOutput)
+        .subarray(0, 8)
+        .equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+    ).toBe(true)
     expect(sshExec).toHaveBeenCalledWith(host, "rm -rf '/opt/engine/tmp/inputs-job-9'", 30_000)
     // The job's hello is remembered: asking for the host's features needs no extra SSH round.
     sshExec.mockClear()
@@ -319,6 +330,45 @@ describe('runRemoteEngineJob: the session ends with the job', () => {
     expect(await run('job-s2')).toBe(1)
     expect(child.requests.at(-1)).toMatchObject({ method: 'shutdown' })
     await vi.waitFor(() => expect(child.closed).toBe(true))
+  })
+
+  it('transfers >4 MB PNGs intact via scpFrom and rejects corrupt non-PNG bytes', async () => {
+    const bigPng = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(4 * 1024 * 1024 + 123, 0xab)])
+    scpFrom.mockImplementationOnce(async (_host: TrainingHost, _remotePath: string, localPath: string) => {
+      writeFileSync(localPath, bigPng)
+      return { code: 0, stdout: '', stderr: '', timedOut: false }
+    })
+    const okOut = join(dir(), 'big-output.png')
+    expect(
+      await new Promise<number>((resolve) => {
+        void remote.runRemoteEngineJob(
+          host,
+          { model: '/m', output: '/o.png', localOutput: okOut, mode: 'balanced', tier: 'turbo', jobId: 'job-big', params },
+          { event: () => undefined, stderr: () => undefined, done: resolve },
+        )
+      }),
+    ).toBe(0)
+    expect(scpFrom).toHaveBeenCalledTimes(1)
+    expect(sshExec.mock.calls.some((call) => String(call[1]).includes('base64'))).toBe(false)
+    expect(readFileSync(okOut).equals(bigPng)).toBe(true)
+
+    const badOut = join(dir(), 'corrupt-output.png')
+    const events: Array<Record<string, unknown>> = []
+    scpFrom.mockImplementationOnce(async (_host: TrainingHost, _remotePath: string, localPath: string) => {
+      writeFileSync(localPath, Buffer.from('not-a-png-truncated'))
+      return { code: 0, stdout: '', stderr: '', timedOut: false }
+    })
+    expect(
+      await new Promise<number>((resolve) => {
+        void remote.runRemoteEngineJob(
+          host,
+          { model: '/m', output: '/o.png', localOutput: badOut, mode: 'balanced', tier: 'turbo', jobId: 'job-bad', params },
+          { event: (ev) => events.push(ev), stderr: () => undefined, done: resolve },
+        )
+      }),
+    ).toBe(1)
+    expect(events.some((ev) => ev['type'] === 'error' && ev['code'] === 'E_REMOTE_OUTPUT')).toBe(true)
+    expect(existsSync(badOut)).toBe(false)
   })
 
   it('kills the session when the moss-server does not exit in time', async () => {

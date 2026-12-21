@@ -1,13 +1,39 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import { dirname, extname } from 'node:path'
 import type { JobParams, RemoteCudaProbe, RemoteEngineInfo, TrainingHost } from '@shared/types'
 import { decodeEngineHello, ENGINE_PROTOCOL_VERSION, protocolCompatible, type EngineHello } from '@shared/engineProtocol'
 import { buildGenerateParams, jobInputFiles, outputSizeOf, rewriteJobInputPaths } from './generateParams'
 import { LineSplitter } from './parsers'
-import { posixQuote, remoteAbsolute, sshArgs, sshCommand, sshExec, sshEnv, sshWriteFile } from './ssh'
+import { posixQuote, remoteAbsolute, scpFrom, sshArgs, sshCommand, sshExec, sshEnv, sshWriteFile } from './ssh'
 import { probeRemoteCuda } from './remoteCuda'
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+
+async function downloadRemotePng(host: TrainingHost, remoteOutput: string, localOutput: string): Promise<void> {
+  await mkdir(dirname(localOutput), { recursive: true })
+  const tempPath = `${localOutput}.${randomUUID().slice(0, 8)}.tmp`
+  try {
+    // Use scp instead of base64 over stdout so high-res (>3 MB) PNGs are never truncated by run()'s stdout cap.
+    const transferred = await scpFrom(host, remoteOutput, tempPath, 180_000)
+    if (transferred.code !== 0) throw new Error(transferred.stderr.trim() || '读取远端输出失败')
+    const handle = await open(tempPath, 'r')
+    try {
+      const header = Buffer.alloc(PNG_SIGNATURE.length)
+      const { bytesRead } = await handle.read(header, 0, PNG_SIGNATURE.length, 0)
+      if (bytesRead !== PNG_SIGNATURE.length || !header.equals(PNG_SIGNATURE)) {
+        throw new Error('远端输出的图片文件不完整或已损坏')
+      }
+    } finally {
+      await handle.close()
+    }
+    await rename(tempPath, localOutput)
+  } catch (error) {
+    await rm(tempPath, { force: true }).catch(() => undefined)
+    throw error
+  }
+}
 
 export interface RemoteEngineSink {
   event: (payload: Record<string, unknown>) => void
@@ -355,11 +381,7 @@ export async function runRemoteEngineJob(host: TrainingHost, opts: RemoteEngineO
         if (status === 'ok') {
           void (async () => {
             try {
-              // base64 keeps the first remote implementation independent of scp banner/quoting.
-              const b64 = await sshExec(host, `base64 < ${posixQuote(remoteOutput)}`, 120_000)
-              if (b64.code !== 0) throw new Error(b64.stderr.trim() || '读取远端输出失败')
-              await mkdir(dirname(opts.localOutput), { recursive: true })
-              await writeFile(opts.localOutput, Buffer.from(b64.stdout.replace(/\s/g, ''), 'base64'))
+              await downloadRemotePng(host, remoteOutput, opts.localOutput)
               const size = outputSizeOf(opts.params)
               sink.event({
                 type: 'result',
