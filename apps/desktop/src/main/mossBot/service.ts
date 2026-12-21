@@ -6,6 +6,7 @@ import type { AiToolCall, AiToolResult } from '@shared/ai'
 import type {
   MossBotAttachment,
   MossBotCardRef,
+  MossBotContextRef,
   MossBotMessage,
   MossBotPermissionMode,
   MossBotRuntimeInfo,
@@ -187,6 +188,26 @@ export function formatTurnTimeoutMessage(toolCount: number, lastToolLabel?: stri
     return `本轮回复超时（停在第 ${toolCount} 步「${lastToolLabel}」），已自动停止；你可以点击下方「重试上一句」或直接补充说明。`
   }
   return '本轮回复超时，已自动停止；你可以点击下方「重试上一句」或直接补充说明。'
+}
+
+function sanitizeContextTag(raw: string): string {
+  return raw.replace(/<\/?attached_context>/gi, (match) => match.replace('<', '＜').replace('>', '＞'))
+}
+
+/**
+ * Wrap structured composer references into a sanitized `<attached_context>` block
+ * sent only to OMP so user chat bubbles remain crisp and uncluttered.
+ */
+export function buildOmpPromptWithContext(message: string, contextRefs?: readonly MossBotContextRef[]): string {
+  const trimmed = message.trim()
+  if (!contextRefs?.length) return trimmed
+  const blocks = contextRefs.map((ref, idx) => {
+    const label = ref.kind === 'canvas' ? '画布卡片' : ref.kind === 'sticky' ? '便利贴' : '顶端书签'
+    const subtitle = ref.subtitle ? ` (${sanitizeContextTag(ref.subtitle)})` : ''
+    return `### 引用 ${idx + 1} [${label}] ${sanitizeContextTag(ref.title)}${subtitle} (id: ${sanitizeContextTag(ref.targetId)})\n${sanitizeContextTag(ref.payload)}`
+  })
+  const header = trimmed || '请结合以下引用的上下文回复或处理。'
+  return `${header}\n\n<attached_context>\n${blocks.join('\n\n')}\n</attached_context>`
 }
 
 interface ActiveTurn {
@@ -773,13 +794,15 @@ async function startTurn(
     const turn = existingSlot.activeTurn
     const client = existingSlot.client
     if (!client) throw codedError('E_MOSS_BOT_BUSY', '引擎正在启动，请稍候')
-    await client.steer(input.message)
+    const ompMessage = buildOmpPromptWithContext(input.message, input.contextRefs)
+    await client.steer(ompMessage)
     const steerMsg: MossBotMessage = {
       id: `msg-${randomUUID().slice(0, 8)}`,
       threadId,
       role: 'user',
       text: input.message,
       createdAt: new Date().toISOString(),
+      ...(input.contextRefs?.length ? { contextRefs: input.contextRefs } : {}),
     }
     appendMossBotMessage(threadId, steerMsg)
     pushMossBotEvent({ kind: 'message-done', threadId, message: steerMsg })
@@ -808,6 +831,7 @@ async function startTurn(
     text: input.message,
     createdAt: new Date().toISOString(),
     ...(meta.length ? { attachments: meta } : {}),
+    ...(input.contextRefs?.length ? { contextRefs: input.contextRefs } : {}),
   }
   appendMossBotMessage(threadId, userMsg)
   pushMossBotEvent({ kind: 'message-done', threadId, message: userMsg })
@@ -851,7 +875,8 @@ async function startTurn(
   slot.activeTurn = turn
 
   try {
-    turn.promptId = await slot.client.prompt(input.message, { images })
+    const ompPrompt = buildOmpPromptWithContext(input.message, input.contextRefs)
+    turn.promptId = await slot.client.prompt(ompPrompt, { images })
   } catch (error) {
     const rawMsg = error instanceof Error ? error.message : String(error)
     finishTurn(slot, { status: 'error', errorMessage: `发送失败：${rawMsg}`, settled: true })

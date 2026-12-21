@@ -469,6 +469,7 @@ export function addMossBotHandlers(
         role: 'user',
         text: input.message,
         createdAt: FIXTURE_NOW,
+        ...(input.contextRefs?.length ? { contextRefs: input.contextRefs } : {}),
       }
       mb.messages[threadId] = [...(mb.messages[threadId] ?? []), userMsg]
       push(context, { kind: 'message-done', threadId, message: userMsg })

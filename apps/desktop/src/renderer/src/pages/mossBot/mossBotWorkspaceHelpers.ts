@@ -1,4 +1,6 @@
 import type {
+  MossBotBookmarkItem,
+  MossBotContextRef,
   MossBotEventEnvelope,
   MossBotPermissionMode,
   MossBotState,
@@ -246,4 +248,50 @@ export function formatCanvasSnippet(canvas: ProjectCanvas, instruction?: string)
   return [`${instruction ?? '请参考画布卡片'}「${canvas.title}」(${canvas.width}×${canvas.height})：`, desc ? `当前描述：${desc}` : '']
     .filter(Boolean)
     .join('\n')
+}
+
+export function buildStickyContextRef(card: MossBotStickyCard): MossBotContextRef {
+  const fieldPreview = (card.fields ?? [])
+    .filter((f) => f.label.trim() && f.value.trim())
+    .slice(0, 3)
+    .map((f) => `${f.label.trim()}：${f.value.trim()}`)
+    .join(' · ')
+  const preview = (card.summary.trim() || fieldPreview || card.body.trim()).slice(0, 400)
+  return {
+    id: `ctx-sticky-${card.id}`,
+    kind: 'sticky',
+    targetId: card.id,
+    title: card.title.slice(0, 200),
+    ...(card.badge?.trim() ? { subtitle: card.badge.trim().slice(0, 40) } : card.sizeHint ? { subtitle: card.sizeHint.slice(0, 40) } : {}),
+    preview,
+    payload: formatStickySnippet(card).slice(0, 16_000),
+  }
+}
+
+export function buildCanvasContextRef(canvas: ProjectCanvas): MossBotContextRef {
+  const desc = canvasDescription(canvas)
+  return {
+    id: `ctx-canvas-${canvas.id}`,
+    kind: 'canvas',
+    targetId: canvas.id,
+    title: canvas.title.slice(0, 200),
+    subtitle: `${canvas.width}×${canvas.height}`,
+    preview: (desc || '无描述').slice(0, 400),
+    payload: formatCanvasSnippet(canvas).slice(0, 16_000),
+  }
+}
+
+export function buildBookmarkContextRef(item: MossBotBookmarkItem): MossBotContextRef {
+  return {
+    id: `ctx-bookmark-${item.id}`,
+    kind: 'bookmark',
+    targetId: item.id,
+    title: item.title.slice(0, 200),
+    ...(item.dueHint ? { subtitle: item.dueHint.slice(0, 40) } : {}),
+    preview: item.detail.trim().slice(0, 400),
+    payload: [`顶端书签「${item.title}」`, item.dueHint ? `提示：${item.dueHint}` : '', item.detail.trim()]
+      .filter(Boolean)
+      .join('\n')
+      .slice(0, 16_000),
+  }
 }

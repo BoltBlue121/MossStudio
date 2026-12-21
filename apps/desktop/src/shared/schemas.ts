@@ -1136,11 +1136,32 @@ export const schemas = {
   mossBotSend: z
     .object({
       threadId: z.string().min(1).max(120).optional(),
-      message: z.string().min(1).max(40_000),
+      message: z.string().max(40_000),
       attachments: z.array(pathLike).max(8).optional(),
+      contextRefs: z
+        .array(
+          z
+            .object({
+              id: z.string().min(1).max(120),
+              kind: z.enum(['canvas', 'sticky', 'bookmark']),
+              targetId: z.string().min(1).max(160),
+              title: z.string().min(1).max(200),
+              subtitle: z.string().max(120).optional(),
+              preview: z.string().max(1200),
+              payload: z.string().max(16_000),
+            })
+            .strict(),
+        )
+        .max(12)
+        .optional(),
       steer: z.boolean().optional(),
     })
-    .strict(),
+    .strict()
+    .superRefine((val, ctx) => {
+      if (!val.message.trim() && !(val.contextRefs?.length ?? 0) && !(val.attachments?.length ?? 0)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: '消息、引用或图片不能同时为空', path: ['message'] })
+      }
+    }),
 
   mossBotStop: z
     .object({

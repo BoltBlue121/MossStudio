@@ -7,6 +7,7 @@ import type {
   MossBotBookmarkBuiltinId,
   MossBotBookmarkItem,
   MossBotCardRef,
+  MossBotContextRef,
   MossBotEventEnvelope,
   MossBotManagementPanel,
   MossBotPermissionMode,
@@ -46,13 +47,14 @@ import {
   DISTILL_PROMPT,
   PERMISSION_SHORT_LABEL,
   applyBotEvent,
+  buildBookmarkContextRef,
+  buildCanvasContextRef,
   buildQuickStickyDraft,
+  buildStickyContextRef,
   buildTemplateStickyDraft,
   cardToUpsertInput,
   diffStickyCardIds,
   findFreeStickySpot,
-  formatCanvasSnippet,
-  formatStickySnippet,
   projectBoardIdOf,
 } from './mossBotWorkspaceHelpers'
 
@@ -160,6 +162,7 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
   const [linkingFromId, setLinkingFromId] = useState<string | null>(null)
   const [draftsByThread, setDraftsByThread] = useState<Record<string, string>>({})
   const [attachmentsByThread, setAttachmentsByThread] = useState<Record<string, MossBotAttachment[]>>({})
+  const [contextRefsByThread, setContextRefsByThread] = useState<Record<string, MossBotContextRef[]>>({})
   const [pendingImportsByThread, setPendingImportsByThread] = useState<Record<string, number>>({})
   const [providerDialogOpen, setProviderDialogOpen] = useState(false)
   const [approvals, setApprovals] = useState<PendingApproval[]>([])
@@ -213,6 +216,7 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
   activeBoardIdRef.current = state?.activeBoardId
   const draft = draftsByThread[activeThreadId] ?? ''
   const attachments = useMemo(() => attachmentsByThread[activeThreadId] ?? [], [attachmentsByThread, activeThreadId])
+  const contextRefs = useMemo(() => contextRefsByThread[activeThreadId] ?? [], [contextRefsByThread, activeThreadId])
   const pendingImports = (pendingImportsByThread[activeThreadId] ?? 0) > 0
   const setDraft = useCallback(
     (next: string | ((prev: string) => string), targetThreadId?: string) => {
@@ -236,6 +240,31 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
       })
     },
     [activeThreadId],
+  )
+  const setContextRefs = useCallback(
+    (next: MossBotContextRef[] | ((prev: MossBotContextRef[]) => MossBotContextRef[]), targetThreadId?: string) => {
+      const tid = targetThreadId ?? activeThreadId
+      setContextRefsByThread((prev) => {
+        const current = prev[tid] ?? []
+        const value = typeof next === 'function' ? next(current) : next
+        return { ...prev, [tid]: value }
+      })
+    },
+    [activeThreadId],
+  )
+  const addContextRef = useCallback(
+    (ref: MossBotContextRef, instruction?: string) => {
+      setActiveThreadId('th_main')
+      setContextRefs((prev) => {
+        const exists = prev.findIndex((item) => item.kind === ref.kind && item.targetId === ref.targetId)
+        if (exists >= 0) return prev.map((item, i) => (i === exists ? ref : item))
+        return prev.length >= 12 ? [...prev.slice(1), ref] : [...prev, ref]
+      }, 'th_main')
+      if (instruction?.trim()) {
+        setDraft((prev) => (prev.trim() ? `${prev.trim()}\n${instruction.trim()}` : instruction.trim()), 'th_main')
+      }
+    },
+    [setContextRefs, setDraft],
   )
 
   // Claim `'moss-bot'` inline approval scope ONLY when the chat dock is actually visible and ready.
@@ -448,31 +477,48 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
   }, [enabled])
 
   const sendMessage = useCallback(
-    async ({ message, steer, keepComposer }: { message: string; steer: boolean; keepComposer?: boolean }): Promise<void> => {
+    async ({
+      message,
+      steer,
+      keepComposer,
+      attachments: explicitAttachments,
+      contextRefs: explicitContextRefs,
+    }: {
+      message: string
+      steer: boolean
+      keepComposer?: boolean
+      attachments?: string[]
+      contextRefs?: MossBotContextRef[]
+    }): Promise<void> => {
       const tid = activeThreadId
       const prevDraft = draftsByThread[tid] ?? ''
       const prevAttachments = attachmentsByThread[tid] ?? []
-      const attachmentPaths = keepComposer ? [] : prevAttachments.map((item) => item.path)
+      const prevContextRefs = contextRefsByThread[tid] ?? []
+      const attachmentPaths = explicitAttachments ?? (keepComposer ? [] : prevAttachments.map((item) => item.path))
+      const refsToSend = explicitContextRefs ?? (keepComposer ? [] : prevContextRefs)
       if (!keepComposer) {
         setDraft('', tid)
         setAttachments([], tid)
+        setContextRefs([], tid)
       }
       try {
         await call(Ipc.mossBotSend, {
           threadId: tid,
           message,
           ...(attachmentPaths.length ? { attachments: attachmentPaths } : {}),
+          ...(refsToSend.length ? { contextRefs: refsToSend } : {}),
           ...(steer ? { steer: true } : {}),
         })
       } catch (error) {
         if (!keepComposer) {
           setDraft((current) => (current.trim() ? current : prevDraft), tid)
           setAttachments((current) => (current.length ? current : prevAttachments), tid)
+          setContextRefs((current) => (current.length ? current : prevContextRefs), tid)
         }
         toast.push(error instanceof Error ? error.message : String(error), 'error')
       }
     },
-    [activeThreadId, attachmentsByThread, draftsByThread, setAttachments, setDraft, toast],
+    [activeThreadId, attachmentsByThread, contextRefsByThread, draftsByThread, setAttachments, setContextRefs, setDraft, toast],
   )
 
   const handleStop = useCallback(async () => {
@@ -493,6 +539,7 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
       setActiveThreadId(fresh.activeThreadId)
       setDraftsByThread({})
       setAttachmentsByThread({})
+      setContextRefsByThread({})
       setPendingImportsByThread({})
       toast.push('已清空 Moss Bot 对话', 'success')
     } catch (error) {
@@ -912,14 +959,36 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
   )
 
   const handleSendCardToBot = useCallback(
-    (card: MossBotStickyCard, instruction?: string) =>
-      appendDraft(instruction ? `${instruction}\n\n${formatStickySnippet(card)}` : formatStickySnippet(card)),
-    [appendDraft],
+    (card: MossBotStickyCard, instruction?: string) => addContextRef(buildStickyContextRef(card), instruction),
+    [addContextRef],
   )
 
   const handleSendCanvasToBot = useCallback(
-    (canvas: ProjectCanvas, instruction?: string) => appendDraft(formatCanvasSnippet(canvas, instruction)),
-    [appendDraft],
+    (canvas: ProjectCanvas, instruction?: string) => addContextRef(buildCanvasContextRef(canvas), instruction),
+    [addContextRef],
+  )
+
+  const handleFocusContextRef = useCallback(
+    (ref: MossBotContextRef) => {
+      if (ref.kind === 'sticky') {
+        handleSelectStickyCard(ref.targetId)
+        const card = state?.board.cards.find((item) => item.id === ref.targetId)
+        if (card) {
+          const dim = stickyDimensions(card)
+          boardRef.current?.focusRect({ x: card.x, y: card.y, w: dim.w, h: dim.h })
+        }
+      } else if (ref.kind === 'canvas') {
+        project.select(ref.targetId)
+        boardRef.current?.reveal(ref.targetId)
+      } else {
+        onLeftModeChange((prev) => ({
+          kind: 'bookmark',
+          bookmarkId: ref.targetId,
+          pinned: prev.kind === 'closed' ? false : prev.pinned,
+        }))
+      }
+    },
+    [boardRef, handleSelectStickyCard, onLeftModeChange, project, state?.board.cards],
   )
 
   const handleDistillFromMemory = useCallback(() => {
@@ -1106,6 +1175,7 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
       mossBotProviderId={settings?.mossBotProviderId ?? null}
       draft={draft}
       attachments={attachments}
+      contextRefs={contextRefs}
       pendingImports={pendingImports}
       pendingApprovals={approvals}
       resolvingApprovals={resolvingApprovals}
@@ -1120,6 +1190,9 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
       onReset={handleReset}
       onPickAttachment={handlePickChatImage}
       onRemoveAttachment={(path) => setAttachments((prev) => prev.filter((item) => item.path !== path))}
+      onRemoveContextRef={(id) => setContextRefs((prev) => prev.filter((item) => item.id !== id))}
+      onClearContextRefs={() => setContextRefs([])}
+      onFocusContextRef={handleFocusContextRef}
       onSelectProvider={async (providerId) => {
         await saveSettings({ mossBotProviderId: providerId })
         await reloadState()
@@ -1289,9 +1362,7 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
         stickyExistsOnActiveBoard={existsOnBoard}
         onSave={handleSaveBookmark}
         onRemove={handleRemoveBookmark}
-        onSendToBot={(item) =>
-          appendDraft(`请协助处理顶端书签「${item.title}」${item.dueHint ? `（${item.dueHint}）` : ''}：${item.detail || item.title}`)
-        }
+        onSendToBot={(item) => addContextRef(buildBookmarkContextRef(item), '请协助处理这段顶端书签')}
         onOpenPinnedSticky={(stickyId) => {
           handleSelectStickyCard(stickyId)
           const card = state.board.cards.find((item) => item.id === stickyId)

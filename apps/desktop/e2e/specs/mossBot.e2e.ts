@@ -248,10 +248,21 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     })
     expect(overlapCheck.hitNative).toBe(true)
 
-    // Selected native card toolbar includes "发给 Bot" quick action.
+    // Selected native card toolbar "发给 Bot" adds a structured AGY-style Context Reference Tray card (never dumps raw text into draft!).
     await page.locator('[data-card-send-to-bot]').click()
-    await expect.poll(() => page.getByLabel('发给 Moss Bot 的消息').inputValue()).toContain('海报主画面')
-    await page.getByLabel('发给 Moss Bot 的消息').fill('')
+    const contextTray = page.locator('[data-moss-bot-context-tray]')
+    await contextTray.waitFor()
+    expect(await contextTray.textContent()).toContain('已引用 1 项')
+    expect(await contextTray.textContent()).toContain('海报主画面')
+    expect(await page.getByLabel('发给 Moss Bot 的消息').inputValue()).toBe('')
+    await contextTray.locator('[data-moss-bot-context-remove="canvas-poster"]').click()
+    await expect.poll(() => contextTray.count()).toBe(0)
+    // Re-add context ref and send without typing text; verify sent user bubble shows clickable ref chip.
+    await page.locator('[data-card-send-to-bot]').click()
+    await contextTray.waitFor()
+    await page.locator('[data-moss-bot-send]').click()
+    await page.locator('[data-moss-bot-sent-ref="canvas-poster"]').waitFor()
+    await expect.poll(() => contextTray.count()).toBe(0)
 
     // Expand a sticky card: remains strictly display-only (zero inline inputs on canvas!).
     expect(await ideaCard.getAttribute('data-sticky-expanded')).toBe('false')
@@ -693,7 +704,13 @@ describe('Moss Bot visual rules', () => {
         await expectVisualRules(page, `moss-bot permission popover · ${theme} · ${size.width}x${size.height}`)
         await page.keyboard.press('Escape')
 
-        // Audit errored recovery strip and contextual follow-up chips in both themes.
+        // Audit errored recovery strip, contextual follow-up chips, and context reference tray in both themes.
+        await page.locator('[data-card-send-to-bot]').click()
+        await page.locator('[data-moss-bot-context-tray]').waitFor()
+        await settle(page, 80)
+        await expectVisualRules(page, `moss-bot context tray · ${theme} · ${size.width}x${size.height}`)
+        await page.locator('[data-moss-bot-context-clear]').click()
+
         await page.evaluate(() => {
           window.__mock.state.mossBot.nextReply = {
             text: '执行失败：本轮回复超时（停在第 4 步「扫描远端模型」），已自动停止；你可以点击下方「重试上一句」或直接补充说明。',

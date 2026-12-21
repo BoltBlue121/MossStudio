@@ -194,6 +194,18 @@ export interface MossBotCardRef {
   status?: 'running' | 'done' | 'error'
 }
 
+export type MossBotContextRefKind = 'canvas' | 'sticky' | 'bookmark'
+
+export interface MossBotContextRef {
+  id: string
+  kind: MossBotContextRefKind
+  targetId: string
+  title: string
+  subtitle?: string
+  preview: string
+  payload: string
+}
+
 export interface MossBotMessage {
   id: string
   threadId: string
@@ -201,6 +213,7 @@ export interface MossBotMessage {
   text: string
   createdAt: string
   attachments?: MossBotAttachment[]
+  contextRefs?: MossBotContextRef[]
   tools?: MossBotToolStep[]
   refs?: MossBotCardRef[]
   durationMs?: number
@@ -315,6 +328,7 @@ export interface MossBotSendInput {
   threadId?: string
   message: string
   attachments?: string[]
+  contextRefs?: MossBotContextRef[]
   /** When true on a running thread, steer the active turn instead of queuing. */
   steer?: boolean
 }

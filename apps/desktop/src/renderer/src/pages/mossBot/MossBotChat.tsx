@@ -19,6 +19,7 @@ import { languageProvider, type AiProviderInfo } from '@shared/ai'
 import type {
   MossBotAttachment,
   MossBotCardRef,
+  MossBotContextRef,
   MossBotMessage,
   MossBotPermissionMode,
   MossBotRuntimeInfo,
@@ -46,6 +47,7 @@ import { cloverUrl } from '../../lib/clover'
 import { duration } from '../../lib/format'
 import { ApprovalDock } from '../studio/assistant/ApprovalDock'
 import type { PendingApproval } from '../studio/assistant/collabClient'
+import { MossBotContextTray, MossBotMessageContextRefs } from './MossBotContextTray'
 
 const QUICK_PROMPTS = [
   '帮我构思一张新画面：先对齐主体、画风和画幅，再上画板出图',
@@ -149,17 +151,27 @@ export interface MossBotChatProps {
   mossBotProviderId: string | null
   draft: string
   attachments: MossBotAttachment[]
+  contextRefs?: readonly MossBotContextRef[]
   pendingImports?: boolean
   pendingApprovals: readonly PendingApproval[]
   resolvingApprovals: ReadonlySet<string>
   onDraftChange: (value: string) => void
   onSelectThread: (threadId: string) => void
   onBackFromWorker?: () => void
-  onSend: (options: { message: string; steer: boolean; keepComposer?: boolean }) => Promise<void>
+  onSend: (options: {
+    message: string
+    steer: boolean
+    keepComposer?: boolean
+    attachments?: string[]
+    contextRefs?: MossBotContextRef[]
+  }) => Promise<void>
   onStop: () => Promise<void>
   onReset: () => Promise<void>
   onPickAttachment: () => Promise<void>
   onRemoveAttachment: (path: string) => void
+  onRemoveContextRef?: (id: string) => void
+  onClearContextRefs?: () => void
+  onFocusContextRef?: (ref: MossBotContextRef) => void
   onSelectProvider: (providerId: string | null) => Promise<void>
   onSelectPermissionMode: (mode: MossBotPermissionMode) => Promise<void>
   onSetSelfEdit: (enabled: boolean) => Promise<void>
@@ -183,6 +195,7 @@ export function MossBotChat({
   mossBotProviderId,
   draft,
   attachments,
+  contextRefs = [],
   pendingImports = false,
   pendingApprovals,
   resolvingApprovals,
@@ -194,6 +207,9 @@ export function MossBotChat({
   onReset,
   onPickAttachment,
   onRemoveAttachment,
+  onRemoveContextRef,
+  onClearContextRefs,
+  onFocusContextRef,
   onSelectProvider,
   onSelectPermissionMode,
   onSetSelfEdit,
@@ -224,13 +240,28 @@ export function MossBotChat({
     el.scrollTop = el.scrollHeight
   }, [messages.length, lastTextLength])
 
-  const sendText = async (text: string, steer: boolean, keepComposer = false): Promise<void> => {
+  const canSendComposer = Boolean(draft.trim() || attachments.length > 0 || contextRefs.length > 0)
+
+  const sendText = async (
+    text: string,
+    steer: boolean,
+    opts?: { keepComposer?: boolean; attachments?: string[]; contextRefs?: MossBotContextRef[] },
+  ): Promise<void> => {
     const trimmed = text.trim()
-    if (!trimmed || submitting) return
+    const hasExtras = Boolean(
+      opts?.contextRefs?.length || opts?.attachments?.length || (!opts?.keepComposer && (contextRefs.length || attachments.length)),
+    )
+    if ((!trimmed && !hasExtras) || submitting) return
     const targetThreadId = activeThreadId
     setSubmittingThreads((prev) => new Set(prev).add(targetThreadId))
     try {
-      await onSend({ message: trimmed, steer, ...(keepComposer ? { keepComposer: true } : {}) })
+      await onSend({
+        message: trimmed,
+        steer,
+        ...(opts?.keepComposer ? { keepComposer: true } : {}),
+        ...(opts?.attachments?.length ? { attachments: opts.attachments } : {}),
+        ...(opts?.contextRefs?.length ? { contextRefs: opts.contextRefs } : {}),
+      })
     } finally {
       setSubmittingThreads((prev) => {
         const next = new Set(prev)
@@ -489,8 +520,9 @@ export function MossBotChat({
             const runningStep =
               isLatestAssistant && running ? [...(message.tools ?? [])].reverse().find((s) => s.status === 'running') : null
             const waitingApproval = isLatestAssistant && running && !isWorker && pendingApprovals.length > 0 ? pendingApprovals[0]! : null
-            const prevUserText =
-              isLatestAssistant && message.error ? ([...messages.slice(0, index)].reverse().find((m) => m.role === 'user')?.text ?? '') : ''
+            const prevUserMsg =
+              isLatestAssistant && message.error ? [...messages.slice(0, index)].reverse().find((m) => m.role === 'user') : undefined
+            const prevUserText = prevUserMsg?.text ?? ''
             const followUpChips =
               isLatestAssistant && !running && !message.error && !isWorker && !isMaintenance ? deriveFollowUpChips(message) : []
             const chipToneClass =
@@ -521,8 +553,14 @@ export function MossBotChat({
 
                 {!isUser && message.tools?.length ? <BotToolTrace steps={message.tools} durationMs={message.durationMs} /> : null}
 
+                {isUser && message.contextRefs?.length ? (
+                  <MossBotMessageContextRefs refs={message.contextRefs} onFocusRef={(ref) => onFocusContextRef?.(ref)} />
+                ) : null}
+
                 {isUser ? (
-                  <p className="selectable whitespace-pre-wrap text-ui text-ink [overflow-wrap:anywhere]">{message.text}</p>
+                  message.text ? (
+                    <p className="selectable whitespace-pre-wrap text-ui text-ink [overflow-wrap:anywhere]">{message.text}</p>
+                  ) : null
                 ) : message.text ? (
                   <MarkdownBody {...safeReplyImages}>{message.text}</MarkdownBody>
                 ) : waitingApproval ? (
@@ -566,13 +604,19 @@ export function MossBotChat({
 
                 {isLatestAssistant && message.error && !running && !isWorker ? (
                   <div data-moss-bot-recovery className="mt-1 flex flex-wrap items-center gap-1.5">
-                    {prevUserText ? (
+                    {prevUserMsg && (prevUserText || prevUserMsg.contextRefs?.length || prevUserMsg.attachments?.length) ? (
                       <Button
                         size="xs"
                         tone="secondary"
                         data-moss-bot-retry
                         disabled={!ready || submitting}
-                        onClick={() => void sendText(prevUserText, false, true)}
+                        onClick={() =>
+                          void sendText(prevUserText, false, {
+                            keepComposer: true,
+                            attachments: prevUserMsg.attachments?.map((a) => a.path),
+                            contextRefs: prevUserMsg.contextRefs,
+                          })
+                        }
                       >
                         <RotateCcw className="size-3.5" strokeWidth={1.6} />
                         重试上一句
@@ -643,6 +687,12 @@ export function MossBotChat({
         ) : null}
 
         <div className="flex flex-col gap-2 rounded-xl bg-raised p-2">
+          <MossBotContextTray
+            refs={contextRefs}
+            onFocusRef={(ref) => onFocusContextRef?.(ref)}
+            onRemove={(id) => onRemoveContextRef?.(id)}
+            onClear={() => onClearContextRefs?.()}
+          />
           <Textarea
             ref={composerRef}
             aria-label="发给 Moss Bot 的消息"
@@ -748,7 +798,7 @@ export function MossBotChat({
               <Button
                 size="sm"
                 tone="primary"
-                disabled={!draft.trim() || submitting || pendingImports || Boolean(runtime.error)}
+                disabled={!canSendComposer || submitting || pendingImports || Boolean(runtime.error)}
                 onClick={() => void submit()}
                 data-moss-bot-send
               >

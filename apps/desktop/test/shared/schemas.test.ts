@@ -1204,8 +1204,31 @@ const cases = {
 
   mossBotSend: {
     valid: { message: '画一张雨夜街景' },
-    accepts: { 'with thread and steer': { threadId: 'th_main', message: '改成暖色', steer: true, attachments: ['/tmp/a.png'] } },
-    rejects: { empty: { message: '' }, extra: { message: 'hi', role: 'admin' } },
+    accepts: {
+      'with thread and steer': { threadId: 'th_main', message: '改成暖色', steer: true, attachments: ['/tmp/a.png'] },
+      'with context refs and empty message': {
+        message: '',
+        contextRefs: [
+          {
+            id: 'ctx-1',
+            kind: 'canvas',
+            targetId: 'canvas-1',
+            title: '海报主画面',
+            subtitle: '1728×1152',
+            preview: 'quiet harbor',
+            payload: '画布卡片「海报主画面」\nquiet harbor',
+          },
+        ],
+      },
+    },
+    rejects: {
+      empty: { message: '' },
+      extra: { message: 'hi', role: 'admin' },
+      'invalid context ref': {
+        message: 'hi',
+        contextRefs: [{ id: 'c', kind: 'unknown', targetId: 't', title: 't', preview: '', payload: '' }],
+      },
+    },
   },
 
   mossBotStop: {
