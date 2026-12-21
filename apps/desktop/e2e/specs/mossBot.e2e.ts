@@ -891,3 +891,25 @@ describe('Moss Bot visual rules', () => {
     })
   }
 })
+
+describe('Moss Bot onboarding one-click omp install', () => {
+  const app = useApp()
+
+  for (const theme of ['light', 'dark'] as const) {
+    it(`shows 一键安装 omp with clean visual audit (${theme}) and installs into ready state`, async () => {
+      const page = await app.open({ scenario: 'mossBot', route: '/moss-bot', theme, defer: true })
+      await page.evaluate(() => {
+        window.__mock.state.mossBot.ompFound = false
+      })
+      await app.start()
+      const btn = page.locator('[data-moss-bot-install-omp]')
+      await btn.waitFor()
+      expect(await btn.textContent()).toContain('一键安装 omp')
+      await settle(page, 120)
+      await expectVisualRules(page, `moss-bot onboarding install · ${theme}`)
+      await btn.click()
+      await expect.poll(() => app.calls('moss-bot:omp-install').then((c) => c.length)).toBe(1)
+      await page.locator('[data-moss-bot-header]').waitFor()
+    })
+  }
+})

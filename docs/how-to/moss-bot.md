@@ -14,19 +14,19 @@ code: apps/desktop/src/main/mossBot/
 | --- | --- | --- |
 | **Node.js** | 22.x | 用于运行桌面端与前端构建 |
 | **pnpm** | 9.x（`corepack enable` 即可） | 与上游锁文件完全一致，零新增依赖 |
-| **omp CLI** | 支持 RPC 协议 v2（推荐最新） | Moss Bot 的本地代理引擎运行时 |
+| **omp CLI** | 发行版内置（MIT） | 打包版内置经 SHA-256 校验的 `can1357/oh-my-pi` `v19.6.0`；开发版支持欢迎卡「一键安装 omp」 |
 | **语言模型 API Key** | 任意 OpenAI 兼容 / Anthropic / Gemini / Ollama | 推荐 DeepSeek、Claude、Gemini 等支持工具调用的模型 |
 | **生图算力（二选一）** | 本机支持显卡 **或** 远程 Linux/Colab SSH GPU | Mac 或无显卡电脑可直接连远程 SSH GPU 生图 |
 
-### 检查 `omp` 是否就绪
+### `omp` 解析优先级与手动检查
 
-在终端执行：
+Moss Bot 按 `自定义路径 > 托管目录（一键安装）> 发行版内置 > 系统 PATH` 的顺序查找 `omp`。打包版开箱即用；未检测到时，在欢迎卡点击 **一键安装 omp** 会从官方 GitHub Release 下载固定版本并完成 SHA-256 校验与 `--version` 探测。如需使用本机版本，可在终端执行：
 
 ```bash
 omp --version
 ```
 
-如果命令未加入 `PATH`，应用启动后也可以在 **设置 › 功能 › Moss Bot** 里手动填写 `omp`（Windows 为 `omp.exe`）的绝对路径。
+也可以在 **设置 › 功能 › Moss Bot** 中手动填写 `omp`（Windows 为 `omp.exe`）的绝对路径。
 
 ---
 

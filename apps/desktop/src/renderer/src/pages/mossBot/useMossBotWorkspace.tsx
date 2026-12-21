@@ -10,6 +10,7 @@ import type {
   MossBotContextRef,
   MossBotEventEnvelope,
   MossBotManagementPanel,
+  MossBotOmpInstallState,
   MossBotPermissionMode,
   MossBotProjectManifest,
   MossBotSessionStats,
@@ -177,6 +178,7 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
   const [newProjectModalOpen, setNewProjectModalOpen] = useState(false)
   const lastProjectThreadIdRef = useRef<string | null>(null)
   const [approvals, setApprovals] = useState<PendingApproval[]>([])
+  const [ompInstall, setOmpInstall] = useState<MossBotOmpInstallState | null>(null)
   const [resolvingApprovals, setResolvingApprovals] = useState<ReadonlySet<string>>(new Set())
   const [stickiesVisible, setStickiesVisible] = useState(true)
   const [recentlyUpdatedIds, setRecentlyUpdatedIds] = useState<ReadonlySet<string>>(new Set())
@@ -473,6 +475,7 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
         return
       }
       streamMetaRef.current = { streamId: envelope.streamId, seq: envelope.seq }
+      if (envelope.payload.kind === 'omp-install-progress') setOmpInstall(envelope.payload.state)
       toastEnvelopeError(envelope)
       const eventBoard = envelope.payload.kind === 'board-updated' ? envelope.payload.board : null
       setState((prev) => {
@@ -1190,6 +1193,24 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
     [toast],
   )
 
+  const handleInstallOmp = useCallback(() => {
+    setOmpInstall({ phase: 'downloading', bytes: 0, totalBytes: 0, percent: 0 })
+    void call<MossBotOmpInstallState>(Ipc.mossBotOmpInstall)
+      .then((res) => {
+        setOmpInstall(res)
+        if (res.phase === 'done') void reloadState()
+      })
+      .catch((error: unknown) => {
+        setOmpInstall({
+          phase: 'error',
+          bytes: 0,
+          totalBytes: 0,
+          percent: 0,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      })
+  }, [reloadState])
+
   const handleRefreshStats = useCallback(async () => {
     try {
       const fresh = await call<MossBotSessionStats | null>(Ipc.mossBotStatsGet, { threadId: activeThreadId })
@@ -1291,6 +1312,8 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
       onSelectThinkingLevel={handleSelectThinkingLevel}
       onOpenConsole={() => openManagementPanel('console')}
       onSetSelfEdit={handleSetSelfEdit}
+      ompInstall={ompInstall}
+      onInstallOmp={handleInstallOmp}
       onOpenProviderDialog={() => setProviderDialogOpen(true)}
       onOpenSettings={(section) => void navigate(`/settings/${section}`)}
       onOpenRef={handleOpenRef}

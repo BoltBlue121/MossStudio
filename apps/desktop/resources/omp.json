@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "repo": "can1357/oh-my-pi",
+  "version": "v19.6.0",
+  "license": {
+    "asset": "LICENSE",
+    "sha256": "16c45f9d667442781f03fa198914cc39abcaa48ec5ed8f644643e554ca2fbf63"
+  },
+  "platforms": {
+    "win32-x64": {
+      "asset": "omp-windows-x64.exe",
+      "sha256": "691bdc9e554988fdaa74b6337c2f3d7873742452505c7c18a799e71667b3f4a3"
+    },
+    "win32-arm64": {
+      "asset": "omp-windows-arm64.exe",
+      "sha256": "417f0201eccd459b28d8baf643c1efb8d965096059d00436bf075d5e6ec1e513"
+    },
+    "linux-x64": {
+      "asset": "omp-linux-x64",
+      "sha256": "7e2a5ce837f9924b7f7f3fbd5f74577fdccf08f97e42876d4481472e27c26d7c"
+    },
+    "linux-arm64": {
+      "asset": "omp-linux-arm64",
+      "sha256": "dbb26b44da4a7ac87ce24fd83df46da4b735a43a9c873782c2fda9b29fb33172"
+    },
+    "linux-musl-x64": {
+      "asset": "omp-linux-musl-x64",
+      "sha256": "dbd567890f6a55c84543d620811e91d72000df6e31e08aa329eb90f479eaa892"
+    },
+    "linux-musl-arm64": {
+      "asset": "omp-linux-musl-arm64",
+      "sha256": "d58c5241da1b1aa9bb426ea809c1f95e554023fcbe2817d0418d884b87651d27"
+    },
+    "darwin-arm64": {
+      "asset": "omp-darwin-arm64",
+      "sha256": "7766357b8afc38f3954371b4f873aad4cab09b85c441713bada035c3ad37e453"
+    },
+    "darwin-x64": {
+      "asset": "omp-darwin-x64",
+      "sha256": "02651abca8ca3d324f486889948958743f288903e3b4583b2097c65764d6d5d8"
+    }
+  }
+}

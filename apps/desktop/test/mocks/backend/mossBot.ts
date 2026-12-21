@@ -423,6 +423,7 @@ function runtimeFor(state: MockBackendState): MossBotRuntimeInfo {
     ompFound: mb.ompFound,
     ompPath: mb.ompPath,
     ompVersion: mb.ompVersion,
+    ompSource: mb.ompFound ? 'bundled' : null,
     providerId: provider?.id ?? null,
     providerName: provider?.name ?? null,
     model: provider?.model ?? null,
@@ -491,6 +492,27 @@ export function addMossBotHandlers(
   register(
     Ipc.mossBotState,
     gated((_, { state }) => snapshotOf(state)),
+  )
+
+  register(
+    Ipc.mossBotOmpInstall,
+    gated((_, context) => {
+      const mb = context.state.mossBot
+      const done = {
+        phase: 'done' as const,
+        version: 'v19.6.0',
+        bytes: 1024,
+        totalBytes: 1024,
+        percent: 100,
+        path: '/fixture/runtime/omp-v19.6.0/omp',
+      }
+      mb.ompFound = true
+      mb.ompPath = done.path
+      mb.ompVersion = '19.6.0'
+      push(context, { kind: 'omp-install-progress', state: done })
+      push(context, { kind: 'runtime-updated', runtime: runtimeFor(context.state) })
+      return done
+    }),
   )
 
   register(

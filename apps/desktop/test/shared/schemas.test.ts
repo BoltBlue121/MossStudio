@@ -1539,6 +1539,11 @@ const cases = {
     rejects: { negative: { seq: -1 }, extra: { seq: 1, limit: 10 } },
   },
 
+  mossBotOmpInstall: {
+    valid: {},
+    rejects: { extra: { url: 'https://evil.example/omp' } },
+  },
+
   mossBotProjectGet: {
     valid: { projectId: 'proj_1' },
     accepts: { withTitle: { projectId: 'proj_1', title: '海边夏夜' } },
@@ -1642,6 +1647,7 @@ const STRICT = new Set<keyof Schemas>([
   'mossBotBookmarkRemove',
   'mossBotResolveApproval',
   'mossBotEventsSince',
+  'mossBotOmpInstall',
   'mossBotProjectGet',
   'mossBotProjectInit',
   'mossBotProjectPacksSet',

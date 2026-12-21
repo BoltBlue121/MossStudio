@@ -354,10 +354,23 @@ export interface MossBotMemoryOverview {
   consolidationHint?: boolean
 }
 
+export type MossBotOmpSource = 'custom' | 'managed' | 'bundled' | 'system'
+
+export interface MossBotOmpInstallState {
+  phase: 'idle' | 'downloading' | 'verifying' | 'done' | 'error'
+  version?: string
+  bytes: number
+  totalBytes: number
+  percent: number
+  path?: string
+  error?: string
+}
+
 export interface MossBotRuntimeInfo {
   ompFound: boolean
   ompPath: string | null
   ompVersion: string | null
+  ompSource?: MossBotOmpSource | null
   providerId: string | null
   providerName: string | null
   model: string | null
@@ -407,6 +420,7 @@ export type MossBotEventPayload =
   | { kind: 'memory-updated'; memory: MossBotMemoryOverview }
   | { kind: 'bookmarks-updated'; bookmarks: MossBotBookmarksState }
   | { kind: 'runtime-updated'; runtime: MossBotRuntimeInfo }
+  | { kind: 'omp-install-progress'; state: MossBotOmpInstallState }
   | { kind: 'error'; threadId?: string; message: string }
 
 /** Monotonic event envelope compatible with future remote WS `last_seq` replay. */

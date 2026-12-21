@@ -38,7 +38,7 @@ export function FeaturesSection(): React.JSX.Element {
           <Group>
             <TextSetting<string | null>
               title="omp 命令路径"
-              description="留空时自动检测本机安装的 omp 可执行文件。"
+              description="留空时优先使用应用内置或托管的 omp，其次自动检测系统路径。"
               value={settings.mossBotOmpPath}
               placeholder="自动检测"
               parse={(text) => text.trim() || null}

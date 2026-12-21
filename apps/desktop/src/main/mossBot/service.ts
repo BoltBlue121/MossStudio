@@ -500,6 +500,7 @@ export async function getMossBotRuntimeInfo(): Promise<MossBotRuntimeInfo> {
     ompFound: omp.found,
     ompPath: omp.path,
     ompVersion: omp.version,
+    ompSource: omp.source,
     providerId: resolved?.provider.id ?? null,
     providerName: resolved?.provider.name ?? null,
     model: resolved?.provider.model ?? null,

@@ -23,6 +23,7 @@ import type {
   MossBotCardRef,
   MossBotContextRef,
   MossBotMessage,
+  MossBotOmpInstallState,
   MossBotPermissionMode,
   MossBotRuntimeInfo,
   MossBotSessionStats,
@@ -202,6 +203,8 @@ export interface MossBotChatProps {
   onSelectThinkingLevel?: (level: MossBotThinkingLevel) => Promise<void>
   onOpenConsole?: () => void
   onSetSelfEdit: (enabled: boolean) => Promise<void>
+  ompInstall?: MossBotOmpInstallState | null
+  onInstallOmp?: () => void
   onOpenProviderDialog: () => void
   onOpenSettings: (section: 'features' | 'llm') => void
   onOpenRef: (ref: MossBotCardRef) => void
@@ -247,6 +250,8 @@ export function MossBotChat({
   onSelectThinkingLevel,
   onOpenConsole,
   onSetSelfEdit,
+  ompInstall,
+  onInstallOmp,
   onOpenProviderDialog,
   onOpenSettings,
   onOpenRef,
@@ -279,7 +284,13 @@ export function MossBotChat({
   if (!isWorker && !isMaintenance && (!runtime.ompFound || !runtime.providerId)) {
     return (
       <div data-moss-bot-chat className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-surface">
-        <MossBotOnboarding runtime={runtime} onOpenSettings={onOpenSettings} onOpenProviderDialog={onOpenProviderDialog} />
+        <MossBotOnboarding
+          runtime={runtime}
+          ompInstall={ompInstall}
+          onInstallOmp={onInstallOmp}
+          onOpenSettings={onOpenSettings}
+          onOpenProviderDialog={onOpenProviderDialog}
+        />
       </div>
     )
   }
