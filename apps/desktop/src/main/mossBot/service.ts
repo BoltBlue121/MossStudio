@@ -311,6 +311,15 @@ export interface ProjectSyncResult {
  * Unified tail `<project_sync rev="N">` envelope containing ONLY the child sections
  * that changed since the last successfully sent prompt, keeping OMP's prefix cache intact.
  */
+export function resolveSessionBoardId(opts: {
+  turnBoardId?: string
+  lastTurnBoardId?: string
+  initialBoardId?: string
+  activeBoardId?: string
+}): string | undefined {
+  return opts.turnBoardId ?? opts.lastTurnBoardId ?? opts.initialBoardId ?? opts.activeBoardId
+}
+
 export function buildProjectSyncBlock(input: {
   prev: ProjectSyncMarkers
   projectId?: string
@@ -323,11 +332,15 @@ export function buildProjectSyncBlock(input: {
 }): ProjectSyncResult {
   const parts: string[] = []
   const nextMemoryKey = getMemoryRevisionKey(input.projectId)
-  const memDigest = formatMemoryDigest(input.projectId).trim()
-  const hasMemory = Boolean(memDigest)
+  let hasMemory = Boolean(input.prev.hadMemory)
   if (input.prev.memoryKey !== nextMemoryKey) {
-    const memBlock = buildMemorySyncBlock(input.projectId, { emitWhenEmpty: Boolean(input.prev.hadMemory) })
-    if (memBlock) parts.push(memBlock)
+    const digest = formatMemoryDigest(input.projectId).trim()
+    hasMemory = Boolean(digest)
+    if (digest) {
+      parts.push(`<memory_sync>\n${sanitizeContextTag(digest)}\n</memory_sync>`)
+    } else if (input.prev.hadMemory) {
+      parts.push('<memory_sync>\n（当前记忆已清空，请忽略先前同步的记忆内容。）\n</memory_sync>')
+    }
   }
   if (input.prev.policySig !== input.policySig) {
     parts.push(`<policy_sync>\n${sanitizeContextTag(input.policyText)}\n</policy_sync>`)
@@ -678,7 +691,12 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
       boardId,
       getBoardId: () => {
         const current = sessions.get(thread.id)
-        return boardId ?? current?.activeTurn?.turnBoardId ?? current?.lastTurnBoardId ?? listBoards().activeBoardId
+        return resolveSessionBoardId({
+          turnBoardId: current?.activeTurn?.turnBoardId,
+          lastTurnBoardId: current?.lastTurnBoardId,
+          initialBoardId: boardId,
+          activeBoardId: listBoards().activeBoardId,
+        })
       },
       getTurnId: () => sessions.get(thread.id)?.activeTurn?.messageId ?? null,
       getPermissionMode: getMossBotPermissionMode,
@@ -743,7 +761,10 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
     mkdirSync(sessionDir, { recursive: true })
     const promptCtx = {
       staticHead: true,
-      toolPackDirectory: buildStaticToolPackDirectory(toolBundle.packs),
+      toolPackDirectory:
+        thread.role === 'maintenance'
+          ? '## 维护进程工具边界（静态前缀）\n- 仅挂载系统诊断/运行态（system.runtime）、模型库（models.catalog）、远程主机（remote.hosts）与 Bot 自我升级维护工具。\n- 不包含画布创作、生图或漫画连载工具。'
+          : buildStaticToolPackDirectory(toolBundle.packs),
     }
     const systemPrompt =
       thread.role === 'concierge'

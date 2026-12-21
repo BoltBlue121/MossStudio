@@ -25,9 +25,9 @@ import {
   computeOmpHeadHash,
 } from '@main/mossBot/capabilityBridge'
 import { getMemoryRevisionKey, saveProjectMemorySummary } from '@main/mossBot/memoryStore'
-import { buildProjectSyncBlock } from '@main/mossBot/service'
+import { buildProjectSyncBlock, resolveSessionBoardId } from '@main/mossBot/service'
 import { saveMossBotSkill } from '@main/mossBot/skillStore'
-import { conciergePrompt } from '@main/mossBot/stateStore'
+import { conciergePrompt, maintenancePrompt } from '@main/mossBot/stateStore'
 import { getSettings, updateSettings } from '@main/services/settings'
 
 let dataRoot = ''
@@ -215,5 +215,31 @@ describe('Moss Bot tool packs & cache-stable prefix head', () => {
     expect(policyOnly.block).toContain('<policy_sync>')
     expect(policyOnly.block).not.toContain('<memory_sync>')
     expect(policyOnly.block).not.toContain('<board_sync>')
+    expect(policyOnly.nextMarkers.hadMemory).toBe(true)
+
+    // Worker reused across boards A -> B routes stickies to B (not stale initial board A).
+    expect(
+      resolveSessionBoardId({
+        turnBoardId: 'proj-board_b',
+        lastTurnBoardId: 'proj-board_a',
+        initialBoardId: 'proj-board_a',
+        activeBoardId: 'board-main',
+      }),
+    ).toBe('proj-board_b')
+    expect(
+      resolveSessionBoardId({
+        lastTurnBoardId: 'proj-board_b',
+        initialBoardId: 'proj-board_a',
+        activeBoardId: 'board-main',
+      }),
+    ).toBe('proj-board_b')
+
+    // Maintenance static head does not claim creative packs are locked in.
+    const maintHead = maintenancePrompt({
+      staticHead: true,
+      toolPackDirectory: '## 维护进程工具边界（静态前缀）\n- 不包含画布创作、生图或漫画连载工具。',
+    })
+    expect(maintHead).toContain('不包含画布创作')
+    expect(maintHead).not.toContain('已固化')
   })
 })
