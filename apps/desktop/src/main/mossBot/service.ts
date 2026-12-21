@@ -245,7 +245,7 @@ interface SessionSlot {
   lastMemoryKey?: string
   lastHadMemory?: boolean
   lastPolicySig?: string
-  lastBoardId?: string
+  lastBoardKey?: string
   lastToolPackSig?: string
   projectSyncSeq: number
   headHash?: string
@@ -296,7 +296,7 @@ export interface ProjectSyncMarkers {
   memoryKey?: string
   hadMemory?: boolean
   policySig?: string
-  boardId?: string
+  boardKey?: string
   toolPackSig?: string
   seq: number
 }
@@ -332,33 +332,41 @@ export function buildProjectSyncBlock(input: {
 }): ProjectSyncResult {
   const parts: string[] = []
   const nextMemoryKey = getMemoryRevisionKey(input.projectId)
+  const isColdStart = input.prev.memoryKey === undefined
   let hasMemory = Boolean(input.prev.hadMemory)
-  if (input.prev.memoryKey !== nextMemoryKey) {
+  if (isColdStart || input.prev.memoryKey !== nextMemoryKey) {
     const digest = formatMemoryDigest(input.projectId).trim()
     hasMemory = Boolean(digest)
     if (digest) {
       parts.push(`<memory_sync>\n${sanitizeContextTag(digest)}\n</memory_sync>`)
-    } else if (input.prev.hadMemory) {
+    } else if (isColdStart || input.prev.hadMemory) {
+      // On cold resume (fresh slot on existing sessionId) emit authoritative empty replacement so pre-restart notes clear.
       parts.push('<memory_sync>\n（当前记忆已清空，请忽略先前同步的记忆内容。）\n</memory_sync>')
     }
   }
   if (input.prev.policySig !== input.policySig) {
     parts.push(`<policy_sync>\n${sanitizeContextTag(input.policyText)}\n</policy_sync>`)
   }
-  if (input.boardId && input.prev.boardId !== input.boardId) {
-    const label = sanitizeContextTag(`${input.boardId}${input.boardTitle ? ` · ${input.boardTitle}` : ''}`)
-    parts.push(`<board_sync>\n当前活动画板：${label}\n</board_sync>`)
+  const nextBoardKey = input.boardId ? `${input.boardId}\n${input.boardTitle ?? ''}` : ''
+  if (input.prev.boardKey !== nextBoardKey) {
+    if (input.boardId) {
+      const label = sanitizeContextTag(`${input.boardId}${input.boardTitle ? ` · ${input.boardTitle}` : ''}`)
+      parts.push(`<board_sync>\n当前活动画板：${label}\n</board_sync>`)
+    } else if (input.prev.boardKey) {
+      parts.push('<board_sync>\n（当前无活动画板，请忽略先前的画板信息。）\n</board_sync>')
+    }
   }
-  if (input.toolPackSig !== undefined && input.prev.toolPackSig !== input.toolPackSig && input.toolPackDelta) {
-    parts.push(`<tool_pack_delta>\n${sanitizeContextTag(input.toolPackDelta)}\n</tool_pack_delta>`)
+  const emittedToolPack = input.toolPackSig !== undefined && input.prev.toolPackSig !== input.toolPackSig && Boolean(input.toolPackDelta)
+  if (emittedToolPack) {
+    parts.push(`<tool_pack_delta>\n${sanitizeContextTag(input.toolPackDelta!)}\n</tool_pack_delta>`)
   }
   const nextSeq = parts.length ? input.prev.seq + 1 : input.prev.seq
   const nextMarkers: ProjectSyncMarkers = {
     memoryKey: nextMemoryKey,
     hadMemory: hasMemory,
     policySig: input.policySig,
-    boardId: input.boardId,
-    toolPackSig: input.toolPackSig,
+    boardKey: nextBoardKey,
+    toolPackSig: emittedToolPack ? input.toolPackSig : input.prev.toolPackSig,
     seq: nextSeq,
   }
   if (!parts.length) return { block: '', changed: false, nextMarkers }
@@ -1169,7 +1177,7 @@ async function startTurn(
         memoryKey: slot.lastMemoryKey,
         hadMemory: slot.lastHadMemory,
         policySig: slot.lastPolicySig,
-        boardId: slot.lastBoardId,
+        boardKey: slot.lastBoardKey,
         toolPackSig: slot.lastToolPackSig,
         seq: slot.projectSyncSeq,
       },
@@ -1187,7 +1195,7 @@ async function startTurn(
     slot.lastMemoryKey = syncRes.nextMarkers.memoryKey
     slot.lastHadMemory = syncRes.nextMarkers.hadMemory
     slot.lastPolicySig = syncRes.nextMarkers.policySig
-    slot.lastBoardId = syncRes.nextMarkers.boardId
+    slot.lastBoardKey = syncRes.nextMarkers.boardKey
     slot.lastToolPackSig = syncRes.nextMarkers.toolPackSig
     slot.projectSyncSeq = syncRes.nextMarkers.seq
   } catch (error) {

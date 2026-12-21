@@ -6,6 +6,7 @@ import { ALL_CAPABILITY_PACKS, isMutatingEffects, projectCapabilities, type Capa
 import {
   EXCLUDED_CAPABILITY_PACKS,
   NATIVE_TOOL_TO_PACK,
+  expandDisabledToolPacks,
   normalizeToolPacks,
   resolveActionToolPack,
   type MossBotToolPackId,
@@ -673,6 +674,9 @@ export function buildDynamicPolicyDigest(
     .filter((s) => s.enabled)
     .sort((a, b) => a.slug.localeCompare(b.slug))
   const skillLines = enabledSkills.map((s) => `- \`${s.slug}\` · ${s.name}：${s.description}`)
+  const skillContentSig = enabledSkills
+    .map((s) => `${s.slug}@${s.updatedAt}:${createHash('sha256').update(s.content).digest('hex').slice(0, 8)}`)
+    .join(',')
   const text = [
     `操作许可模式：${modeLabel[permissionMode]}`,
     `维护模式：${selfEditEnabled ? '已开启（独立维护进程）' : '未开启'}`,
@@ -681,7 +685,7 @@ export function buildDynamicPolicyDigest(
     workerNote,
     ...(skillLines.length ? ['已启用技能（按需用 moss_bot_skill_read 加载）：', ...skillLines] : ['已启用技能：无']),
   ].join('\n')
-  const signature = createHash('sha256').update(text).digest('hex').slice(0, 16)
+  const signature = createHash('sha256').update(`${text}\n#sk:${skillContentSig}`).digest('hex').slice(0, 16)
   return { text, signature }
 }
 
@@ -776,8 +780,8 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
   const getSelfEditEnabled = options.getSelfEditEnabled ?? (() => false)
   const getSelfEditGeneration = options.getSelfEditGeneration ?? (() => 0)
   const getDisabledPacks = (): ReadonlySet<MossBotToolPackId> => {
-    if (options.getDisabledPacks) return options.getDisabledPacks()
-    return new Set<MossBotToolPackId>(options.disabledPacks ?? [])
+    const raw = options.getDisabledPacks ? options.getDisabledPacks() : new Set<MossBotToolPackId>(options.disabledPacks ?? [])
+    return expandDisabledToolPacks(raw)
   }
   const requestApproval = options.requestApproval ?? capabilityApprovalQueue.requestApproval.bind(capabilityApprovalQueue)
   const allowed = new Set<string>(projected.actions.map((action) => action.id))
@@ -1037,74 +1041,54 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
     return null
   }
 
-  const capabilityTools: OmpHostToolDef[] = projected.actions.map((action) => ({
-    name: capabilityWireName(action.id),
-    label: action.title,
-    description: `[MossStudio/${action.packId}] ${action.description}`,
-    parameters:
-      action.input && typeof action.input === 'object' ? (action.input as Record<string, unknown>) : { type: 'object', properties: {} },
-    // Expose every enabled MossStudio capability directly because omp runs under --no-tools without tool_search.
-    loadMode: 'essential',
-    execute: async (args, ctx) => {
-      assertNotAborted(ctx.signal)
-      const livePack = options.dispatcher.registry.getPack(action.packId)
-      if (livePack?.featureFlag && (getSettings() as unknown as Record<string, unknown>)[livePack.featureFlag] !== true) {
-        const hint = FEATURE_FLAG_HINTS[livePack.featureFlag]
-        return {
-          content: JSON.stringify({
-            ok: false,
-            code: 'E_FEATURE_OFF',
-            error: `功能「${hint?.name ?? livePack.title}」当前关闭，请提示用户在「${hint?.toggle ?? '设置 › 功能'}」开启`,
-          }),
-          isError: true,
+  const capabilityTools: Array<{ tool: OmpHostToolDef; packId: CapabilityId; actionId: string }> = projected.actions.map((action) => ({
+    packId: action.packId,
+    actionId: action.id,
+    tool: {
+      name: capabilityWireName(action.id),
+      label: action.title,
+      description: `[MossStudio/${action.packId}] ${action.description}`,
+      parameters:
+        action.input && typeof action.input === 'object' ? (action.input as Record<string, unknown>) : { type: 'object', properties: {} },
+      // Expose every enabled MossStudio capability directly because omp runs under --no-tools without tool_search.
+      loadMode: 'essential',
+      execute: async (args, ctx) => {
+        assertNotAborted(ctx.signal)
+        const perm = getPermissionMode()
+        const mutating = isMutatingEffects(action.effects)
+        if (perm === 'confirm' && mutating && action.policyFloor === 'auto') {
+          const valid = options.dispatcher.registry.validateInput(action.id, args)
+          if (!valid.ok) return { content: JSON.stringify({ error: valid.error }), isError: true }
+          const summary = options.dispatcher.registry.summarizeAction(action.id, valid.data)
+          const approved = await requestApproval(
+            {
+              actionId: action.id,
+              packId: action.packId,
+              title: action.title,
+              summary,
+              argsPreview: JSON.stringify(valid.data).slice(0, 2000),
+              source: 'moss-bot',
+            },
+            ctx.signal,
+          )
+          if (!approved || ctx.signal.aborted) {
+            return { content: JSON.stringify({ ok: false, error: '操作未获批准', requiresApproval: true }), isError: true }
+          }
         }
-      }
-      const toolPack = resolveActionToolPack(action.packId, action.id)
-      if (!isMaintenance && toolPack && toolPack !== 'core' && getDisabledPacks().has(toolPack)) {
-        return {
-          content: JSON.stringify({
-            ok: false,
-            code: 'E_PACK_DISABLED',
-            packId: toolPack,
-            error: `工具集「${toolPack}」当前已停用，如需调用请先在项目工具集中启用`,
-          }),
-          isError: true,
-        }
-      }
-      const perm = getPermissionMode()
-      const mutating = isMutatingEffects(action.effects)
-      if (perm === 'confirm' && mutating && action.policyFloor === 'auto') {
-        const valid = options.dispatcher.registry.validateInput(action.id, args)
-        if (!valid.ok) return { content: JSON.stringify({ error: valid.error }), isError: true }
-        const summary = options.dispatcher.registry.summarizeAction(action.id, valid.data)
-        const approved = await requestApproval(
-          {
-            actionId: action.id,
-            packId: action.packId,
-            title: action.title,
-            summary,
-            argsPreview: JSON.stringify(valid.data).slice(0, 2000),
-            source: 'moss-bot',
-          },
-          ctx.signal,
-        )
-        if (!approved || ctx.signal.aborted) {
-          return { content: JSON.stringify({ ok: false, error: '操作未获批准', requiresApproval: true }), isError: true }
-        }
-      }
-      const result = await options.dispatcher.execute({
-        callId: ctx.toolCallId,
-        name: action.id,
-        arguments: args,
-        mode: perm === 'plan' ? 'advanced' : 'auto',
-        readOnly: perm === 'readonly',
-        source: 'moss-bot',
-        conversationId: options.threadId,
-        allowed,
-        signal: ctx.signal,
-        runInRenderer: options.runInRenderer,
-      })
-      return { content: result.content, isError: !result.ok }
+        const result = await options.dispatcher.execute({
+          callId: ctx.toolCallId,
+          name: action.id,
+          arguments: args,
+          mode: perm === 'plan' ? 'advanced' : 'auto',
+          readOnly: perm === 'readonly',
+          source: 'moss-bot',
+          conversationId: options.threadId,
+          allowed,
+          signal: ctx.signal,
+          runInRenderer: options.runInRenderer,
+        })
+        return { content: result.content, isError: !result.ok }
+      },
     },
   }))
 
@@ -2707,7 +2691,41 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
         },
       }
     }),
-    ...capabilityTools.map((tool) => wrapToolWithReadDedup(tool, mutatingCapabilityWireNames.has(tool.name))),
+    ...capabilityTools.map(({ tool, packId, actionId }) => {
+      const wrapped = wrapToolWithReadDedup(tool, mutatingCapabilityWireNames.has(tool.name))
+      // Enforce live feature-flag & tool-pack gates OUTSIDE read dedup so disabling a pack mid-turn never serves stale cache.
+      return {
+        ...wrapped,
+        execute: async (args: Record<string, unknown>, ctx: Parameters<OmpHostToolDef['execute']>[1]) => {
+          assertNotAborted(ctx.signal)
+          const livePack = options.dispatcher.registry.getPack(packId)
+          if (livePack?.featureFlag && (getSettings() as unknown as Record<string, unknown>)[livePack.featureFlag] !== true) {
+            const hint = FEATURE_FLAG_HINTS[livePack.featureFlag]
+            return {
+              content: JSON.stringify({
+                ok: false,
+                code: 'E_FEATURE_OFF',
+                error: `功能「${hint?.name ?? livePack.title}」当前关闭，请提示用户在「${hint?.toggle ?? '设置 › 功能'}」开启`,
+              }),
+              isError: true,
+            }
+          }
+          const toolPack = resolveActionToolPack(packId, actionId)
+          if (!isMaintenance && toolPack && toolPack !== 'core' && getDisabledPacks().has(toolPack)) {
+            return {
+              content: JSON.stringify({
+                ok: false,
+                code: 'E_PACK_DISABLED',
+                packId: toolPack,
+                error: `工具集「${toolPack}」当前已停用，如需调用请先在项目工具集中启用`,
+              }),
+              isError: true,
+            }
+          }
+          return wrapped.execute(args, ctx)
+        },
+      }
+    }),
   ].sort((a, b) => a.name.localeCompare(b.name))
 
   return {

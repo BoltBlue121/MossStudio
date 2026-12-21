@@ -78,7 +78,13 @@ describe('Moss Bot tool packs & cache-stable prefix head', () => {
       expect(NATIVE_TOOL_TO_PACK[toolName]).toBe('maintenance')
     }
     // Normalization & preset round-trips.
+    // Explicit empty list stays `['core']`; only `undefined` defaults to all packs.
+    expect(normalizeToolPacks([])).toEqual(['core'])
+    expect(normalizeToolPacks(undefined)).toEqual([...ALL_TOOL_PACK_IDS])
     expect(normalizeToolPacks(['manga'])).toEqual(['core', 'studio', 'manga'])
+    // Removing `studio` cascades to `manga` even when `manga` is also in `pendingAdd`.
+    expect(resolveEffectiveToolPacks({ locked: ['core', 'studio', 'manga'], pendingRemove: ['studio'] })).toEqual(['core'])
+    expect(resolveEffectiveToolPacks({ locked: ['core'], pendingAdd: ['manga'], pendingRemove: ['studio'] })).toEqual(['core'])
     expect(inferToolPackPreset(TOOL_PACK_PRESETS.paint.packs)).toBe('paint')
     expect(inferToolPackPreset(TOOL_PACK_PRESETS.manga.packs)).toBe('manga')
     expect(inferToolPackPreset(TOOL_PACK_PRESETS.lab.packs)).toBe('lab')
@@ -135,20 +141,28 @@ describe('Moss Bot tool packs & cache-stable prefix head', () => {
     expect(afterChanges.policySignature).toBe(baseline.policySignature)
     expect(afterChanges.headHash).toBe(baseline.headHash)
 
-    // Dynamic policy digest reflects live changes cleanly for `<policy_sync>`.
+    // Dynamic policy digest reflects live changes and content-only skill edits cleanly for `<policy_sync>`.
     const policy = buildDynamicPolicyDigest(dispatcher, getSettings(), 'readonly', false)
     expect(policy.text).toContain('只读规划')
     expect(policy.text).toContain('临时测试技能')
     expect(policy.text).toContain('已开启')
+    await saveMossBotSkill(
+      { slug: '临时测试技能', name: '临时测试技能', description: '不应影响头部哈希', content: '# updated body', enabled: true },
+      dispatcher,
+    )
+    const policyAfterEdit = buildDynamicPolicyDigest(dispatcher, getSettings(), 'readonly', false)
+    expect(policyAfterEdit.signature).not.toBe(policy.signature)
   })
 
-  it('registers flagged-pack tools statically and enforces live E_FEATURE_OFF and E_PACK_DISABLED gates', async () => {
+  it('registers flagged-pack tools statically and enforces live E_FEATURE_OFF and E_PACK_DISABLED gates outside read dedup', async () => {
     const dispatcher = createBuiltinMainDispatcher()
-    const disabledPacks = new Set<'compute'>()
+    const disabledPacks = new Set<'compute' | 'studio'>()
+    let turnId = 'turn-gate'
     const built = buildMossBotTools({
       dispatcher,
       threadId: 'th_main',
       role: 'concierge',
+      getTurnId: () => turnId,
       getDisabledPacks: () => disabledPacks,
       runInRenderer: vi.fn(async () => ({ ok: true, content: '{}' })),
       onBoardChanged: vi.fn(),
@@ -161,11 +175,23 @@ describe('Moss Bot tool packs & cache-stable prefix head', () => {
     expect(offRes.isError).toBe(true)
     expect(JSON.parse(offRes.content)).toMatchObject({ ok: false, code: 'E_FEATURE_OFF' })
 
-    disabledPacks.add('compute')
+    // Prime same-turn read-dedup cache while `compute` is enabled, then disable `compute` and verify gate beats dedup!
     const catalogInstalled = built.tools.find((t) => t.name === capabilityWireName('models.catalog.installed'))!
+    await catalogInstalled.execute({}, ctx())
+    disabledPacks.add('compute')
     const packOffRes = (await catalogInstalled.execute({}, ctx())) as { content: string; isError?: boolean }
     expect(packOffRes.isError).toBe(true)
     expect(JSON.parse(packOffRes.content)).toMatchObject({ ok: false, code: 'E_PACK_DISABLED', packId: 'compute' })
+
+    // Disabling `studio` cascades to `manga` at runtime.
+    disabledPacks.clear()
+    disabledPacks.add('studio')
+    const mangaList = built.tools.find((t) => t.name === capabilityWireName('manga.series.list'))!
+    const cascadeRes = (await mangaList.execute({}, ctx())) as { content: string; isError?: boolean }
+    expect(cascadeRes.isError).toBe(true)
+    expect(JSON.parse(cascadeRes.content)).toMatchObject({ ok: false, code: 'E_PACK_DISABLED', packId: 'manga' })
+    turnId = 'turn-done'
+    expect(turnId).toBe('turn-done')
   })
 
   it('isolates per-project memory revisions and emits only changed <project_sync> sections', async () => {
@@ -241,5 +267,45 @@ describe('Moss Bot tool packs & cache-stable prefix head', () => {
     })
     expect(maintHead).toContain('不包含画布创作')
     expect(maintHead).not.toContain('已固化')
+
+    // Board rename emits updated <board_sync>; clearing board emits explicit removal.
+    const renamed = buildProjectSyncBlock({
+      prev: policyOnly.nextMarkers,
+      projectId: 'proj_a',
+      boardId: 'proj-proj_a',
+      boardTitle: '重命名画板',
+      policyText: 'mode: confirm',
+      policySig: 'p2',
+    })
+    expect(renamed.block).toContain('<board_sync>')
+    expect(renamed.block).toContain('重命名画板')
+
+    const cleared = buildProjectSyncBlock({
+      prev: renamed.nextMarkers,
+      projectId: 'proj_a',
+      policyText: 'mode: confirm',
+      policySig: 'p2',
+    })
+    expect(cleared.block).toContain('无活动画板')
+
+    // `toolPackSig` does NOT advance when `toolPackDelta` is omitted.
+    const emptyDelta = buildProjectSyncBlock({
+      prev: cleared.nextMarkers,
+      projectId: 'proj_a',
+      policyText: 'mode: confirm',
+      policySig: 'p2',
+      toolPackSig: 'tp-2',
+    })
+    expect(emptyDelta.nextMarkers.toolPackSig).toBeUndefined()
+
+    // Cold resume (missing memoryKey) emits authoritative empty replacement when memory is empty.
+    const coldEmpty = buildProjectSyncBlock({
+      prev: { seq: 0 },
+      projectId: 'proj_clean',
+      policyText: 'mode: auto',
+      policySig: 'p1',
+    })
+    expect(coldEmpty.block).toContain('<memory_sync>')
+    expect(coldEmpty.block).toContain('当前记忆已清空')
   })
 })

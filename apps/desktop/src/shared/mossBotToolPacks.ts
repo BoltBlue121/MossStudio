@@ -161,13 +161,23 @@ export function resolveActionToolPack(packId: string, actionId: string): MossBot
 
 /** Deduplicate, enforce `core` + dependencies (`manga` -> `studio`), and sort canonically. */
 export function normalizeToolPacks(packs?: readonly MossBotToolPackId[]): MossBotToolPackId[] {
-  if (!packs || !packs.length) return [...ALL_TOOL_PACK_IDS]
+  if (packs === undefined) return [...ALL_TOOL_PACK_IDS]
   const set = new Set<MossBotToolPackId>(['core'])
   for (const id of packs) {
     if (PACK_ORDER.has(id)) set.add(id)
   }
   if (set.has('manga')) set.add('studio')
   return [...set].sort((a, b) => (PACK_ORDER.get(a) ?? 0) - (PACK_ORDER.get(b) ?? 0))
+}
+
+/** Expand disabled packs with dependency cascades (`studio` disabled also disables `manga`; `core` is never disabled). */
+export function expandDisabledToolPacks(disabled: ReadonlySet<MossBotToolPackId>): ReadonlySet<MossBotToolPackId> {
+  const out = new Set<MossBotToolPackId>()
+  for (const id of disabled) {
+    if (id !== 'core') out.add(id)
+  }
+  if (out.has('studio')) out.add('manga')
+  return out
 }
 
 /** Compute the effective runtime pack set from locked head packs plus pending mid-project deltas. */
@@ -177,12 +187,17 @@ export function resolveEffectiveToolPacks(input: {
   pendingRemove?: readonly MossBotToolPackId[]
 }): MossBotToolPackId[] {
   const effective = new Set<MossBotToolPackId>(normalizeToolPacks(input.locked))
+  const removed = new Set<MossBotToolPackId>(input.pendingRemove ?? [])
   for (const id of input.pendingAdd ?? []) {
     if (PACK_ORDER.has(id)) effective.add(id)
   }
-  for (const id of input.pendingRemove ?? []) {
-    if (id !== 'core') effective.delete(id)
+  for (const id of removed) {
+    if (id === 'core') continue
+    effective.delete(id)
+    if (id === 'studio') effective.delete('manga')
   }
+  // Removal of `studio` cascades to `manga` even if `manga` was in `pendingAdd`.
+  if (removed.has('studio')) effective.delete('manga')
   return normalizeToolPacks([...effective])
 }
 
