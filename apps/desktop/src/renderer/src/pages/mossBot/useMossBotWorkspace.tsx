@@ -1064,7 +1064,12 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
     : 'ok'
   const modelBookmarkLabel = globalStatus?.activeBundle ? globalStatus.activeBundle.name.split(/\s+/)[0] || '已就绪' : '未就绪'
   const permissionShortLabel = state ? PERMISSION_SHORT_LABEL[state.permissionMode] : ''
-  const memoryCount = state ? state.memory.topics.length + (state.memory.lessons?.length ?? 0) : 0
+  const memoryCount = state
+    ? state.memory.topics.length +
+      (state.memory.lessons?.length ?? 0) +
+      (state.memory.projectTopics?.length ?? 0) +
+      (state.memory.projectLessons?.length ?? 0)
+    : 0
   const enabledSkillCount = state ? state.skills.filter((s) => s.enabled).length : 0
   const visibleTemplateCount = state ? state.templates.filter((t) => !t.hidden && t.category !== 'bot').length : 0
 
@@ -1212,10 +1217,12 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
     )
   } else if (state && leftMode.kind === 'management') {
     if (leftMode.panel === 'memory') {
-      leftTitle = '全局记忆'
+      leftTitle = '分层记忆'
       leftContent = (
         <MossBotMemoryPanel
           memory={state.memory}
+          activeProjectId={project.projectId ?? undefined}
+          activeProjectName={project.projectName}
           selfEditEnabled={state.selfEditEnabled}
           onToggleSelfEdit={(next) => void handleSetSelfEdit(next)}
           onDistillFromMemory={handleDistillFromMemory}
@@ -1223,6 +1230,14 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
             try {
               await call(Ipc.mossBotMemorySaveProfile, { profile })
               toast.push('已保存创作画像', 'success')
+            } catch (error) {
+              toast.push(error instanceof Error ? error.message : String(error), 'error')
+            }
+          }}
+          onSaveProjectSummary={async (projectId, summary) => {
+            try {
+              await call(Ipc.mossBotMemorySummarySave, { projectId, summary })
+              toast.push('已保存项目摘要', 'success')
             } catch (error) {
               toast.push(error instanceof Error ? error.message : String(error), 'error')
             }
@@ -1235,9 +1250,9 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
               toast.push(error instanceof Error ? error.message : String(error), 'error')
             }
           }}
-          onForgetTopic={async (slug) => {
+          onForgetTopic={async (slug, options) => {
             try {
-              await call(Ipc.mossBotMemoryForgetTopic, { slug })
+              await call(Ipc.mossBotMemoryForgetTopic, { slug, ...options })
               toast.push('已移除主题记忆', 'info')
             } catch (error) {
               toast.push(error instanceof Error ? error.message : String(error), 'error')
@@ -1259,9 +1274,9 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
               toast.push(error instanceof Error ? error.message : String(error), 'error')
             }
           }}
-          onDeleteLesson={async (id) => {
+          onDeleteLesson={async (id, options) => {
             try {
-              await call(Ipc.mossBotMemoryLessonDelete, { id })
+              await call(Ipc.mossBotMemoryLessonDelete, { id, ...options })
               toast.push('已移除经验沉淀', 'info')
             } catch (error) {
               toast.push(error instanceof Error ? error.message : String(error), 'error')

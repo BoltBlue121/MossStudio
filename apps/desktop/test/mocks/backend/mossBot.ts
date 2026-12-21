@@ -323,6 +323,46 @@ export function mossBotStateFixture(patch: Partial<MockMossBotState> = {}): Mock
         source: 'moss-bot',
         updatedAt: FIXTURE_NOW,
       },
+      {
+        slug: 'workflow-t2i',
+        name: '文生图工作流：快抽与空间布局',
+        description: '单剧本：覆盖快抽与 normalized 0..1 BBox 多主体防串色布局',
+        content: '# workflow-t2i\nSingle-playbook T2I workflow.',
+        enabled: true,
+        builtin: true,
+        source: 'moss-bot',
+        updatedAt: FIXTURE_NOW,
+      },
+      {
+        slug: 'workflow-i2i',
+        name: '图生图与精修工作流',
+        description: '单剧本：覆盖 init/reference/control、放大与外接重绘',
+        content: '# workflow-i2i\nSingle-playbook I2I workflow.',
+        enabled: true,
+        builtin: true,
+        source: 'moss-bot',
+        updatedAt: FIXTURE_NOW,
+      },
+      {
+        slug: 'workflow-manga',
+        name: '漫画连载制作工作流',
+        description: '单剧本：L2 角色锚点与 /manga 跨页协同',
+        content: '# workflow-manga\nSingle-playbook manga workflow.',
+        enabled: true,
+        builtin: true,
+        source: 'moss-bot',
+        updatedAt: FIXTURE_NOW,
+      },
+      {
+        slug: 'workflow-training',
+        name: 'LoRA 训练工作流',
+        description: '单剧本：数据集审查、打标与检查点对比',
+        content: '# workflow-training\nSingle-playbook training workflow.',
+        enabled: true,
+        builtin: true,
+        source: 'moss-bot',
+        updatedAt: FIXTURE_NOW,
+      },
     ],
     memory: { profile: '', topics: [] },
     bookmarks: {
@@ -845,11 +885,21 @@ export function addMossBotHandlers(
   register(
     Ipc.mossBotMemorySaveTopic,
     gated((payload, context) => {
-      const { slug, title, content } = (payload ?? {}) as { slug?: string; title: string; content: string }
-      const id = slug || `topic-${context.state.mossBot.memory.topics.length + 1}`
-      const topic = { slug: id, title, content, updatedAt: FIXTURE_NOW }
-      const rest = context.state.mossBot.memory.topics.filter((t) => t.slug !== id)
-      context.state.mossBot.memory = { ...context.state.mossBot.memory, topics: [topic, ...rest] }
+      const { slug, title, content, scope, projectId } = schemas.mossBotMemorySaveTopic.parse(payload)
+      const isProject = scope === 'project'
+      const list = isProject ? (context.state.mossBot.memory.projectTopics ?? []) : context.state.mossBot.memory.topics
+      const id = slug || `topic-${list.length + 1}`
+      const topic = {
+        slug: id,
+        title,
+        content,
+        ...(isProject ? { scope: 'project' as const, projectId } : { scope: 'global' as const }),
+        updatedAt: FIXTURE_NOW,
+      }
+      const rest = list.filter((t) => t.slug !== id)
+      context.state.mossBot.memory = isProject
+        ? { ...context.state.mossBot.memory, activeProjectId: projectId, projectTopics: [topic, ...rest] }
+        : { ...context.state.mossBot.memory, topics: [topic, ...rest] }
       push(context, { kind: 'memory-updated', memory: context.state.mossBot.memory })
       return { topic, overview: context.state.mossBot.memory }
     }),
@@ -858,11 +908,17 @@ export function addMossBotHandlers(
   register(
     Ipc.mossBotMemoryForgetTopic,
     gated((payload, context) => {
-      const { slug } = (payload ?? {}) as { slug: string }
-      context.state.mossBot.memory = {
-        ...context.state.mossBot.memory,
-        topics: context.state.mossBot.memory.topics.filter((t) => t.slug !== slug),
-      }
+      const { slug, scope } = schemas.mossBotMemoryForgetTopic.parse(payload)
+      const isProject = scope === 'project'
+      context.state.mossBot.memory = isProject
+        ? {
+            ...context.state.mossBot.memory,
+            projectTopics: (context.state.mossBot.memory.projectTopics ?? []).filter((t) => t.slug !== slug),
+          }
+        : {
+            ...context.state.mossBot.memory,
+            topics: context.state.mossBot.memory.topics.filter((t) => t.slug !== slug),
+          }
       push(context, { kind: 'memory-updated', memory: context.state.mossBot.memory })
       return context.state.mossBot.memory
     }),
@@ -871,15 +927,22 @@ export function addMossBotHandlers(
   register(
     Ipc.mossBotMemoryLessonAdd,
     gated((payload, context) => {
-      const { summary, context: lessonContext } = schemas.mossBotMemoryLessonAdd.parse(payload)
-      const existing = context.state.mossBot.memory.lessons ?? []
+      const { summary, context: lessonContext, scope, projectId, tags } = schemas.mossBotMemoryLessonAdd.parse(payload)
+      const isProject = scope === 'project'
+      const existing = isProject ? (context.state.mossBot.memory.projectLessons ?? []) : (context.state.mossBot.memory.lessons ?? [])
       const lesson = {
         id: `les-${(context.state.mossBot.seq + 1).toString(16).padStart(8, '0')}`,
         summary,
         ...(lessonContext?.trim() ? { context: lessonContext.trim() } : {}),
+        scope: (isProject ? 'project' : 'global') as 'project' | 'global',
+        ...(isProject && projectId ? { projectId } : {}),
+        ...(tags?.length ? { tags } : {}),
+        status: 'active' as const,
         createdAt: FIXTURE_NOW,
       }
-      context.state.mossBot.memory = { ...context.state.mossBot.memory, lessons: [lesson, ...existing] }
+      context.state.mossBot.memory = isProject
+        ? { ...context.state.mossBot.memory, activeProjectId: projectId, projectLessons: [lesson, ...existing] }
+        : { ...context.state.mossBot.memory, lessons: [lesson, ...existing] }
       push(context, { kind: 'memory-updated', memory: context.state.mossBot.memory })
       return { lesson, overview: context.state.mossBot.memory }
     }),
@@ -888,26 +951,21 @@ export function addMossBotHandlers(
   register(
     Ipc.mossBotMemoryLessonUpdate,
     gated((payload, context) => {
-      const { id, summary, context: lessonContext } = schemas.mossBotMemoryLessonUpdate.parse(payload)
-      const existing = context.state.mossBot.memory.lessons ?? []
+      const { id, summary, context: lessonContext, scope, tags, status } = schemas.mossBotMemoryLessonUpdate.parse(payload)
+      const isProject = scope === 'project'
+      const existing = isProject ? (context.state.mossBot.memory.projectLessons ?? []) : (context.state.mossBot.memory.lessons ?? [])
       const target = existing.find((item) => item.id === id)
       if (!target) throw fail('E_MEMORY_LESSON_NOT_FOUND', '找不到这条经验记录')
       const updated = {
-        id: target.id,
-        summary,
-        ...(lessonContext !== undefined
-          ? lessonContext.trim()
-            ? { context: lessonContext.trim() }
-            : {}
-          : target.context
-            ? { context: target.context }
-            : {}),
-        createdAt: target.createdAt,
+        ...target,
+        ...(summary !== undefined ? { summary } : {}),
+        ...(lessonContext !== undefined ? (lessonContext.trim() ? { context: lessonContext.trim() } : {}) : {}),
+        ...(tags !== undefined ? { tags } : {}),
+        ...(status !== undefined ? { status } : {}),
       }
-      context.state.mossBot.memory = {
-        ...context.state.mossBot.memory,
-        lessons: existing.map((item) => (item.id === id ? updated : item)),
-      }
+      context.state.mossBot.memory = isProject
+        ? { ...context.state.mossBot.memory, projectLessons: existing.map((item) => (item.id === id ? updated : item)) }
+        : { ...context.state.mossBot.memory, lessons: existing.map((item) => (item.id === id ? updated : item)) }
       push(context, { kind: 'memory-updated', memory: context.state.mossBot.memory })
       return { lesson: updated, overview: context.state.mossBot.memory }
     }),
@@ -916,12 +974,30 @@ export function addMossBotHandlers(
   register(
     Ipc.mossBotMemoryLessonDelete,
     gated((payload, context) => {
-      const { id } = schemas.mossBotMemoryLessonDelete.parse(payload)
-      const existing = context.state.mossBot.memory.lessons ?? []
-      context.state.mossBot.memory = {
-        ...context.state.mossBot.memory,
-        lessons: existing.filter((item) => item.id !== id),
-      }
+      const { id, scope } = schemas.mossBotMemoryLessonDelete.parse(payload)
+      const isProject = scope === 'project'
+      const existing = isProject ? (context.state.mossBot.memory.projectLessons ?? []) : (context.state.mossBot.memory.lessons ?? [])
+      context.state.mossBot.memory = isProject
+        ? { ...context.state.mossBot.memory, projectLessons: existing.filter((item) => item.id !== id) }
+        : { ...context.state.mossBot.memory, lessons: existing.filter((item) => item.id !== id) }
+      push(context, { kind: 'memory-updated', memory: context.state.mossBot.memory })
+      return context.state.mossBot.memory
+    }),
+  )
+
+  register(
+    Ipc.mossBotMemoryProjectGet,
+    gated((payload, context) => {
+      const { projectId } = schemas.mossBotMemoryProjectGet.parse(payload)
+      return { ...context.state.mossBot.memory, ...(projectId ? { activeProjectId: projectId } : {}) }
+    }),
+  )
+
+  register(
+    Ipc.mossBotMemorySummarySave,
+    gated((payload, context) => {
+      const { projectId, summary } = schemas.mossBotMemorySummarySave.parse(payload)
+      context.state.mossBot.memory = { ...context.state.mossBot.memory, activeProjectId: projectId, projectSummary: summary }
       push(context, { kind: 'memory-updated', memory: context.state.mossBot.memory })
       return context.state.mossBot.memory
     }),

@@ -1,9 +1,17 @@
 import { ChevronDown, Search } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import type { MossBotMemoryLesson, MossBotMemoryOverview, MossBotMemoryTopic } from '@shared/mossBot'
+import type {
+  MossBotMemoryLesson,
+  MossBotMemoryLessonStatus,
+  MossBotMemoryOverview,
+  MossBotMemoryScope,
+  MossBotMemoryTopic,
+} from '@shared/mossBot'
+import { Notice } from '../../components/common/Notice'
 import { Button, ConfirmDialog, EmptyState, Field, Input, Pill, Textarea, cn } from '../../components/ui'
 
 type MemoryTab = 'all' | 'profile' | 'topics' | 'lessons'
+type LessonStatusFilter = 'active' | 'promoted' | 'archived' | 'all'
 
 const FILTER_TABS: Array<{ value: MemoryTab; label: string }> = [
   { value: 'all', label: '全部' },
@@ -12,25 +20,59 @@ const FILTER_TABS: Array<{ value: MemoryTab; label: string }> = [
   { value: 'lessons', label: '经验' },
 ]
 
+const STATUS_FILTERS: Array<{ value: LessonStatusFilter; label: string }> = [
+  { value: 'active', label: '活跃' },
+  { value: 'promoted', label: '已提升' },
+  { value: 'archived', label: '已归档' },
+  { value: 'all', label: '全部' },
+]
+
+const STATUS_PILL: Record<MossBotMemoryLessonStatus, { tone: 'neutral' | 'ok' | 'warn'; label: string }> = {
+  active: { tone: 'neutral', label: '活跃' },
+  promoted: { tone: 'ok', label: '已提升' },
+  archived: { tone: 'warn', label: '已归档' },
+}
+
+const CANONICAL_TOPIC_TEMPLATE = ['## 现行规范', '', '## 适用场景', '', '## 踩坑教训', '', '## 更正记录', ''].join('\n')
+
 export interface MossBotMemoryPanelProps {
   memory: MossBotMemoryOverview
+  activeProjectId?: string
+  activeProjectName?: string
   selfEditEnabled?: boolean
   onToggleSelfEdit?: (enabled: boolean) => void
   onSaveProfile: (profile: string) => Promise<void>
-  onSaveTopic: (input: { slug?: string; title: string; content: string }) => Promise<void>
-  onForgetTopic: (slug: string) => Promise<void>
-  onAddLesson: (input: { summary: string; context?: string }) => Promise<void>
-  onUpdateLesson: (input: { id: string; summary: string; context?: string }) => Promise<void>
-  onDeleteLesson: (id: string) => Promise<void>
+  onSaveProjectSummary?: (projectId: string, summary: string) => Promise<void>
+  onSaveTopic: (input: { slug?: string; title: string; content: string; scope?: MossBotMemoryScope; projectId?: string }) => Promise<void>
+  onForgetTopic: (slug: string, options?: { scope?: MossBotMemoryScope; projectId?: string }) => Promise<void>
+  onAddLesson: (input: {
+    summary: string
+    context?: string
+    scope?: MossBotMemoryScope
+    projectId?: string
+    tags?: string[]
+  }) => Promise<void>
+  onUpdateLesson: (input: {
+    id: string
+    summary?: string
+    context?: string
+    scope?: MossBotMemoryScope
+    projectId?: string
+    status?: MossBotMemoryLessonStatus
+  }) => Promise<void>
+  onDeleteLesson: (id: string, options?: { scope?: MossBotMemoryScope; projectId?: string }) => Promise<void>
   onDistillFromMemory?: () => void
 }
 
-/** 320px-clean single-column Global Memory editor rendered directly inside the Left Sidebar. */
+/** 320px-clean tiered memory editor (L2 current project vs L3/L4 global shared) inside Left Sidebar. */
 export function MossBotMemoryPanel({
   memory,
+  activeProjectId,
+  activeProjectName,
   selfEditEnabled = false,
   onToggleSelfEdit,
   onSaveProfile,
+  onSaveProjectSummary,
   onSaveTopic,
   onForgetTopic,
   onAddLesson,
@@ -38,6 +80,11 @@ export function MossBotMemoryPanel({
   onDeleteLesson,
   onDistillFromMemory,
 }: MossBotMemoryPanelProps): React.JSX.Element {
+  const hasProject = Boolean(activeProjectId)
+  const [scope, setScope] = useState<MossBotMemoryScope>(hasProject ? 'project' : 'global')
+  const effectiveScope: MossBotMemoryScope = scope === 'project' && hasProject ? 'project' : 'global'
+  const effectiveProjectId = effectiveScope === 'project' ? activeProjectId : undefined
+
   const [profile, setProfile] = useState(memory.profile)
   const [syncedProfile, setSyncedProfile] = useState(memory.profile)
   if (memory.profile !== syncedProfile) {
@@ -45,8 +92,17 @@ export function MossBotMemoryPanel({
     setProfile(memory.profile)
   }
 
+  const incomingSummary = memory.projectSummary ?? ''
+  const [projectSummary, setProjectSummary] = useState(incomingSummary)
+  const [syncedSummary, setSyncedSummary] = useState(`${memory.activeProjectId ?? ''}::${incomingSummary}`)
+  if (`${memory.activeProjectId ?? ''}::${incomingSummary}` !== syncedSummary) {
+    setSyncedSummary(`${memory.activeProjectId ?? ''}::${incomingSummary}`)
+    setProjectSummary(incomingSummary)
+  }
+
   const [query, setQuery] = useState('')
   const [tab, setTab] = useState<MemoryTab>('all')
+  const [statusFilter, setStatusFilter] = useState<LessonStatusFilter>('active')
   const [expandedTopicSlug, setExpandedTopicSlug] = useState<string | null>(null)
   const [editingSlug, setEditingSlug] = useState<string | undefined>(undefined)
   const [topicTitle, setTopicTitle] = useState('')
@@ -55,45 +111,114 @@ export function MossBotMemoryPanel({
   const [lessonSummary, setLessonSummary] = useState('')
   const [lessonContext, setLessonContext] = useState('')
   const [savingProfile, setSavingProfile] = useState(false)
+  const [savingSummary, setSavingSummary] = useState(false)
   const [savingTopic, setSavingTopic] = useState(false)
   const [savingLesson, setSavingLesson] = useState(false)
   const [confirmClearProfile, setConfirmClearProfile] = useState(false)
   const [forgettingTopic, setForgettingTopic] = useState<MossBotMemoryTopic | null>(null)
   const [forgettingLesson, setForgettingLesson] = useState<MossBotMemoryLesson | null>(null)
 
-  const lessons = useMemo(() => memory.lessons ?? [], [memory.lessons])
+  const scopedTopics = useMemo(
+    () => (effectiveScope === 'project' ? (memory.projectTopics ?? []) : memory.topics),
+    [effectiveScope, memory.projectTopics, memory.topics],
+  )
+  const scopedLessons = useMemo(
+    () => (effectiveScope === 'project' ? (memory.projectLessons ?? []) : (memory.lessons ?? [])),
+    [effectiveScope, memory.lessons, memory.projectLessons],
+  )
+
   const q = query.trim().toLowerCase()
-  const profileMatches = !q || memory.profile.toLowerCase().includes(q) || '个人资料'.includes(q) || '创作画像'.includes(q)
+  const profileMatches =
+    effectiveScope === 'global' && (!q || memory.profile.toLowerCase().includes(q) || '个人资料'.includes(q) || '创作画像'.includes(q))
   const filteredTopics = useMemo(
-    () => (q ? memory.topics.filter((t) => `${t.title}\n${t.slug}\n${t.content}`.toLowerCase().includes(q)) : memory.topics),
-    [memory.topics, q],
+    () => (q ? scopedTopics.filter((t) => `${t.title}\n${t.slug}\n${t.content}`.toLowerCase().includes(q)) : scopedTopics),
+    [q, scopedTopics],
   )
   const filteredLessons = useMemo(
-    () => (q ? lessons.filter((l) => `${l.summary}\n${l.context ?? ''}\n${l.id}`.toLowerCase().includes(q)) : lessons),
-    [lessons, q],
+    () =>
+      scopedLessons.filter((l) => {
+        const status = l.status ?? 'active'
+        if (statusFilter !== 'all' && status !== statusFilter) return false
+        if (!q) return true
+        return `${l.summary}\n${l.context ?? ''}\n${(l.tags ?? []).join(' ')}\n${l.id}`.toLowerCase().includes(q)
+      }),
+    [q, scopedLessons, statusFilter],
   )
 
   const hasProfile = Boolean(memory.profile.trim())
-  const hasMemoryContent = hasProfile || memory.topics.length > 0 || lessons.length > 0
-  const showProfile = tab === 'all' || tab === 'profile'
+  const hasMemoryContent = hasProfile || memory.topics.length > 0 || (memory.lessons?.length ?? 0) > 0
+  const showProfile = effectiveScope === 'global' && (tab === 'all' || tab === 'profile')
+  const showProjectSummary = effectiveScope === 'project' && (tab === 'all' || tab === 'profile')
   const showTopics = tab === 'all' || tab === 'topics'
   const showLessons = tab === 'all' || tab === 'lessons'
+  const totalActiveLessons =
+    (memory.lessons ?? []).filter((l) => (l.status ?? 'active') === 'active').length +
+    (memory.projectLessons ?? []).filter((l) => (l.status ?? 'active') === 'active').length
+  const totalCount = (effectiveScope === 'global' && hasProfile ? 1 : 0) + scopedTopics.length + scopedLessons.length
   const matchCount = (profileMatches && hasProfile ? 1 : 0) + filteredTopics.length + filteredLessons.length
-  const totalCount = (hasProfile ? 1 : 0) + memory.topics.length + lessons.length
 
   return (
     <div className="flex min-w-0 flex-col gap-3 p-3" data-left-panel="memory">
       <div className="flex flex-col gap-1">
-        <span className="text-control font-semibold text-ink">全局记忆</span>
-        <span className="text-micro text-ink-2">所有项目共享，更改将在所有项目中生效</span>
+        <span className="text-control font-semibold text-ink">分层记忆</span>
+        <span className="text-micro text-ink-2">
+          {effectiveScope === 'project'
+            ? `L2 项目隔离 · 仅「${activeProjectName || activeProjectId}」生效`
+            : 'L3/L4 全局共享 · 所有项目默认引用'}
+        </span>
       </div>
+
+      {/* Scope Switcher: Current Project vs Global Shared */}
+      <div className="grid grid-cols-2 gap-1 rounded-xl bg-well p-1" role="tablist" aria-label="记忆作用域">
+        <button
+          type="button"
+          role="tab"
+          disabled={!hasProject}
+          aria-selected={effectiveScope === 'project'}
+          data-memory-scope="project"
+          onClick={() => {
+            setScope('project')
+            setEditingSlug(undefined)
+            setEditingLessonId(undefined)
+          }}
+          className={cn(
+            'rounded-lg px-2 py-1 text-caption transition-colors disabled:opacity-40',
+            effectiveScope === 'project' ? 'bg-surface font-medium text-ink shadow-float' : 'text-ink-2 hover:text-ink',
+          )}
+        >
+          当前项目
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={effectiveScope === 'global'}
+          data-memory-scope="global"
+          onClick={() => {
+            setScope('global')
+            setEditingSlug(undefined)
+            setEditingLessonId(undefined)
+          }}
+          className={cn(
+            'rounded-lg px-2 py-1 text-caption transition-colors',
+            effectiveScope === 'global' ? 'bg-surface font-medium text-ink shadow-float' : 'text-ink-2 hover:text-ink',
+          )}
+        >
+          全局共享
+        </button>
+      </div>
+
+      {memory.consolidationHint || totalActiveLessons >= 15 ? (
+        <Notice tone="info" title={`活跃经验已达 ${totalActiveLessons} 条`}>
+          建议开启「编辑模式」将高频经验提升为主题或提炼为技能草稿，并归档旧记录。
+        </Notice>
+      ) : null}
 
       <div className="flex flex-col gap-2 rounded-xl bg-well p-2.5">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-micro text-ink-2" data-memory-stats>
           <span className="font-medium text-ink">{q ? `匹配 ${matchCount} / ${totalCount} 条` : `共 ${totalCount} 条`}</span>
-          <span>资料 {hasProfile ? '已填' : '空'}</span>
-          <span>主题 {memory.topics.length}</span>
-          <span>经验 {lessons.length}</span>
+          {effectiveScope === 'global' ? <span>资料 {hasProfile ? '已填' : '空'}</span> : null}
+          <span>主题 {scopedTopics.length}</span>
+          <span>经验 {scopedLessons.length}</span>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           {onDistillFromMemory && hasMemoryContent ? (
@@ -121,7 +246,7 @@ export function MossBotMemoryPanel({
             aria-label="搜索全局记忆"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="搜索画像、主题或经验…"
+            placeholder={effectiveScope === 'project' ? '搜索本项目主题或经验…' : '搜索画像、主题或经验…'}
             className="pl-8"
             data-memory-search
           />
@@ -134,7 +259,7 @@ export function MossBotMemoryPanel({
       </div>
 
       <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="记忆分类筛选">
-        {FILTER_TABS.map((item) => (
+        {FILTER_TABS.filter((item) => effectiveScope === 'global' || item.value !== 'profile').map((item) => (
           <button
             key={item.value}
             type="button"
@@ -151,6 +276,32 @@ export function MossBotMemoryPanel({
           </button>
         ))}
       </div>
+
+      {showProjectSummary && activeProjectId && onSaveProjectSummary ? (
+        <section className="flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-caption font-medium text-ink">项目摘要</span>
+            <Button
+              size="xs"
+              tone="secondary"
+              disabled={savingSummary}
+              onClick={() => {
+                setSavingSummary(true)
+                void onSaveProjectSummary(activeProjectId, projectSummary).finally(() => setSavingSummary(false))
+              }}
+            >
+              保存摘要
+            </Button>
+          </div>
+          <Textarea
+            aria-label="项目记忆摘要"
+            rows={2}
+            value={projectSummary}
+            onChange={(event) => setProjectSummary(event.target.value)}
+            placeholder="一句话概括本项目风格、主角色与当前阶段…"
+          />
+        </section>
+      ) : null}
 
       {showProfile ? (
         <section className="flex flex-col gap-2">
@@ -191,7 +342,9 @@ export function MossBotMemoryPanel({
 
       {showTopics ? (
         <section className="flex flex-col gap-2">
-          <span className="text-caption font-medium text-ink">主题记忆 ({filteredTopics.length})</span>
+          <span className="text-caption font-medium text-ink">
+            {effectiveScope === 'project' ? '项目主题' : '全局主题'} ({filteredTopics.length})
+          </span>
           {filteredTopics.length ? (
             <div className="flex flex-col gap-1.5">
               {filteredTopics.map((topic) => {
@@ -232,27 +385,39 @@ export function MossBotMemoryPanel({
           ) : (
             <EmptyState
               size="section"
-              title={q ? '没有匹配的主题' : '还没有主题记忆'}
-              description={q ? '清空搜索查看全部主题。' : '在下方添加角色、画风或配方记忆。'}
+              title={q ? '没有匹配的主题' : effectiveScope === 'project' ? '本项目还没有主题记忆' : '还没有主题记忆'}
+              description={q ? '清空搜索查看全部主题。' : '可使用下方「插入四段式」记录规范与更正记录。'}
             />
           )}
 
           <div className="flex flex-col gap-2 rounded-xl bg-well p-2.5">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-1">
               <span className="text-caption font-medium text-ink">{editingSlug ? '编辑主题' : '新增主题'}</span>
-              {editingSlug ? (
+              <div className="flex items-center gap-1">
                 <Button
                   size="xs"
                   tone="ghost"
-                  onClick={() => {
-                    setEditingSlug(undefined)
-                    setTopicTitle('')
-                    setTopicContent('')
-                  }}
+                  data-memory-insert-canonical
+                  onClick={() =>
+                    setTopicContent((prev) => (prev.trim() ? `${prev.trim()}\n\n${CANONICAL_TOPIC_TEMPLATE}` : CANONICAL_TOPIC_TEMPLATE))
+                  }
                 >
-                  取消
+                  四段式
                 </Button>
-              ) : null}
+                {editingSlug ? (
+                  <Button
+                    size="xs"
+                    tone="ghost"
+                    onClick={() => {
+                      setEditingSlug(undefined)
+                      setTopicTitle('')
+                      setTopicContent('')
+                    }}
+                  >
+                    取消
+                  </Button>
+                ) : null}
+              </div>
             </div>
             <Field label="主题名称">
               <Input aria-label="主题名称" value={topicTitle} onChange={(e) => setTopicTitle(e.target.value)} placeholder="如：主角设定" />
@@ -263,7 +428,7 @@ export function MossBotMemoryPanel({
                 rows={3}
                 value={topicContent}
                 onChange={(e) => setTopicContent(e.target.value)}
-                placeholder="记录外貌、提示词或约束…"
+                placeholder="现行规范 / 适用场景 / 踩坑教训 / 更正记录…"
               />
             </Field>
             <div className="flex justify-end">
@@ -273,7 +438,13 @@ export function MossBotMemoryPanel({
                 disabled={savingTopic || !topicTitle.trim() || !topicContent.trim()}
                 onClick={() => {
                   setSavingTopic(true)
-                  void onSaveTopic({ slug: editingSlug, title: topicTitle.trim(), content: topicContent.trim() })
+                  void onSaveTopic({
+                    slug: editingSlug,
+                    title: topicTitle.trim(),
+                    content: topicContent.trim(),
+                    scope: effectiveScope,
+                    ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
+                  })
                     .then(() => {
                       setEditingSlug(undefined)
                       setTopicTitle('')
@@ -291,49 +462,91 @@ export function MossBotMemoryPanel({
 
       {showLessons ? (
         <section className="flex flex-col gap-2">
-          <span className="text-caption font-medium text-ink">经验沉淀 ({filteredLessons.length})</span>
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <span className="text-caption font-medium text-ink">经验沉淀 ({filteredLessons.length})</span>
+            <div className="flex items-center gap-0.5">
+              {STATUS_FILTERS.map((sf) => (
+                <button
+                  key={sf.value}
+                  type="button"
+                  data-lesson-status-filter={sf.value}
+                  aria-pressed={statusFilter === sf.value}
+                  onClick={() => setStatusFilter(sf.value)}
+                  className={cn(
+                    'rounded px-1.5 py-0.5 text-micro transition-colors',
+                    statusFilter === sf.value ? 'bg-accent-soft font-medium text-ink' : 'text-ink-2 hover:text-ink',
+                  )}
+                >
+                  {sf.label}
+                </button>
+              ))}
+            </div>
+          </div>
           {filteredLessons.length ? (
             <div className="flex flex-col gap-1.5">
-              {filteredLessons.map((lesson) => (
-                <div key={lesson.id} data-memory-lesson={lesson.id} className="flex flex-col gap-1 rounded-xl bg-well p-2.5">
-                  <span className="text-caption font-medium text-ink [overflow-wrap:anywhere]">{lesson.summary}</span>
-                  {lesson.context ? <span className="text-micro text-ink-2 [overflow-wrap:anywhere]">{lesson.context}</span> : null}
-                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                    <Button
-                      size="xs"
-                      tone="ghost"
-                      data-lesson-promote
-                      onClick={() => {
-                        setEditingSlug(undefined)
-                        setTopicTitle(lesson.summary.slice(0, 48))
-                        setTopicContent(lesson.context ? `${lesson.summary}\n\n来源：${lesson.context}` : lesson.summary)
-                        setTab('topics')
-                      }}
-                    >
-                      提升为主题
-                    </Button>
-                    <Button
-                      size="xs"
-                      tone="ghost"
-                      onClick={() => {
-                        setEditingLessonId(lesson.id)
-                        setLessonSummary(lesson.summary)
-                        setLessonContext(lesson.context ?? '')
-                      }}
-                    >
-                      编辑
-                    </Button>
-                    <Button size="xs" tone="ghost-danger" onClick={() => setForgettingLesson(lesson)}>
-                      移除
-                    </Button>
+              {filteredLessons.map((lesson) => {
+                const status: MossBotMemoryLessonStatus = lesson.status ?? 'active'
+                return (
+                  <div key={lesson.id} data-memory-lesson={lesson.id} className="flex flex-col gap-1 rounded-xl bg-well p-2.5">
+                    <div className="flex items-start justify-between gap-1.5">
+                      <span className="min-w-0 flex-1 text-caption font-medium text-ink [overflow-wrap:anywhere]">{lesson.summary}</span>
+                      <Pill tone={STATUS_PILL[status].tone}>{STATUS_PILL[status].label}</Pill>
+                    </div>
+                    {lesson.context ? <span className="text-micro text-ink-2 [overflow-wrap:anywhere]">{lesson.context}</span> : null}
+                    <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                      <Button
+                        size="xs"
+                        tone="ghost"
+                        data-lesson-promote
+                        onClick={() => {
+                          setEditingSlug(undefined)
+                          setTopicTitle(lesson.summary.slice(0, 48))
+                          setTopicContent(
+                            `## 现行规范\n${lesson.summary}${lesson.context ? `\n\n## 适用场景\n${lesson.context}` : ''}\n\n## 踩坑教训\n\n## 更正记录\n`,
+                          )
+                          setTab('topics')
+                        }}
+                      >
+                        提升为主题
+                      </Button>
+                      <Button
+                        size="xs"
+                        tone="ghost"
+                        data-lesson-toggle-archive
+                        onClick={() =>
+                          void onUpdateLesson({
+                            id: lesson.id,
+                            status: status === 'archived' ? 'active' : 'archived',
+                            scope: effectiveScope,
+                            ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
+                          })
+                        }
+                      >
+                        {status === 'archived' ? '恢复' : '归档'}
+                      </Button>
+                      <Button
+                        size="xs"
+                        tone="ghost"
+                        onClick={() => {
+                          setEditingLessonId(lesson.id)
+                          setLessonSummary(lesson.summary)
+                          setLessonContext(lesson.context ?? '')
+                        }}
+                      >
+                        编辑
+                      </Button>
+                      <Button size="xs" tone="ghost-danger" onClick={() => setForgettingLesson(lesson)}>
+                        移除
+                      </Button>
+                    </div>
                   </div>
-                </div>
-              ))}
+                )
+              })}
             </div>
           ) : (
             <EmptyState
               size="section"
-              title={q ? '没有匹配的经验' : '还没有经验沉淀'}
+              title={q ? '没有匹配的经验' : '当前筛选下无经验记录'}
               description={q ? '清空搜索查看全部经验。' : '把审片结论和纠偏规则记在下方。'}
             />
           )}
@@ -379,8 +592,19 @@ export function MossBotMemoryPanel({
                 onClick={() => {
                   setSavingLesson(true)
                   const work = editingLessonId
-                    ? onUpdateLesson({ id: editingLessonId, summary: lessonSummary.trim(), context: lessonContext.trim() })
-                    : onAddLesson({ summary: lessonSummary.trim(), ...(lessonContext.trim() ? { context: lessonContext.trim() } : {}) })
+                    ? onUpdateLesson({
+                        id: editingLessonId,
+                        summary: lessonSummary.trim(),
+                        context: lessonContext.trim(),
+                        scope: effectiveScope,
+                        ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
+                      })
+                    : onAddLesson({
+                        summary: lessonSummary.trim(),
+                        ...(lessonContext.trim() ? { context: lessonContext.trim() } : {}),
+                        scope: effectiveScope,
+                        ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
+                      })
                   void work
                     .then(() => {
                       setEditingLessonId(undefined)
@@ -412,14 +636,14 @@ export function MossBotMemoryPanel({
       <ConfirmDialog
         open={forgettingTopic !== null}
         title={`移除「${forgettingTopic?.title ?? ''}」？`}
-        description="移除后所有项目同步生效。"
+        description={effectiveScope === 'project' ? '仅移除当前项目的主题记忆。' : '移除后所有项目同步生效。'}
         confirmLabel="移除"
         onClose={() => setForgettingTopic(null)}
         onConfirm={() => {
           if (!forgettingTopic) return
           const slug = forgettingTopic.slug
           setForgettingTopic(null)
-          void onForgetTopic(slug)
+          void onForgetTopic(slug, { scope: effectiveScope, ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}) })
         }}
       />
       <ConfirmDialog
@@ -432,7 +656,7 @@ export function MossBotMemoryPanel({
           if (!forgettingLesson) return
           const id = forgettingLesson.id
           setForgettingLesson(null)
-          void onDeleteLesson(id)
+          void onDeleteLesson(id, { scope: effectiveScope, ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}) })
         }}
       />
     </div>

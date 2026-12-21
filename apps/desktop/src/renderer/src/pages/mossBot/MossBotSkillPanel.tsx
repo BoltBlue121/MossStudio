@@ -52,7 +52,8 @@ export function MossBotSkillPanel({
     )
   }, [q, skills])
 
-  const builtinSkills = filtered.filter((item) => item.builtin)
+  const coreBuiltins = filtered.filter((item) => item.builtin && !item.slug.startsWith('workflow-'))
+  const scenarioPlaybooks = filtered.filter((item) => item.builtin && item.slug.startsWith('workflow-'))
   const distilledSkills = filtered.filter((item) => !item.builtin && item.source === 'distilled')
   const customSkills = filtered.filter((item) => !item.builtin && item.source !== 'distilled')
 
@@ -178,14 +179,27 @@ export function MossBotSkillPanel({
       </div>
 
       {tab === 'all' || tab === 'builtin' ? (
-        <section className="flex flex-col gap-1.5">
-          <span className="text-caption font-medium text-ink">内置技能 ({builtinSkills.length})</span>
-          {builtinSkills.length ? (
-            builtinSkills.map((s) => renderCard(s, 'builtin'))
-          ) : (
-            <EmptyState size="section" title="没有匹配的内置技能" description="清空搜索查看全部。" />
-          )}
-        </section>
+        <>
+          <section className="flex flex-col gap-1.5" data-skills-section="core">
+            <span className="text-caption font-medium text-ink">核心内置技能 ({coreBuiltins.length})</span>
+            {coreBuiltins.length ? (
+              coreBuiltins.map((s) => renderCard(s, 'builtin'))
+            ) : (
+              <EmptyState size="section" title="没有匹配的核心技能" description="清空搜索查看全部。" />
+            )}
+          </section>
+          <section className="flex flex-col gap-1.5" data-skills-section="playbooks">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-caption font-medium text-ink">场景工作流剧本 ({scenarioPlaybooks.length})</span>
+              <span className="text-micro text-ink-2">单选路由</span>
+            </div>
+            {scenarioPlaybooks.length ? (
+              scenarioPlaybooks.map((s) => renderCard(s, 'builtin'))
+            ) : (
+              <EmptyState size="section" title="没有匹配的剧本" description="清空搜索查看全部。" />
+            )}
+          </section>
+        </>
       ) : null}
 
       {tab === 'all' || tab === 'distilled' ? (
