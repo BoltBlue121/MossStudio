@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { createCapabilityApprovalQueue } from '@main/agentHub/approvalQueue'
 import { createBuiltinMainDispatcher } from '@main/capabilities'
+import { createBuiltinMainHandlers } from '@main/capabilities/builtinHandlers'
 import { onEmit } from '@main/lib/events'
 import { paths } from '@main/lib/paths'
 import { Events } from '@shared/channels'
@@ -65,6 +66,7 @@ import {
   validateMemoryProjectId,
   zoomMemory,
 } from '@main/mossBot/memoryStore'
+import { createTextDeltaFilter } from '@main/mossBot/service'
 import { getMossBotSelfEditEnabled, getMossBotSelfEditGeneration, setMossBotSelfEditState } from '@main/mossBot/stateStore'
 import {
   buildIsolatedOmpEnv,
@@ -1282,5 +1284,128 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     expect(dir).toContain('workflow-manga')
     expect(dir).toContain('workflow-training')
     expect(dir).toContain('场景剧本单选路由')
+  })
+
+  it('suppresses DeepSeek leading pre-tool stub dots without altering real text', () => {
+    const runSequence = (events: Array<{ delta?: string; tool?: true }>, withTools = true): string => {
+      const filter = createTextDeltaFilter()
+      let out = ''
+      for (const ev of events) {
+        if (ev.tool) filter.onToolStart()
+        else if (ev.delta) out += filter.push(ev.delta)
+      }
+      if (!withTools) out += filter.flush()
+      return out
+    }
+    expect(runSequence([{ delta: '.' }, { tool: true }, { delta: '.' }, { tool: true }, { delta: '运行位置已切换' }])).toBe(
+      '运行位置已切换',
+    )
+    expect(runSequence([{ delta: '.' }, { tool: true }, { delta: '3.14' }])).toBe('3.14')
+    expect(runSequence([{ delta: '...' }, { delta: '等等' }], false)).toBe('...等等')
+    expect(runSequence([{ delta: '.' }, { tool: true }, { delta: '.' }])).toBe('')
+    expect(runSequence([{ delta: '...' }], false)).toBe('...')
+  })
+
+  it('guards autonomous bare-SSH engine/model tools and emits hostsChanged on remote.hosts.test', async () => {
+    updateSettings({ mossBotEnabled: true, remoteHostsEnabled: true, externalAgentsEnabled: false })
+    const host = saveTrainingHost({
+      name: 'Colab L4',
+      host: 'colab.example.com',
+      user: 'root',
+      port: 33071,
+      authMethod: 'identityFile',
+      trainerRoot: '/tmp/trainer',
+    })
+    const dispatcher = createBuiltinMainDispatcher()
+    let mode: MossBotPermissionMode = 'auto'
+    const approvals: string[] = []
+    let approve = false
+    const mainTools = buildMossBotTools({
+      dispatcher,
+      threadId: 'th_main',
+      role: 'concierge',
+      getPermissionMode: () => mode,
+      requestApproval: async (req) => {
+        approvals.push(req.actionId)
+        return approve
+      },
+      runInRenderer: vi.fn(async () => ({ ok: true, content: '{}' })),
+      onBoardChanged: vi.fn(),
+      onMemoryChanged: vi.fn(),
+    })
+    const workerTools = buildMossBotTools({
+      dispatcher,
+      threadId: 'th_worker_1',
+      role: 'worker',
+      getPermissionMode: () => 'auto',
+      runInRenderer: vi.fn(async () => ({ ok: true, content: '{}' })),
+      onBoardChanged: vi.fn(),
+      onMemoryChanged: vi.fn(),
+    })
+    for (const name of ['moss_bot_remote_engine_install', 'moss_bot_remote_models_scan', 'moss_bot_remote_model_prepare']) {
+      expect(mainTools.tools.some((t) => t.name === name)).toBe(true)
+      expect(workerTools.tools.some((t) => t.name === name)).toBe(false)
+    }
+
+    const ctx = () => ({ toolCallId: 'rm-1', signal: new AbortController().signal, sendUpdate: () => undefined })
+    const installTool = mainTools.tools.find((t) => t.name === 'moss_bot_remote_engine_install')!
+    const scanTool = mainTools.tools.find((t) => t.name === 'moss_bot_remote_models_scan')!
+    const prepareTool = mainTools.tools.find((t) => t.name === 'moss_bot_remote_model_prepare')!
+
+    // Strict input validation: Windows-only sm75, bad releaseTag, bad repo, conflicting selectors.
+    await expect(installTool.execute({ hostId: host.id, architecture: 'sm75' }, ctx())).rejects.toThrow()
+    await expect(installTool.execute({ hostId: host.id, releaseTag: '../bad' }, ctx())).rejects.toThrow()
+    await expect(prepareTool.execute({ hostId: host.id, repo: 'bad repo/../../x' }, ctx())).rejects.toThrow()
+    await expect(prepareTool.execute({ hostId: host.id, modelId: 'm1', bundleId: 'b1' }, ctx())).rejects.toThrow()
+
+    // Unknown host fails safely without asking approval.
+    expect(((await scanTool.execute({ hostId: 'ssh-missing' }, ctx())) as { isError?: boolean }).isError).toBe(true)
+    expect(((await installTool.execute({ hostId: 'ssh-missing' }, ctx())) as { isError?: boolean }).isError).toBe(true)
+    expect(((await prepareTool.execute({ hostId: 'ssh-missing' }, ctx())) as { isError?: boolean }).isError).toBe(true)
+    expect(approvals).toEqual([])
+
+    // `readonly` denies install/prepare; `plan` returns dry-run proposal only; `auto` always requests approval.
+    mode = 'readonly'
+    expect(((await installTool.execute({ hostId: host.id }, ctx())) as { isError?: boolean }).isError).toBe(true)
+    expect(((await prepareTool.execute({ hostId: host.id }, ctx())) as { isError?: boolean }).isError).toBe(true)
+
+    mode = 'plan'
+    const planInstall = (await installTool.execute({ hostId: host.id, flavour: 'cu13' }, ctx())) as { content: string; isError?: boolean }
+    expect(planInstall.isError).toBe(false)
+    expect(planInstall.content).toContain('"proposed":true')
+    const planPrepare = (await prepareTool.execute({ hostId: host.id, bundleId: 'moss-image-sft' }, ctx())) as {
+      content: string
+      isError?: boolean
+    }
+    expect(planPrepare.isError).toBe(false)
+    expect(planPrepare.content).toContain('"proposed":true')
+
+    mode = 'auto'
+    approve = false
+    expect(((await installTool.execute({ hostId: host.id }, ctx())) as { isError?: boolean }).isError).toBe(true)
+    expect(((await prepareTool.execute({ hostId: host.id }, ctx())) as { isError?: boolean }).isError).toBe(true)
+    expect(approvals).toEqual(['moss_bot.ops.remote_engine_install', 'moss_bot.ops.remote_model_prepare'])
+
+    // `remote.hosts.test` emits Events.hostsChanged even when SSH fails so sidebar status stays accurate.
+    const emitted: Array<{ channel: string; payload: unknown }> = []
+    const stopEmit = onEmit((channel, payload) => emitted.push({ channel, payload }))
+    try {
+      const handlers = createBuiltinMainHandlers()
+      const action = dispatcher.registry.getAction('remote.hosts.test')!.descriptor
+      await Promise.resolve(
+        handlers['remote.hosts.test']!(
+          { hostId: host.id },
+          {
+            signal: new AbortController().signal,
+            source: 'moss-bot',
+            callId: 't-1',
+            action,
+          },
+        ),
+      ).catch(() => undefined)
+      expect(emitted).toContainEqual({ channel: Events.hostsChanged, payload: { id: host.id } })
+    } finally {
+      stopEmit()
+    }
   })
 })

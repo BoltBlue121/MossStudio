@@ -69,11 +69,48 @@ const TURN_TIMEOUT_MS = 180_000
 const MAX_PROMPT_IMAGE_BYTES = 4 * 1024 * 1024
 const MAX_PROMPT_TOTAL_IMAGE_BYTES = 5 * 1024 * 1024
 
+const STUB_ONLY_RE = /^[\s.。…·]+$/
+
+/**
+ * Suppress DeepSeek-style pre-tool dot stubs (e.g. `.` emitted before each tool call)
+ * without altering real replies or standalone non-tool punctuation.
+ */
+export function createTextDeltaFilter(): {
+  push: (delta: string) => string
+  onToolStart: () => void
+  flush: () => string
+} {
+  let pending = ''
+  let hasRealText = false
+  return {
+    push(delta: string): string {
+      if (!delta) return ''
+      if (hasRealText) return delta
+      pending += delta
+      if (STUB_ONLY_RE.test(pending)) return ''
+      hasRealText = true
+      const out = pending
+      pending = ''
+      return out
+    },
+    onToolStart(): void {
+      if (!hasRealText) pending = ''
+    },
+    flush(): string {
+      if (hasRealText || !pending) return ''
+      const out = pending
+      pending = ''
+      return out
+    },
+  }
+}
+
 interface ActiveTurn {
   messageId: string
   promptId: string | null
   startedAt: number
   text: string
+  deltaFilter: ReturnType<typeof createTextDeltaFilter>
   tools: MossBotToolStep[]
   refs: MossBotCardRef[]
   timer: ReturnType<typeof setTimeout>
@@ -200,6 +237,10 @@ function finishTurn(
   slot.activeTurn = null
   if (outcome.settled !== undefined) slot.settled = outcome.settled
 
+  if (!turn.tools.length) {
+    const trailing = turn.deltaFilter.flush()
+    if (trailing) turn.text += trailing
+  }
   const safeErr = outcome.errorMessage ? redactMossBotSecrets(outcome.errorMessage, slot.secret) : undefined
   const durationMs = Math.max(0, Date.now() - turn.startedAt)
   const finalTools = turn.tools.map((step) =>
@@ -405,12 +446,15 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
       onTextDelta: (delta) => {
         const turn = placeholderSlot.activeTurn
         if (!turn || turn.finished) return
-        turn.text += delta
-        pushMossBotEvent({ kind: 'message-delta', threadId: thread.id, messageId: turn.messageId, delta })
+        const emitDelta = turn.deltaFilter.push(delta)
+        if (!emitDelta) return
+        turn.text += emitDelta
+        pushMossBotEvent({ kind: 'message-delta', threadId: thread.id, messageId: turn.messageId, delta: emitDelta })
       },
       onToolStart: (callId, toolName) => {
         const turn = placeholderSlot.activeTurn
         if (!turn || turn.finished) return
+        turn.deltaFilter.onToolStart()
         const def = toolBundle.tools.find((t) => t.name === toolName)
         const step: MossBotToolStep = {
           id: callId,
@@ -667,6 +711,7 @@ async function startTurn(
     promptId: null,
     startedAt: Date.now(),
     text: '',
+    deltaFilter: createTextDeltaFilter(),
     tools: [],
     refs: [],
     timer,

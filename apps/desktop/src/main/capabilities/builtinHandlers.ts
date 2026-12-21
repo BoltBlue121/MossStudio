@@ -10,7 +10,9 @@ import {
   type CapabilityId,
 } from '@shared/capabilities'
 import { writeFileAtomic } from '../lib/atomicWrite'
+import { emit } from '../lib/events'
 import { paths } from '../lib/paths'
+import { Events } from '@shared/channels'
 import type { ManagedHost, Settings } from '@shared/types'
 import { remoteEngineInfo } from '../services/engines'
 import { mergeLoraMeta } from '../services/loraProfiles'
@@ -132,9 +134,14 @@ export function createBuiltinMainHandlers(): Record<string, MainCapabilityHandle
       const settings = getSettings()
       const host = getTrainingHost(settings, hostId)
       if (!host || host.kind !== 'ssh') throw new Error('请选择远程主机')
-      const checked = await testTrainingHost(settings, hostId)
-      invalidateCatalog()
-      const managed = listManagedHosts(settings).find((item) => item.id === hostId)
+      let checked
+      try {
+        checked = await testTrainingHost(settings, hostId)
+      } finally {
+        invalidateCatalog()
+        emit(Events.hostsChanged, { id: hostId })
+      }
+      const managed = listManagedHosts(getSettings()).find((item) => item.id === hostId)
       if (!managed) throw new Error('远程主机不存在')
       return publicRemoteHost({ ...managed, status: checked.status })
     }),

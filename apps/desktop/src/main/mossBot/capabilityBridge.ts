@@ -14,12 +14,16 @@ import type {
   MossBotStickyTemplate,
 } from '@shared/mossBot'
 import { schemas } from '@shared/schemas'
-import type { Settings } from '@shared/types'
+import type { DownloadTask, Settings } from '@shared/types'
 import { capabilityApprovalQueue } from '../agentHub'
 import type { MainCapabilityDispatcher } from '../capabilities/dispatcher'
 import { codedError } from '../lib/codedError'
 import { emit } from '../lib/events'
-import { invalidateCatalog } from '../services/models'
+import { remoteEngineInfo } from '../services/engines'
+import { getCatalog, invalidateCatalog } from '../services/models'
+import { listRemoteDownloads, refreshRemoteDownloads } from '../services/remoteDownloads'
+import { installRemoteEngine } from '../services/remoteEngineInstall'
+import { prepareRemoteDefaultModel, prepareRemoteModel, scanRemoteModels } from '../services/remoteModels'
 import { getSettings, updateSettings } from '../services/settings'
 import { getTrainingHost, saveTrainingHost } from '../services/trainingHosts'
 import { listBookmarks, removeBookmark, sanitizeBookmarkText, upsertBookmark } from './bookmarkStore'
@@ -65,6 +69,9 @@ export const OPS_SHARED_TOOL_NAMES = new Set<string>([
   'moss_bot_studio_settings_read',
   'moss_bot_studio_settings_update',
   'moss_bot_remote_host_save',
+  'moss_bot_remote_engine_install',
+  'moss_bot_remote_models_scan',
+  'moss_bot_remote_model_prepare',
 ])
 
 const CREATIVE_ONLY_NATIVE_NAMES = new Set<string>([
@@ -95,6 +102,49 @@ export const maintenanceSettingsUpdateSchema = z
 
 const SAFE_SSH_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$/
 const SAFE_SSH_USER_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/
+const SAFE_RELEASE_TAG_RE = /^[A-Za-z0-9._-]{1,120}$/
+const SAFE_HF_REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\/[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/
+
+export const remoteEngineInstallToolSchema = z
+  .object({
+    hostId: z.string().trim().min(1).max(80),
+    channel: z.enum(['stable', 'dev']).optional(),
+    flavour: z.enum(['cu12', 'cu13']).optional(),
+    variant: z.enum(['system-cuda', 'bundled']).optional(),
+    architecture: z.enum(['auto', 'standard', 'sm70']).optional(),
+    releaseTag: z.string().trim().regex(SAFE_RELEASE_TAG_RE, 'releaseTag 格式无效').optional(),
+  })
+  .strict()
+
+const remoteModelsScanToolSchema = z.object({ hostId: z.string().trim().min(1).max(80) }).strict()
+
+export const remoteModelPrepareToolSchema = z
+  .object({
+    hostId: z.string().trim().min(1).max(80),
+    modelId: z.string().trim().min(1).max(200).optional(),
+    bundleId: z.string().trim().min(1).max(200).optional(),
+    repo: z.string().trim().regex(SAFE_HF_REPO_RE, 'repo 格式应为 owner/name').optional(),
+  })
+  .strict()
+  .refine((v) => Number(Boolean(v.modelId)) + Number(Boolean(v.bundleId)) + Number(Boolean(v.repo)) <= 1, {
+    message: 'modelId、bundleId 与 repo 最多同时指定一项',
+  })
+
+function summarizeRemoteDownloadTask(task: DownloadTask): Record<string, unknown> {
+  return {
+    id: task.id,
+    targetId: task.targetId,
+    label: task.label,
+    state: task.state,
+    filesDone: task.filesDone,
+    filesTotal: task.filesTotal,
+    bytes: task.bytes,
+    totalBytes: task.totalBytes,
+    speedBps: task.speedBps,
+    ...(task.error ? { error: task.error } : {}),
+    ...(task.connectionError ? { connectionError: task.connectionError } : {}),
+  }
+}
 
 function isSafePathField(value?: string): boolean {
   if (value === undefined) return true
@@ -1816,6 +1866,245 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
             status: saved.status,
           },
         })
+      },
+    },
+    {
+      name: 'moss_bot_remote_engine_install',
+      label: '安装远端推理引擎',
+      description:
+        '使用 MossStudio 内置安全安装器在指定的 Linux x86_64 SSH 主机上安装或更新推理引擎（无任意 shell 执行）。每次均需单次确认卡批准，并会实时推送安装进度。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['hostId'],
+        properties: {
+          hostId: { type: 'string' },
+          channel: { type: 'string', enum: ['stable', 'dev'] },
+          flavour: { type: 'string', enum: ['cu12', 'cu13'] },
+          variant: { type: 'string', enum: ['system-cuda', 'bundled'] },
+          architecture: { type: 'string', enum: ['auto', 'standard', 'sm70'] },
+          releaseTag: { type: 'string' },
+        },
+      },
+      loadMode: 'essential',
+      execute: async (args, ctx) => {
+        assertNotAborted(ctx.signal)
+        const { hostId, ...installOptions } = remoteEngineInstallToolSchema.parse(args)
+        const host = getTrainingHost(getSettings(), hostId)
+        if (!host || host.kind !== 'ssh') {
+          return { content: JSON.stringify({ ok: false, error: `找不到 SSH 远程主机：${hostId}` }), isError: true }
+        }
+        const preview = {
+          hostId: host.id,
+          name: host.name,
+          target: `${host.user}@${host.host}:${host.port}`,
+          options: installOptions,
+        }
+        const capturedGen = getSelfEditGeneration()
+        const blocked = await guardSharedOpsWrite(
+          {
+            actionSuffix: 'remote_engine_install',
+            title: '安装远端推理引擎',
+            summary: `在「${host.name}」（${preview.target}）安装或更新 MossStudio 推理引擎`,
+            argsPreview: JSON.stringify(preview),
+            planPreview: preview,
+          },
+          ctx.signal,
+        )
+        if (blocked) return blocked
+        assertNotAborted(ctx.signal)
+        if (isMaintenance && (!getSelfEditEnabled() || getSelfEditGeneration() !== capturedGen)) {
+          return { content: JSON.stringify({ ok: false, error: '维护模式已退出或会话已变更，已取消远端引擎安装' }), isError: true }
+        }
+        const freshHost = getTrainingHost(getSettings(), hostId)
+        if (!freshHost || freshHost.kind !== 'ssh') {
+          return { content: JSON.stringify({ ok: false, error: `远程主机已变更或移除：${hostId}` }), isError: true }
+        }
+        try {
+          const installed = await installRemoteEngine(
+            freshHost,
+            (phase, message, percent, transfer) => emit(Events.engineRemoteProgress, { hostId, phase, message, percent, ...transfer }),
+            installOptions,
+          )
+          invalidateCatalog()
+          const status = await remoteEngineInfo(hostId, true).catch((err: unknown) => ({
+            online: false,
+            available: false,
+            version: installed.version,
+            gpu: '',
+            cuda: undefined,
+            error: err instanceof Error ? err.message : String(err),
+          }))
+          emit(Events.hostsChanged, { id: hostId })
+          return JSON.stringify({
+            ok: true,
+            hostId,
+            installed: true,
+            available: status.available,
+            version: status.version ?? installed.version,
+            path: installed.path,
+            asset: installed.asset,
+            gpu: status.gpu,
+            cuda: status.cuda,
+            ...(status.error ? { error: status.error } : {}),
+          })
+        } catch (error) {
+          emit(Events.hostsChanged, { id: hostId })
+          return {
+            content: JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }),
+            isError: true,
+          }
+        }
+      },
+    },
+    {
+      name: 'moss_bot_remote_models_scan',
+      label: '扫描远端模型与下载进度',
+      description: '只读扫描指定 SSH 远程主机上已安装的推理模型、模型套装、LoRA 与当前下载任务进度。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['hostId'],
+        properties: {
+          hostId: { type: 'string' },
+        },
+      },
+      loadMode: 'essential',
+      execute: async (args, ctx) => {
+        assertNotAborted(ctx.signal)
+        const { hostId } = remoteModelsScanToolSchema.parse(args)
+        const settings = getSettings()
+        const host = getTrainingHost(settings, hostId)
+        if (!host || host.kind !== 'ssh') {
+          return { content: JSON.stringify({ ok: false, error: `找不到 SSH 远程主机：${hostId}` }), isError: true }
+        }
+        try {
+          const catalog = await getCatalog(settings, true)
+          const [inventory, downloads] = await Promise.all([
+            scanRemoteModels(host, catalog),
+            refreshRemoteDownloads(hostId).catch(() => listRemoteDownloads().filter((task) => task.hostId === hostId)),
+          ])
+          const installedModelSet = new Set(inventory.models.filter((m) => m.installed).map((m) => m.id))
+          const installedBundles = catalog.bundles
+            .filter((b) =>
+              [b.components.dit, b.components.textEncoder, b.components.vae, b.support].every((id) => !id || installedModelSet.has(id)),
+            )
+            .map((b) => ({ id: b.id, name: b.name }))
+          return JSON.stringify({
+            ok: true,
+            hostId,
+            root: inventory.root,
+            files: inventory.files,
+            installedModels: [...installedModelSet],
+            installedAdapters: inventory.adapters.filter((a) => a.installed).map((a) => a.id),
+            installedBundles,
+            ...(inventory.workerModels ? { workerModels: inventory.workerModels.map((m) => ({ id: m.id, name: m.name })) } : {}),
+            ...(inventory.defaultModelId ? { defaultModelId: inventory.defaultModelId } : {}),
+            downloads: downloads.map(summarizeRemoteDownloadTask),
+          })
+        } catch (error) {
+          return {
+            content: JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }),
+            isError: true,
+          }
+        }
+      },
+    },
+    {
+      name: 'moss_bot_remote_model_prepare',
+      label: '准备远端推理模型',
+      description:
+        '使用 MossStudio 内置远端下载器为指定 SSH 主机下载推理模型（可传 bundleId 下载完整套装、modelId 下载目录模型/LoRA、repo 指定 HF 仓库，或留空准备默认 MOSS-Image SFT 模型）。每次均需单次确认卡批准，随后可用扫描工具轮询进度。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['hostId'],
+        properties: {
+          hostId: { type: 'string' },
+          bundleId: { type: 'string' },
+          modelId: { type: 'string' },
+          repo: { type: 'string', description: '可选：Hugging Face 仓库 owner/name（默认 OpenMOSS-Team/MOSS-Image-SFT）' },
+        },
+      },
+      loadMode: 'essential',
+      execute: async (args, ctx) => {
+        assertNotAborted(ctx.signal)
+        const { hostId, modelId, bundleId, repo } = remoteModelPrepareToolSchema.parse(args)
+        const settings = getSettings()
+        const host = getTrainingHost(settings, hostId)
+        if (!host || host.kind !== 'ssh') {
+          return { content: JSON.stringify({ ok: false, error: `找不到 SSH 远程主机：${hostId}` }), isError: true }
+        }
+        const targetLabel = bundleId ? `套装 ${bundleId}` : modelId ? `模型 ${modelId}` : `仓库 ${repo ?? 'OpenMOSS-Team/MOSS-Image-SFT'}`
+        const preview = {
+          hostId: host.id,
+          name: host.name,
+          target: `${host.user}@${host.host}:${host.port}`,
+          ...(bundleId ? { bundleId } : {}),
+          ...(modelId ? { modelId } : {}),
+          ...(repo ? { repo } : !bundleId && !modelId ? { repo: 'OpenMOSS-Team/MOSS-Image-SFT' } : {}),
+        }
+        const capturedGen = getSelfEditGeneration()
+        const blocked = await guardSharedOpsWrite(
+          {
+            actionSuffix: 'remote_model_prepare',
+            title: '准备远端推理模型',
+            summary: `在「${host.name}」（${preview.target}）下载${targetLabel}`,
+            argsPreview: JSON.stringify(preview),
+            planPreview: preview,
+          },
+          ctx.signal,
+        )
+        if (blocked) return blocked
+        assertNotAborted(ctx.signal)
+        if (isMaintenance && (!getSelfEditEnabled() || getSelfEditGeneration() !== capturedGen)) {
+          return { content: JSON.stringify({ ok: false, error: '维护模式已退出或会话已变更，已取消远端模型下载' }), isError: true }
+        }
+        const freshHost = getTrainingHost(getSettings(), hostId)
+        if (!freshHost || freshHost.kind !== 'ssh') {
+          return { content: JSON.stringify({ ok: false, error: `远程主机已变更或移除：${hostId}` }), isError: true }
+        }
+        try {
+          const catalog = await getCatalog(getSettings(), true)
+          if (bundleId) {
+            const bundle = catalog.bundles.find((b) => b.id === bundleId)
+            if (!bundle) {
+              return { content: JSON.stringify({ ok: false, error: `找不到模型套装：${bundleId}` }), isError: true }
+            }
+            const inventory = await scanRemoteModels(freshHost, catalog).catch(() => null)
+            const installedSet = new Set(inventory?.models.filter((m) => m.installed).map((m) => m.id) ?? [])
+            const partIds = [
+              ...new Set([bundle.components.dit, bundle.components.textEncoder, bundle.components.vae, bundle.support].filter(Boolean)),
+            ]
+            const tasks = []
+            for (const partId of partIds) {
+              if (installedSet.has(partId)) continue
+              const entry = catalog.models.find((m) => m.id === partId)
+              if (!entry) continue
+              tasks.push(summarizeRemoteDownloadTask(await prepareRemoteModel(freshHost, entry)))
+            }
+            emit(Events.hostsChanged, { id: hostId })
+            return JSON.stringify({ ok: true, hostId, bundleId, started: tasks.length, tasks })
+          }
+          if (modelId) {
+            const entry = catalog.models.find((m) => m.id === modelId) ?? catalog.adapters.find((a) => a.id === modelId)
+            if (!entry) {
+              return { content: JSON.stringify({ ok: false, error: `找不到目录模型或 LoRA：${modelId}` }), isError: true }
+            }
+            const task = await prepareRemoteModel(freshHost, entry)
+            emit(Events.hostsChanged, { id: hostId })
+            return JSON.stringify({ ok: true, hostId, tasks: [summarizeRemoteDownloadTask(task)] })
+          }
+          const task = await prepareRemoteDefaultModel(freshHost, repo)
+          emit(Events.hostsChanged, { id: hostId })
+          return JSON.stringify({ ok: true, hostId, tasks: [summarizeRemoteDownloadTask(task)] })
+        } catch (error) {
+          emit(Events.hostsChanged, { id: hostId })
+          return {
+            content: JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }),
+            isError: true,
+          }
+        }
       },
     },
     {
