@@ -7,6 +7,7 @@ import type {
   MossBotAttachment,
   MossBotCardRef,
   MossBotMessage,
+  MossBotPermissionMode,
   MossBotRuntimeInfo,
   MossBotSendInput,
   MossBotState,
@@ -82,7 +83,7 @@ interface ActiveTurn {
 
 interface SessionSlot {
   threadId: string
-  role: 'concierge' | 'worker'
+  role: 'concierge' | 'worker' | 'maintenance'
   generation: number
   client: OmpRpcClient | null
   secret: string
