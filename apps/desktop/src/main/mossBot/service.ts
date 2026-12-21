@@ -244,36 +244,46 @@ interface SessionSlot {
   lastMemoryRevision: number
   lastMemoryProjectId?: string
   effectiveThinkingLevel?: string
-  thinkingSyncSeq?: number
+  thinkingSyncChain?: Promise<boolean>
+  thinkingSyncPending?: number
   activeTurn: ActiveTurn | null
 }
 
 /**
- * Single centralized thinking-level sync path used by startup reconciliation,
- * pre-send retry, and live settings updates so `effectiveThinkingLevel` never
- * goes stale after a failed hot-switch or out-of-order concurrent change.
+ * Serialized per-slot thinking-level sync path used by startup reconciliation,
+ * pre-send retry, and live settings updates so concurrent `setThinkingLevel`
+ * RPC calls never apply out of order and `effectiveThinkingLevel` stays exact.
  */
-async function applySlotThinkingLevel(slot: SessionSlot, target: MossBotThinkingLevel): Promise<boolean> {
+function applySlotThinkingLevel(slot: SessionSlot, target: MossBotThinkingLevel): Promise<boolean> {
   const client = slot.client
-  const seq = (slot.thinkingSyncSeq ?? 0) + 1
-  slot.thinkingSyncSeq = seq
-  if (!client?.alive) {
-    slot.effectiveThinkingLevel = undefined
-    return false
-  }
-  try {
-    await client.setThinkingLevel(target)
-    if (slot.client === client && slot.thinkingSyncSeq === seq) {
-      slot.effectiveThinkingLevel = target
-    }
-    return true
-  } catch (error) {
-    if (slot.client === client && slot.thinkingSyncSeq === seq) {
-      slot.effectiveThinkingLevel = undefined
-    }
-    console.warn(`[moss-bot] failed to sync thinking level (${target}) on ${slot.threadId}`, error)
-    return false
-  }
+  slot.thinkingSyncPending = (slot.thinkingSyncPending ?? 0) + 1
+  const prev = slot.thinkingSyncChain ?? Promise.resolve(true)
+  const next = prev
+    .catch(() => false)
+    .then(async () => {
+      if (!client?.alive || slot.client !== client) {
+        if (slot.client === client) slot.effectiveThinkingLevel = undefined
+        return false
+      }
+      try {
+        await client.setThinkingLevel(target)
+        if (slot.client === client) {
+          slot.effectiveThinkingLevel = target
+        }
+        return true
+      } catch (error) {
+        if (slot.client === client) {
+          slot.effectiveThinkingLevel = undefined
+        }
+        console.warn(`[moss-bot] failed to sync thinking level (${target}) on ${slot.threadId}`, error)
+        return false
+      }
+    })
+    .finally(() => {
+      slot.thinkingSyncPending = Math.max(0, (slot.thinkingSyncPending ?? 1) - 1)
+    })
+  slot.thinkingSyncChain = next
+  return next
 }
 
 /**
@@ -750,7 +760,9 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
         }
       },
       onThinkingLevelChanged: (level) => {
-        placeholderSlot.effectiveThinkingLevel = level
+        if ((placeholderSlot.thinkingSyncPending ?? 0) === 0) {
+          placeholderSlot.effectiveThinkingLevel = level
+        }
         const prev = statsByThread.get(thread.id)
         if (prev) {
           const next = { ...prev, effectiveThinkingLevel: level, updatedAt: new Date().toISOString() }
@@ -1037,9 +1049,16 @@ async function startTurn(
   try {
     const turnProjectId = tryParseProjectIdFromBoardId(turnBoardId)
     const curMemRev = getMemoryRevision()
-    const desiredThinking = getMossBotThinkingLevel()
-    if (slot.effectiveThinkingLevel !== desiredThinking) {
-      await applySlotThinkingLevel(slot, desiredThinking)
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      if (slot.thinkingSyncChain && (slot.thinkingSyncPending ?? 0) > 0) {
+        await slot.thinkingSyncChain
+      }
+      if (turn.finished || turn.stopRequested || slot.activeTurn !== turn) break
+      const desiredThinking = getMossBotThinkingLevel()
+      if (slot.effectiveThinkingLevel === desiredThinking && (slot.thinkingSyncPending ?? 0) === 0) break
+      const ok = await applySlotThinkingLevel(slot, desiredThinking)
+      if (!ok) break
+      if (turn.finished || turn.stopRequested || slot.activeTurn !== turn) break
     }
     // Revalidate ownership, active-turn identity, and stop requests after awaiting thinking-level sync.
     if (turn.finished || slot.activeTurn !== turn) {
