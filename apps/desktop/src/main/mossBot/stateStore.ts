@@ -20,8 +20,10 @@ import {
   forgetMemoryLesson,
   forgetMemoryTopic,
   formatMemoryDigest,
+  getMemoryOverview,
   saveMemoryProfile,
   saveMemoryTopic,
+  saveProjectMemorySummary,
   updateMemoryLesson,
 } from './memoryStore'
 
@@ -52,6 +54,7 @@ export interface MossBotPromptContext {
   skillDirectory?: string
   permissionMode?: MossBotPermissionMode
   selfEditEnabled?: boolean
+  projectId?: string
 }
 
 let streamId = `mb_${randomUUID().slice(0, 8)}`
@@ -63,7 +66,7 @@ const eventLog: MossBotEventEnvelope[] = []
 let stateCache: PersistedMossBotState | null = null
 
 export function conciergePrompt(ctx: MossBotPromptContext = {}): string {
-  const digest = formatMemoryDigest()
+  const digest = formatMemoryDigest(ctx.projectId)
   const modeHint = PERMISSION_PROMPT_HINTS[ctx.permissionMode ?? getMossBotPermissionMode()]
   const selfEditHint =
     (ctx.selfEditEnabled ?? selfEditEnabled)
@@ -78,6 +81,7 @@ export function conciergePrompt(ctx: MossBotPromptContext = {}): string {
     '把重要灵感、画面配方、成品图、分镜清单整理成画板上的便利贴（支持 note / prompt / image / checklist / task / custom 自定义结构化卡片，custom 卡支持自定义 badge 标签与结构化 fields 字段，也可通过模板工具读取或保存可复用模板），并用连线把便利贴之间或便利贴与原生画面卡片串起来。',
     '在协作中发现可复用的修正经验或审美规则时，可用经验沉淀工具记录；当长期记忆、主题记忆与经验足够丰富时，可用记忆提炼技能工具把它们整理成「待启用草稿」技能（默认停用，并标注来源与提炼依据），提醒用户在「技能与规范」里审阅后启用。',
     '画板顶端有一条全局常驻书签栏，展示持久状态（算力机器、模型、记忆、技能、种类、控制台）与跨项目提醒；你可以主动查询并按需添加/更新/移除自己创建的精简提醒或状态书签（最多 8 个），不要修改或删除用户书签。',
+    '按任务的主要交付目标，最多加载一个 workflow-* 技能：文生图 → workflow-t2i；参考图编辑 → workflow-i2i；漫画分镜 → workflow-manga；模型训练 → workflow-training。无需场景流程时不加载。',
     '轻操作、闲聊、查记忆、记偏好、建/改便利贴自己直接完成；多步复杂出图或系列整理可用内部后台子助手异步处理（同类课题复用同一 projectKey 保持缓存），立即回复用户无需干等。',
     ctx.skillDirectory ?? '',
     ctx.capabilityDirectory ?? '',
@@ -88,11 +92,12 @@ export function conciergePrompt(ctx: MossBotPromptContext = {}): string {
 }
 
 export function workerPrompt(ctx: MossBotPromptContext = {}): string {
-  const digest = formatMemoryDigest()
+  const digest = formatMemoryDigest(ctx.projectId)
   const modeHint = PERMISSION_PROMPT_HINTS[ctx.permissionMode ?? getMossBotPermissionMode()]
   return [
     '你是 Moss Bot 的后台创作执行子助手，请将委派的多步创作、提示词润色、画板编排或生图任务一次做透，并用简洁中文总结「核心结论 / 生成与画板成果 / 下一步建议」。',
     modeHint,
+    '按任务的主要交付目标，最多加载一个 workflow-* 技能：文生图 → workflow-t2i；参考图编辑 → workflow-i2i；漫画分镜 → workflow-manga；模型训练 → workflow-training。无需场景流程时不加载。',
     '产出的关键配方、角色/分镜自定义卡、图片和清单请整理到画板便利贴，并可使用全部已启用的 MossStudio 能力。',
     ctx.skillDirectory ?? '',
     ctx.capabilityDirectory ?? '',
@@ -310,33 +315,41 @@ export const mossBotBoards = {
 }
 
 export const mossBotMemory = {
+  get(projectId?: string) {
+    return getMemoryOverview(projectId)
+  },
   async saveProfile(profile: string) {
     const memory = await saveMemoryProfile(profile)
     pushMossBotEvent({ kind: 'memory-updated', memory })
     return memory
   },
-  async saveTopic(input: { slug?: string; title: string; content: string }) {
+  async saveProjectSummary(projectId: string, summary: string) {
+    const memory = await saveProjectMemorySummary(projectId, summary)
+    pushMossBotEvent({ kind: 'memory-updated', memory })
+    return memory
+  },
+  async saveTopic(input: Parameters<typeof saveMemoryTopic>[0]) {
     const res = await saveMemoryTopic(input)
     pushMossBotEvent({ kind: 'memory-updated', memory: res.overview })
     return res
   },
-  async forgetTopic(slug: string) {
-    const memory = await forgetMemoryTopic(slug)
+  async forgetTopic(slug: string, options?: Parameters<typeof forgetMemoryTopic>[1]) {
+    const memory = await forgetMemoryTopic(slug, options)
     pushMossBotEvent({ kind: 'memory-updated', memory })
     return memory
   },
-  async addLesson(input: { summary: string; context?: string }) {
+  async addLesson(input: Parameters<typeof appendMemoryLesson>[0]) {
     const res = await appendMemoryLesson(input)
     pushMossBotEvent({ kind: 'memory-updated', memory: res.overview })
     return res
   },
-  async updateLesson(input: { id: string; summary: string; context?: string }) {
+  async updateLesson(input: Parameters<typeof updateMemoryLesson>[0]) {
     const res = await updateMemoryLesson(input)
     pushMossBotEvent({ kind: 'memory-updated', memory: res.overview })
     return res
   },
-  async forgetLesson(id: string) {
-    const memory = await forgetMemoryLesson(id)
+  async forgetLesson(id: string, options?: Parameters<typeof forgetMemoryLesson>[1]) {
+    const memory = await forgetMemoryLesson(id, options)
     pushMossBotEvent({ kind: 'memory-updated', memory })
     return memory
   },

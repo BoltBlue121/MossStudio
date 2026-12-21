@@ -482,10 +482,18 @@ export function registerIpc(): void {
   handleMossBot(Ipc.mossBotSelfEditSet, schemas.mossBotSelfEditSet, ({ enabled }) => setMossBotSelfEditState(enabled))
   handleMossBot(Ipc.mossBotMemorySaveProfile, schemas.mossBotMemorySaveProfile, ({ profile }) => mossBotMemory.saveProfile(profile))
   handleMossBot(Ipc.mossBotMemorySaveTopic, schemas.mossBotMemorySaveTopic, (input) => mossBotMemory.saveTopic(input))
-  handleMossBot(Ipc.mossBotMemoryForgetTopic, schemas.mossBotMemoryForgetTopic, ({ slug }) => mossBotMemory.forgetTopic(slug))
+  handleMossBot(Ipc.mossBotMemoryForgetTopic, schemas.mossBotMemoryForgetTopic, ({ slug, scope, projectId }) =>
+    mossBotMemory.forgetTopic(slug, { scope, projectId }),
+  )
   handleMossBot(Ipc.mossBotMemoryLessonAdd, schemas.mossBotMemoryLessonAdd, (input) => mossBotMemory.addLesson(input))
   handleMossBot(Ipc.mossBotMemoryLessonUpdate, schemas.mossBotMemoryLessonUpdate, (input) => mossBotMemory.updateLesson(input))
-  handleMossBot(Ipc.mossBotMemoryLessonDelete, schemas.mossBotMemoryLessonDelete, ({ id }) => mossBotMemory.forgetLesson(id))
+  handleMossBot(Ipc.mossBotMemoryLessonDelete, schemas.mossBotMemoryLessonDelete, ({ id, scope, projectId }) =>
+    mossBotMemory.forgetLesson(id, { scope, projectId }),
+  )
+  handleMossBot(Ipc.mossBotMemoryProjectGet, schemas.mossBotMemoryProjectGet, ({ projectId }) => mossBotMemory.get(projectId))
+  handleMossBot(Ipc.mossBotMemorySummarySave, schemas.mossBotMemorySummarySave, ({ projectId, summary }) =>
+    mossBotMemory.saveProjectSummary(projectId, summary),
+  )
   handleMossBot(Ipc.mossBotBookmarksGet, null, () => mossBotBookmarks.list())
   handleMossBot(Ipc.mossBotBookmarksSetBuiltins, schemas.mossBotBookmarksSetBuiltins, ({ visibleBuiltins }) =>
     mossBotBookmarks.setVisibleBuiltins(visibleBuiltins),

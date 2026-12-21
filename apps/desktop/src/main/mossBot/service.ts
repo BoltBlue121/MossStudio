@@ -21,7 +21,7 @@ import { getSettings } from '../services/settings'
 import { listBookmarks } from './bookmarkStore'
 import { listBoards, upsertStickyCard } from './boardStore'
 import { buildMossBotTools } from './capabilityBridge'
-import { getMemoryOverview } from './memoryStore'
+import { getMemoryOverview, tryParseProjectIdFromBoardId } from './memoryStore'
 import { listMossBotSkills } from './skillStore'
 import { listStickyTemplates } from './templateStore'
 import {
@@ -135,7 +135,8 @@ export async function getMossBotState(): Promise<MossBotState> {
   const cursor = getMossBotStreamCursor()
   const state = loadMossBotState()
   const boardInfo = listBoards()
-  const memory = getMemoryOverview()
+  const activeProjectId = tryParseProjectIdFromBoardId(boardInfo.activeBoardId)
+  const memory = getMemoryOverview(activeProjectId)
   const mergedMessages: Record<string, MossBotMessage[]> = {}
   for (const [tid, list] of Object.entries(state.messages)) {
     const activeTurn = sessions.get(tid)?.activeTurn
@@ -367,6 +368,7 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
       skillDirectory: toolBundle.skillDirectory,
       permissionMode: getMossBotPermissionMode(),
       selfEditEnabled: getMossBotSelfEditEnabled(),
+      projectId: tryParseProjectIdFromBoardId(boardId),
     }
     const rpcArgs = buildOmpRpcArgs({
       providerKey: dirs.providerKey,

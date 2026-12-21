@@ -28,7 +28,9 @@ import {
   recallMemory,
   saveMemoryProfile,
   saveMemoryTopic,
+  tryParseProjectIdFromBoardId,
   updateMemoryLesson,
+  zoomMemory,
 } from './memoryStore'
 import type { OmpHostToolDef } from './ompRpcClient'
 import {
@@ -59,7 +61,21 @@ const nativeStickyLinkSchema = z
     label: z.string().max(80).optional(),
   })
   .strict()
-const nativeMemoryRecallSchema = z.object({ query: z.string().max(500) }).strict()
+const nativeMemoryRecallSchema = z
+  .object({
+    query: z.string().max(500),
+    scope: z.enum(['global', 'project', 'all']).optional(),
+    includeArchived: z.boolean().optional(),
+  })
+  .strict()
+const nativeMemoryZoomSchema = z
+  .object({
+    target: z.enum(['tree', 'profile', 'summary', 'topic', 'lesson']),
+    scope: z.enum(['global', 'project']).optional(),
+    slug: z.string().max(120).optional(),
+    id: z.string().max(40).optional(),
+  })
+  .strict()
 const nativeBookmarkPinSchema = z
   .object({
     id: z
@@ -81,6 +97,7 @@ const nativeBookmarkUnpinSchema = z
 const nativeMemoryRememberSchema = z
   .object({
     scope: z.enum(['profile', 'topic']),
+    memoryScope: z.enum(['global', 'project']).optional(),
     title: z.string().max(120).optional(),
     slug: z.string().max(80).optional(),
     content: z.string().trim().min(1).max(20_000),
@@ -99,6 +116,8 @@ const nativeMemoryLessonSchema = z
   .object({
     summary: z.string().trim().min(1).max(600),
     context: z.string().max(600).optional(),
+    scope: z.enum(['global', 'project']).optional(),
+    tags: z.array(z.string().trim().min(1).max(32)).max(16).optional(),
   })
   .strict()
 const nativeMemoryUpdateProfileSchema = z
@@ -111,8 +130,20 @@ const nativeMemoryUpdateProfileSchema = z
     message: '请提供非空创作画像内容，或明确设置 clear: true 以清空',
   })
 const nativeMemoryForgetSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('topic'), slug: z.string().trim().min(1).max(120) }).strict(),
-  z.object({ kind: z.literal('lesson'), id: z.string().regex(/^les-[a-z0-9-]{1,32}$/, '经验编号无效') }).strict(),
+  z
+    .object({
+      kind: z.literal('topic'),
+      slug: z.string().trim().min(1).max(120),
+      scope: z.enum(['global', 'project']).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('lesson'),
+      id: z.string().regex(/^les-[a-z0-9-]{1,32}$/, '经验编号无效'),
+      scope: z.enum(['global', 'project']).optional(),
+    })
+    .strict(),
 ])
 const nativeSkillManageSchema = z.discriminatedUnion('action', [
   z
@@ -249,6 +280,17 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
   const policySignature = `${[...allowed].sort().join(',')}|wh:${settings.workerHostsEnabled === true ? 1 : 0}|pm:${getPermissionMode()}|se:${getSelfEditEnabled() ? 1 : 0}|sk:${enabledSkillSig}`
   const capabilityDirectory = buildCapabilityDirectory(options.dispatcher, settings)
   const skillDirectory = buildSkillDirectoryPrompt(options.dispatcher)
+  const activeProjectId = tryParseProjectIdFromBoardId(options.boardId)
+  const resolveToolProjectScope = (
+    requested?: 'global' | 'project',
+  ): { scope: 'global' | 'project'; projectId?: string } | { error: string } => {
+    const scope = requested ?? 'global'
+    if (scope === 'project') {
+      if (!activeProjectId) return { error: '当前画板未绑定具体项目，无法读写项目级记忆' }
+      return { scope: 'project', projectId: activeProjectId }
+    }
+    return { scope: 'global' }
+  }
 
   async function guardNativeWrite(
     meta: { actionId: string; packId: string; title: string; summary: string; argsPreview: string; alwaysApprove?: boolean },
@@ -825,7 +867,8 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
     {
       name: 'moss_bot_memory_record_lesson',
       label: '记录经验沉淀',
-      description: '记录一条在创作、审片或纠偏中发现的可复用经验（后续可提炼为草稿技能）。严禁记录 API Key 或密码。',
+      description:
+        '记录一条在创作、审片或纠偏中发现的可复用经验（支持 global 或当前项目 project，后续可提炼为草稿技能）。严禁记录 API Key 或密码。',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -833,24 +876,28 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
         properties: {
           summary: { type: 'string', description: '简洁可复用的经验结论' },
           context: { type: 'string', description: '触发场景或来源画布（可选）' },
+          scope: { type: 'string', enum: ['global', 'project'], description: '默认 global' },
+          tags: { type: 'array', items: { type: 'string' }, description: '可选标签（最多 16 个）' },
         },
       },
       loadMode: 'essential',
       execute: async (args, ctx) => {
         assertNotAborted(ctx.signal)
         const parsed = nativeMemoryLessonSchema.parse(args)
+        const targetScope = resolveToolProjectScope(parsed.scope)
+        if ('error' in targetScope) return { content: JSON.stringify({ ok: false, error: targetScope.error }), isError: true }
         const blocked = await guardNativeWrite(
           {
             actionId: 'moss_bot.memory.lesson',
             packId: 'moss_bot.memory',
             title: '记录经验沉淀',
-            summary: `记录经验「${parsed.summary.slice(0, 60)}」`,
-            argsPreview: JSON.stringify(parsed),
+            summary: `记录${targetScope.scope === 'project' ? '项目' : '全局'}经验「${parsed.summary.slice(0, 60)}」`,
+            argsPreview: JSON.stringify({ ...parsed, ...targetScope }),
           },
           ctx.signal,
         )
         if (blocked) return blocked
-        const res = await appendMemoryLesson(parsed)
+        const res = await appendMemoryLesson({ ...parsed, ...targetScope })
         options.onMemoryChanged(res.overview)
         return JSON.stringify({ ok: true, lesson: res.lesson })
       },
@@ -858,40 +905,108 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
     {
       name: 'moss_bot_memory_recall',
       label: '检索个人创作记忆',
-      description: '按关键词检索用户的审美偏好、角色设定、常用 LoRA 配方或历史经验。',
+      description: '按关键词检索当前项目与全局的审美偏好、角色设定、常用 LoRA 配方或历史经验。',
       parameters: {
         type: 'object',
         additionalProperties: false,
         required: ['query'],
-        properties: { query: { type: 'string' } },
+        properties: {
+          query: { type: 'string' },
+          scope: { type: 'string', enum: ['global', 'project', 'all'] },
+          includeArchived: { type: 'boolean' },
+        },
       },
       loadMode: 'essential',
       execute: (args, ctx) => {
         assertNotAborted(ctx.signal)
-        const { query } = nativeMemoryRecallSchema.parse(args)
-        return JSON.stringify({ matches: recallMemory(query) })
+        const parsed = nativeMemoryRecallSchema.parse(args)
+        return JSON.stringify({
+          matches: recallMemory(parsed.query, {
+            projectId: activeProjectId,
+            scope: parsed.scope,
+            includeArchived: parsed.includeArchived,
+          }),
+        })
+      },
+    },
+    {
+      name: 'moss_bot_memory_zoom',
+      label: '查看记忆详情',
+      description: '按需读取记忆摘要树、全局画像、当前项目摘要或指定主题/经验全文（只读，严禁跨项目读取）。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['target'],
+        properties: {
+          target: { type: 'string', enum: ['tree', 'profile', 'summary', 'topic', 'lesson'] },
+          scope: { type: 'string', enum: ['global', 'project'] },
+          slug: { type: 'string' },
+          id: { type: 'string' },
+        },
+      },
+      loadMode: 'essential',
+      execute: (args, ctx) => {
+        assertNotAborted(ctx.signal)
+        const parsed = nativeMemoryZoomSchema.parse(args)
+        const targetScope = resolveToolProjectScope(parsed.scope)
+        if ('error' in targetScope) return { content: JSON.stringify({ ok: false, error: targetScope.error }), isError: true }
+        try {
+          return JSON.stringify(
+            zoomMemory({
+              target: parsed.target,
+              scope: targetScope.scope,
+              projectId: parsed.target === 'tree' || parsed.target === 'summary' ? activeProjectId : targetScope.projectId,
+              slug: parsed.slug,
+              id: parsed.id,
+            }),
+          )
+        } catch (error) {
+          return { content: JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }), isError: true }
+        }
       },
     },
     {
       name: 'moss_bot_memory_list',
-      label: '列出全局记忆清单',
-      description: '结构化列出跨项目共享的全局长期记忆（个人资料、主题记忆与经验沉淀的完整 ID/slug 与内容，用于审阅去重）。',
+      label: '列出分层记忆清单',
+      description: '结构化列出全局（L3/L4）与当前项目（L2/L4）长期记忆的完整 ID/slug 与内容，用于审阅去重。',
       parameters: { type: 'object', additionalProperties: false, properties: {} },
       loadMode: 'essential',
       execute: (_args, ctx) => {
         assertNotAborted(ctx.signal)
-        const overview = getMemoryOverview()
+        const overview = getMemoryOverview(activeProjectId)
         return JSON.stringify({
-          scope: 'global',
+          scope: 'all',
+          activeProjectId: activeProjectId ?? null,
           profile: overview.profile,
           topics: overview.topics.map((t) => ({ slug: t.slug, title: t.title, content: t.content, updatedAt: t.updatedAt })),
           lessons: (overview.lessons ?? []).map((l) => ({
             id: l.id,
             summary: l.summary,
+            status: l.status ?? 'active',
+            ...(l.tags?.length ? { tags: l.tags } : {}),
             ...(l.context ? { context: l.context } : {}),
             createdAt: l.createdAt,
             untrusted: true,
           })),
+          ...(activeProjectId
+            ? {
+                projectTopics: (overview.projectTopics ?? []).map((t) => ({
+                  slug: t.slug,
+                  title: t.title,
+                  content: t.content,
+                  updatedAt: t.updatedAt,
+                })),
+                projectLessons: (overview.projectLessons ?? []).map((l) => ({
+                  id: l.id,
+                  summary: l.summary,
+                  status: l.status ?? 'active',
+                  ...(l.tags?.length ? { tags: l.tags } : {}),
+                  ...(l.context ? { context: l.context } : {}),
+                  createdAt: l.createdAt,
+                  untrusted: true,
+                })),
+              }
+            : {}),
         })
       },
     },
@@ -930,34 +1045,57 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
     },
     {
       name: 'moss_bot_memory_update_lesson',
-      label: '编辑经验沉淀',
-      description: '仅在用户开启「编辑模式」后可用：修订或合并一条已有的经验沉淀记录（按 id 更新）。',
+      label: '编辑或流转经验沉淀',
+      description: '仅在用户开启「编辑模式」后可用：修订、加标签或流转经验沉淀状态（active / promoted / archived）。',
       parameters: {
         type: 'object',
         additionalProperties: false,
-        required: ['id', 'summary'],
+        required: ['id'],
         properties: {
           id: { type: 'string', description: '经验编号，如 les-1234abcd' },
           summary: { type: 'string' },
           context: { type: 'string' },
+          scope: { type: 'string', enum: ['global', 'project'] },
+          tags: { type: 'array', items: { type: 'string' } },
+          status: { type: 'string', enum: ['active', 'promoted', 'archived'] },
         },
       },
       loadMode: 'essential',
       execute: async (args, ctx) => {
         assertNotAborted(ctx.signal)
         const parsed = schemas.mossBotMemoryLessonUpdate.parse(args)
+        const targetScope = resolveToolProjectScope(parsed.scope)
+        if ('error' in targetScope) return { content: JSON.stringify({ ok: false, error: targetScope.error }), isError: true }
+        const capturedGen = getSelfEditGeneration()
         const blocked = await guardSelfEdit(
           {
             actionId: 'moss_bot.self_edit.memory.lesson_update',
             title: '更新经验沉淀',
-            summary: `修订经验「${parsed.id}」为：${parsed.summary.slice(0, 60)}`,
-            argsPreview: JSON.stringify(parsed),
-            planPreview: parsed,
+            summary: `更新${targetScope.scope === 'project' ? '项目' : '全局'}经验「${parsed.id}」${parsed.status ? ` → ${parsed.status}` : ''}`,
+            argsPreview: JSON.stringify({ ...parsed, ...targetScope }),
+            planPreview: { ...parsed, ...targetScope },
           },
           ctx.signal,
         )
         if (blocked) return blocked
-        const res = await updateMemoryLesson(parsed)
+        const res = await updateMemoryLesson(
+          {
+            id: parsed.id,
+            summary: parsed.summary,
+            context: parsed.context,
+            tags: parsed.tags,
+            status: parsed.status,
+            ...targetScope,
+          },
+          {
+            beforeWrite: () => {
+              assertNotAborted(ctx.signal)
+              if (!getSelfEditEnabled() || getSelfEditGeneration() !== capturedGen) {
+                throw codedError('E_SELF_EDIT_REVOKED', '编辑模式已关闭或会话已变更，已取消经验更新')
+              }
+            },
+          },
+        )
         options.onMemoryChanged(res.overview)
         return JSON.stringify({ ok: true, lesson: res.lesson })
       },
@@ -972,6 +1110,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
         required: ['kind'],
         properties: {
           kind: { type: 'string', enum: ['topic', 'lesson'] },
+          scope: { type: 'string', enum: ['global', 'project'] },
           slug: { type: 'string' },
           id: { type: 'string' },
         },
@@ -980,21 +1119,24 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
       execute: async (args, ctx) => {
         assertNotAborted(ctx.signal)
         const parsed = nativeMemoryForgetSchema.parse(args)
+        const targetScope = resolveToolProjectScope(parsed.scope)
+        if ('error' in targetScope) return { content: JSON.stringify({ ok: false, error: targetScope.error }), isError: true }
         const target = parsed.kind === 'topic' ? parsed.slug : parsed.id
         const blocked = await guardSelfEdit(
           {
             actionId: 'moss_bot.self_edit.memory.forget',
             title: parsed.kind === 'topic' ? '删除主题记忆' : '删除经验沉淀',
-            summary: `删除全局${parsed.kind === 'topic' ? '主题记忆' : '经验沉淀'}「${target}」`,
-            argsPreview: JSON.stringify(parsed),
-            planPreview: parsed,
+            summary: `删除${targetScope.scope === 'project' ? '项目' : '全局'}${parsed.kind === 'topic' ? '主题记忆' : '经验沉淀'}「${target}」`,
+            argsPreview: JSON.stringify({ ...parsed, ...targetScope }),
+            planPreview: { ...parsed, ...targetScope },
           },
           ctx.signal,
         )
         if (blocked) return blocked
-        const overview = parsed.kind === 'topic' ? await forgetMemoryTopic(parsed.slug) : await forgetMemoryLesson(parsed.id)
+        const overview =
+          parsed.kind === 'topic' ? await forgetMemoryTopic(parsed.slug, targetScope) : await forgetMemoryLesson(parsed.id, targetScope)
         options.onMemoryChanged(overview)
-        return JSON.stringify({ ok: true, removed: parsed })
+        return JSON.stringify({ ok: true, removed: { ...parsed, ...targetScope } })
       },
     },
     {
@@ -1122,6 +1264,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
         required: ['scope', 'content'],
         properties: {
           scope: { type: 'string', enum: ['profile', 'topic'] },
+          memoryScope: { type: 'string', enum: ['global', 'project'], description: '仅 topic 有效，默认 global' },
           title: { type: 'string' },
           slug: { type: 'string' },
           content: { type: 'string' },
@@ -1131,13 +1274,18 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
       execute: async (args, ctx) => {
         assertNotAborted(ctx.signal)
         const parsed = nativeMemoryRememberSchema.parse(args)
+        const targetScope = parsed.scope === 'topic' ? resolveToolProjectScope(parsed.memoryScope) : { scope: 'global' as const }
+        if ('error' in targetScope) return { content: JSON.stringify({ ok: false, error: targetScope.error }), isError: true }
         const blocked = await guardNativeWrite(
           {
             actionId: 'moss_bot.memory.remember',
             packId: 'moss_bot.memory',
             title: '记录个人创作记忆',
-            summary: parsed.scope === 'profile' ? '追加个人创作画像' : `保存主题记忆「${parsed.title?.trim() || '创作笔记'}」`,
-            argsPreview: JSON.stringify({ scope: parsed.scope, title: parsed.title, slug: parsed.slug }),
+            summary:
+              parsed.scope === 'profile'
+                ? '追加个人创作画像'
+                : `保存${targetScope.scope === 'project' ? '项目' : '全局'}主题记忆「${parsed.title?.trim() || '创作笔记'}」`,
+            argsPreview: JSON.stringify({ scope: parsed.scope, ...targetScope, title: parsed.title, slug: parsed.slug }),
           },
           ctx.signal,
         )
@@ -1148,9 +1296,9 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
           return JSON.stringify({ ok: true, scope: 'profile' })
         }
         const title = parsed.title?.trim() || '创作笔记'
-        const res = await saveMemoryTopic({ title, slug: parsed.slug, content: parsed.content })
+        const res = await saveMemoryTopic({ title, slug: parsed.slug, content: parsed.content, ...targetScope })
         options.onMemoryChanged(res.overview)
-        return JSON.stringify({ ok: true, topic: { slug: res.topic.slug, title: res.topic.title } })
+        return JSON.stringify({ ok: true, ...targetScope, topic: { slug: res.topic.slug, title: res.topic.title } })
       },
     },
     {

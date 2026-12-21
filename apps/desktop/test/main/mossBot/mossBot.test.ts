@@ -42,6 +42,7 @@ import type { MossBotPermissionMode } from '@shared/mossBot'
 import {
   appendMemoryLesson,
   appendMemoryProfileNote,
+  buildMemoryTreeSummary,
   consolidateMemoryDigest,
   forgetMemoryLesson,
   forgetMemoryTopic,
@@ -49,7 +50,10 @@ import {
   recallMemory,
   saveMemoryProfile,
   saveMemoryTopic,
+  saveProjectMemorySummary,
   updateMemoryLesson,
+  validateMemoryProjectId,
+  zoomMemory,
 } from '@main/mossBot/memoryStore'
 import { getMossBotSelfEditEnabled, getMossBotSelfEditGeneration, setMossBotSelfEditState } from '@main/mossBot/stateStore'
 import {
@@ -964,5 +968,71 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     writeFileSync(paths.mossBotBookmarks(), corrupt, 'utf8')
     await expect(upsertBookmark({ kind: 'note', title: '不应覆盖' }, 'user')).rejects.toMatchObject({ code: 'BOOKMARKS_CORRUPT' })
     expect(readFileSync(paths.mossBotBookmarks(), 'utf8')).toBe(corrupt)
+  })
+
+  it('isolates L2 project memory, ranks CJK/tag recall, neutralizes sentinels, and enforces lesson status lifecycle', async () => {
+    expect(() => validateMemoryProjectId('../escape')).toThrow()
+    expect(() => validateMemoryProjectId('CON')).toThrow()
+    expect(() => validateMemoryProjectId('lpt1')).toThrow()
+    expect(validateMemoryProjectId('proj_alpha-1')).toBe('proj_alpha-1')
+
+    await saveMemoryProfile('偏爱清爽赛璐璐平涂与冷暖对比光')
+    await saveMemoryTopic({ scope: 'global', slug: 'global-style', title: '全局画风', content: '线条干净，避免泥泞阴影' })
+    await saveMemoryTopic({
+      scope: 'project',
+      projectId: 'proj_a',
+      slug: 'hero-a',
+      title: '阿海角色锚点',
+      content: '白衬衫蓝发带，海边夏夜主视觉',
+    })
+    await saveMemoryTopic({
+      scope: 'project',
+      projectId: 'proj_b',
+      slug: 'hero-b',
+      title: '零号机甲',
+      content: '暗红装甲与工业雨夜',
+    })
+    await saveProjectMemorySummary('proj_a', '项目 A 专注于海边夏夜海报系列')
+
+    const projALesson = await appendMemoryLesson({
+      scope: 'project',
+      projectId: 'proj_a',
+      summary: '海边夜景人物增加微弱冷蓝轮廓光',
+      tags: ['海边', '轮廓光'],
+    })
+    const archivedLesson = await appendMemoryLesson({
+      scope: 'project',
+      projectId: 'proj_a',
+      summary: '已废弃旧方案：全图暖黄滤镜',
+      tags: ['海边'],
+    })
+    await updateMemoryLesson({ id: archivedLesson.lesson.id, scope: 'project', projectId: 'proj_a', status: 'archived' })
+
+    // Strict project isolation: querying proj_a never returns proj_b data.
+    const hitsA = recallMemory('海边 轮廓光', { projectId: 'proj_a' })
+    expect(hitsA.some((h) => h.source.includes('proj_a:lesson:'))).toBe(true)
+    expect(hitsA.some((h) => h.source.includes('proj_b'))).toBe(false)
+    // Archived lessons are excluded by default.
+    expect(hitsA.some((h) => h.source.endsWith(archivedLesson.lesson.id))).toBe(false)
+    // Project B never sees Project A's topics or lessons.
+    expect(recallMemory('白衬衫', { projectId: 'proj_b' }).some((h) => h.source.includes('proj_a'))).toBe(false)
+
+    // Summary tree stays compact and bounded while listing only active project.
+    const tree = buildMemoryTreeSummary({ projectId: 'proj_a' })
+    expect(tree).toContain('L2 当前项目记忆 · proj_a')
+    expect(tree).not.toContain('零号机甲')
+    expect(tree.split('\n').length).toBeLessThanOrEqual(60)
+
+    // Zoom reads exact scoped topic & wraps lesson neutrally.
+    const zoomed = zoomMemory({ target: 'topic', scope: 'project', projectId: 'proj_a', slug: 'hero-a' })
+    expect(zoomed.ok).toBe(true)
+    expect(zoomed.content).toContain('白衬衫蓝发带')
+    const zoomedLesson = zoomMemory({ target: 'lesson', scope: 'project', projectId: 'proj_a', id: projALesson.lesson.id })
+    expect(zoomedLesson.untrusted).toBe(true)
+    expect(zoomedLesson.content).toContain('<<<UNTRUSTED_MEMORY_LESSON>>>')
+
+    // Promote lesson status cleanly.
+    const promoted = await updateMemoryLesson({ id: projALesson.lesson.id, scope: 'project', projectId: 'proj_a', status: 'promoted' })
+    expect(promoted.lesson.status).toBe('promoted')
   })
 })
