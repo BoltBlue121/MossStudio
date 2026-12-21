@@ -670,7 +670,7 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     await page.locator('[data-bot-bookmark-edit-dot]').waitFor()
     await page.locator('[data-moss-bot-self-edit-exit]').click()
     await expect.poll(() => page.locator('[data-moss-bot-self-edit-banner]').count()).toBe(0)
-    await expect.poll(() => page.locator('[data-moss-bot-header]').textContent()).toContain('自由共创伙伴')
+    await expect.poll(() => page.locator('[data-moss-bot-header]').textContent()).toContain('wish is all you need')
     // Verify a post-exit send targets th_main (never stuck on th_maintenance).
     await page.getByLabel('发给 Moss Bot 的消息').fill('退出后确认回到主对话')
     await page.locator('[data-moss-bot-send]').click()
