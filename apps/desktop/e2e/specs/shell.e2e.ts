@@ -344,4 +344,25 @@ describe('tool windows', () => {
     await connect.click()
     await expect.poll(() => hash(page)).toBe('#/settings/features')
   })
+
+  it('opens 助手 and 解析 from the right 工具条 instead of the title bar, also from another page', async () => {
+    const page = await app.open({ scenario: 'ready', route: '/studio', settings: { gbcEnabled: true } })
+    const titlebar = page.locator('header.app-titlebar')
+    expect(await titlebar.locator('[data-assistant-toggle], [data-gbc-toggle]').count()).toBe(0)
+    const assistant = tools(page).getByRole('button', { name: '助手', exact: true })
+    const parser = tools(page).getByRole('button', { name: '解析', exact: true })
+    await expect.poll(() => assistant.count()).toBe(1)
+    await expect.poll(() => parser.count()).toBe(1)
+
+    await assistant.click()
+    await expect.poll(() => page.getByRole('complementary', { name: '助手' }).isVisible()).toBe(true)
+    await parser.click()
+    await expect.poll(() => page.getByRole('complementary', { name: '解析' }).isVisible()).toBe(true)
+
+    await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '作品' }).click()
+    await expect.poll(() => hash(page)).toBe('#/library')
+    await assistant.click()
+    await expect.poll(() => hash(page)).toBe('#/studio')
+    await expect.poll(() => page.getByRole('complementary', { name: '助手' }).isVisible()).toBe(true)
+  })
 })

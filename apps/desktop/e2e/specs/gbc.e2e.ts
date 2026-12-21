@@ -281,9 +281,10 @@ describe('设置 › 功能 › 看图拆区域', () => {
     await page.getByText('可以用', { exact: true }).waitFor()
     expect(await app.calls('gbc:setup')).toHaveLength(1)
 
-    await page.getByRole('button', { name: /^高级/ }).click()
-    await expect.poll(() => page.getByText('正在使用').isVisible()).toBe(true)
-    await page.getByRole('combobox', { name: '找物体的方式' }).selectOption('sam3')
+    const settingsPanel = page.getByRole('complementary', { name: '设置', exact: true })
+    await settingsPanel.getByRole('button', { name: /^高级/ }).click()
+    await expect.poll(() => settingsPanel.getByText('正在使用').isVisible()).toBe(true)
+    await settingsPanel.getByRole('combobox', { name: '找物体的方式' }).selectOption('sam3')
     await expect.poll(() => app.calls('settings:update').then((calls) => calls.at(-1))).toEqual({ gbcDetector: 'sam3' })
   })
 

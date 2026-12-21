@@ -5,7 +5,7 @@ import { normalizeCanvasAdapters } from '@shared/adapters'
 import { cliGpuUuids, generationGpus } from '@shared/bundleFit'
 import { MAX_QUEUED_RUNS, activeCanvasBranchIds, blockedCanvasIds } from '@shared/canvasJobBranch'
 import { Events, Ipc } from '@shared/channels'
-import { Bot, PanelLeftClose, PanelLeftOpen, ScanLine, Sparkles } from 'lucide-react'
+import { Bot, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
 import { useUiAnimationEnabled } from '../../components/motion'
 import { Button, IconButton, StatusDot, cn, useToast } from '../../components/ui'
 import { TitlebarPortal } from '../../components/shell/Titlebar'
@@ -43,7 +43,7 @@ import { ParamsPanel } from './ParamsPanel'
 import { ProjectSwitcher } from './ProjectSwitcher'
 import { canvasDescription, compileCanvasPrompt, withDescription } from './prompt'
 import type { BoardTool } from './RegionLayer'
-import { StudioPanels, type PanelId } from './StudioPanels'
+import { StudioPanels } from './StudioPanels'
 import { GbcPanel } from './GbcPanel'
 import { sizeLike, withParsedRegions } from './pictureRegions'
 import type { GbcPicture } from '@shared/gbc'
@@ -224,11 +224,14 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
   useEffect(() => writeStorage(LEGACY_WORKER_MODEL_KEY, null), [])
   const [tool, setTool] = useState<BoardTool>('select')
   const [selectedRegionId, setSelectedRegionId] = useState<string | null>(null)
-  const [activePanelId, setActivePanelId] = useState<PanelId | null>(null)
+  const activePanelId = useShell((state) => state.studioPanel)
+  const setActivePanelId = useShell((state) => state.setStudioPanel)
   const assistantOpen = activePanelId === 'assistant'
   const gbcOpen = activePanelId === 'gbc' && settings?.gbcEnabled === true
   // Forget a disabled panel: re-enabling the feature must not reopen it.
-  if (activePanelId === 'gbc' && !gbcOpen) setActivePanelId(null)
+  useEffect(() => {
+    if (activePanelId === 'gbc' && settings?.gbcEnabled !== true) setActivePanelId(null)
+  }, [activePanelId, settings?.gbcEnabled, setActivePanelId])
   const mossBotEnabled = settings?.mossBotEnabled === true
   const botActive = botMode && mossBotEnabled
   const [leftMode, setLeftMode] = useState<LeftPanelMode>({ kind: 'closed' })
@@ -1395,32 +1398,6 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
                 窗口详情
               </Button>
             </>
-          ) : null}
-          {settings?.gbcEnabled ? (
-            <Button
-              tone={gbcOpen ? 'secondary' : 'ghost'}
-              size="xs"
-              aria-pressed={gbcOpen}
-              data-gbc-toggle
-              onClick={() => setActivePanelId(gbcOpen ? null : 'gbc')}
-              className="no-drag ml-1"
-            >
-              <ScanLine className="size-3.5" aria-hidden="true" strokeWidth={1.6} />
-              解析
-            </Button>
-          ) : null}
-          {!botActive ? (
-            <Button
-              tone={assistantOpen ? 'secondary' : 'ghost'}
-              size="xs"
-              aria-pressed={assistantOpen}
-              data-assistant-toggle
-              onClick={() => setActivePanelId(assistantOpen ? null : 'assistant')}
-              className="no-drag ml-1"
-            >
-              <Sparkles className="size-3.5" aria-hidden="true" strokeWidth={1.6} />
-              助手
-            </Button>
           ) : null}
         </TitlebarPortal>
       ) : null}

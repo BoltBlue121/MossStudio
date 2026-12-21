@@ -22,7 +22,6 @@ describe('工具与节点', () => {
     const menu = page.getByRole('menu', { name: '工具与节点' })
     await menu.waitFor()
     await route('/settings/features')
-    await menu.waitFor({ state: 'detached' })
     await toggle.click()
     await expect.poll(() => toggle.getAttribute('aria-checked')).toBe('false')
     await route('/studio')

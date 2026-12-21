@@ -2,6 +2,9 @@ import { create } from 'zustand'
 
 export type ActivityTab = 'jobs' | 'notifications' | 'problems'
 
+/** The right-hand panels of the Studio that the right 工具条 opens. */
+export type StudioPanelId = 'assistant' | 'gbc'
+
 /** One step of a plan the assistant is waiting to have approved (a tool call, not run yet). */
 export interface PlannedStep {
   tool: string
@@ -17,6 +20,12 @@ interface ShellState {
   titlebarSlot: HTMLElement | null
   /** The steps of the assistant's plan waiting for 审批: the board previews them on the selected 画面. */
   planPreview: readonly PlannedStep[] | null
+  /**
+   * The right-hand Studio panel that is open. It lives here rather than in
+   * StudioPage so the app-level right 工具条 can open it from any page.
+   */
+  studioPanel: StudioPanelId | null
+  setStudioPanel: (panel: StudioPanelId | null) => void
   setPlanPreview: (steps: readonly PlannedStep[] | null) => void
   openActivity: (tab?: ActivityTab, jobId?: string | null) => void
   closeActivity: () => void
@@ -33,6 +42,8 @@ export const useShell = create<ShellState>((set) => ({
   focusedJobId: null,
   titlebarSlot: null,
   planPreview: null,
+  studioPanel: null,
+  setStudioPanel: (studioPanel) => set({ studioPanel }),
   setPlanPreview: (planPreview) => set({ planPreview }),
   openActivity: (tab, jobId) =>
     set((state) => ({

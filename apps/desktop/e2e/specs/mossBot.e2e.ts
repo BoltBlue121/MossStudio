@@ -7,11 +7,26 @@ import { describe, expect, it } from 'vitest'
 import { settle, useApp } from '../support/app'
 import { expectVisualRules } from '../support/visual'
 
-describe('Moss Bot is off by default', () => {
+describe('Moss Bot is on by default', () => {
   const app = useApp()
 
-  it('adds no Rail entry, makes no moss-bot IPC calls, and hides moss-bot approvals while off', async () => {
+  it('shows the 工具条 entry and starts with the toggle checked', async () => {
     const page = await app.open({ scenario: 'ready', route: '/studio', defer: true })
+    await app.start()
+    await settle(page, 120)
+
+    const toolRail = page.getByRole('navigation', { name: '工具条' })
+    await expect.poll(() => toolRail.getByRole('button', { name: 'Bot' }).count()).toBe(1)
+    await page.evaluate(() => {
+      window.location.hash = '#/settings/features'
+    })
+    const toggle = page.getByRole('switch', { name: 'Moss Bot' })
+    await toggle.waitFor()
+    expect(await toggle.getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('adds no Bot entry, makes no moss-bot IPC calls, and hides moss-bot approvals while turned off', async () => {
+    const page = await app.open({ scenario: 'ready', route: '/studio', defer: true, settings: { mossBotEnabled: false } })
     await page.evaluate(() => {
       window.__mock.state.agents.approvals = [
         {
@@ -43,8 +58,13 @@ describe('Moss Bot is off by default', () => {
     expect(await toggle.getAttribute('aria-checked')).toBe('false')
   })
 
-  it('enabling Moss Bot reveals the Rail entry and dedicated model override without changing languageProviderId', async () => {
-    const page = await app.open({ scenario: 'ready', route: '/settings/features', defer: true })
+  it('turning Moss Bot on reveals the 工具条 entry and dedicated model override without changing languageProviderId', async () => {
+    const page = await app.open({
+      scenario: 'ready',
+      route: '/settings/features',
+      defer: true,
+      settings: { mossBotEnabled: false },
+    })
     await page.evaluate(() => {
       const { aiProviderFixture } = window.__mock.fixtures
       window.__mock.state.aiProviders = [

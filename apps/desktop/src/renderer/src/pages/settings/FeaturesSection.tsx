@@ -19,7 +19,7 @@ export function FeaturesSection(): React.JSX.Element {
 
   return (
     <SectionBody>
-      <Section title="可选功能" description="这些功能默认关闭。关闭时，相关的按钮和页面都不会出现。">
+      <Section title="可选功能" description="除 Moss Bot 外，这些功能默认关闭。关闭时，相关的按钮和页面都不会出现。">
         <Group>
           {FEATURES.filter((feature) => !feature.within || featureEnabled(settings, feature.within)).map((feature) => (
             <SwitchRow

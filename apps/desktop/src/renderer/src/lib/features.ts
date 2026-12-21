@@ -1,6 +1,6 @@
 import type { Settings } from '@shared/types'
 
-/** Optional features. Each is off by default and turned on in 设置 › 功能. */
+/** Optional features. All but Moss Bot are off by default; each is turned on in 设置 › 功能. */
 export type FeatureKey =
   | 'remoteHostsEnabled'
   | 'workerHostsEnabled'

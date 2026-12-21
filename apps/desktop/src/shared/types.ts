@@ -278,7 +278,7 @@ export interface Settings {
   toolHubEnabled: boolean
   /** Optional feature: external Agents (Codex, Claude Code…) use the board over MCP, and the 协同 panel. Off by default. */
   externalAgentsEnabled: boolean
-  /** Optional feature: standalone Moss Bot mode powered by isolated omp RPC (ADR-0018). Off by default. */
+  /** Moss Bot mode powered by isolated omp RPC (ADR-0018). On by default. */
   mossBotEnabled: boolean
   externalImageEditEnabled: boolean
   /** Optional feature, under 远程主机: hosts that run an external Worker daemon. Off by default; experimental. */

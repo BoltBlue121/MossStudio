@@ -13,8 +13,8 @@ import { useTempDataRoot } from '../../helpers/tempDir'
 describe('Moss Bot foundation contracts and isolation', () => {
   useTempDataRoot()
 
-  it('keeps Moss Bot off by default and roots its isolated state under <dataRoot>/moss-bot/', () => {
-    expect(DEFAULT_SETTINGS.mossBotEnabled).toBe(false)
+  it('turns Moss Bot on by default and roots its isolated state under <dataRoot>/moss-bot/', () => {
+    expect(DEFAULT_SETTINGS.mossBotEnabled).toBe(true)
     expect(DEFAULT_SETTINGS.mossBotProviderId).toBeNull()
     expect(DEFAULT_SETTINGS.mossBotOmpPath).toBeNull()
 

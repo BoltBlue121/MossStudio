@@ -71,7 +71,7 @@ export const DEFAULT_SETTINGS: Settings = {
   gbcEnabled: false,
   toolHubEnabled: false,
   externalAgentsEnabled: false,
-  mossBotEnabled: false,
+  mossBotEnabled: true,
   externalImageEditEnabled: false,
   workerHostsEnabled: false,
   gbcProviderId: null,
@@ -116,7 +116,7 @@ export function getSettings(): Settings {
       ...DEFAULT_SETTINGS,
       ...parsed,
       toolHubEnabled: parsed.toolHubEnabled === true,
-      mossBotEnabled: parsed.mossBotEnabled === true,
+      mossBotEnabled: typeof parsed.mossBotEnabled === 'boolean' ? parsed.mossBotEnabled : DEFAULT_SETTINGS.mossBotEnabled,
       modelDirectories: { ...DEFAULT_SETTINGS.modelDirectories, ...parsed.modelDirectories },
       modelSources: Array.isArray(parsed.modelSources)
         ? parsed.modelSources.filter(

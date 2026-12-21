@@ -110,7 +110,7 @@ export function settingsFixture(patch: Partial<Settings> = {}): Settings {
     gbcEnabled: false,
     toolHubEnabled: false,
     externalAgentsEnabled: false,
-    mossBotEnabled: false,
+    mossBotEnabled: true,
     externalImageEditEnabled: false,
     workerHostsEnabled: false,
     gbcProviderId: null,

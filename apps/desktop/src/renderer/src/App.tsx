@@ -3,7 +3,7 @@ import { HashRouter, useLocation, useNavigate } from 'react-router-dom'
 import { Events } from '@shared/channels'
 import type { Diagnostic } from '@shared/types'
 import { onEvent } from './lib/api'
-import { useShell } from './lib/shell'
+import { useShell, type StudioPanelId } from './lib/shell'
 import type { WindowIntent } from './lib/windows'
 import { useApp } from './store'
 import { ErrorBoundary } from './components/ErrorBoundary'
@@ -199,6 +199,15 @@ function StudioShell(): React.JSX.Element {
     else if (to === '/devices') void navigate(root === '/devices' ? fallbackMain : '/devices')
     else void navigate(to)
   }
+  // 助手 and 解析 are panels of Studio, reachable from the right 工具条 on any page.
+  const fromStudioTool = (panel: StudioPanelId): void => {
+    const shell = useShell.getState()
+    if (root === '/studio' || root === '/moss-bot') shell.setStudioPanel(shell.studioPanel === panel ? null : panel)
+    else {
+      shell.setStudioPanel(panel)
+      void navigate('/studio')
+    }
+  }
 
   return (
     <div className="flex h-full flex-col bg-frame text-ink">
@@ -227,7 +236,13 @@ function StudioShell(): React.JSX.Element {
             <GlobalApprovalOverlay externalAgentsEnabled={externalAgentsEnabled} mossBotEnabled={mossBotEnabled} />
           ) : null}
         </main>
-        <RightRail current={root} mossBotEnabled={mossBotEnabled} onNavigate={fromToolRail} />
+        <RightRail
+          current={root}
+          mossBotEnabled={mossBotEnabled}
+          gbcEnabled={settings?.gbcEnabled === true}
+          onNavigate={fromToolRail}
+          onStudioPanel={fromStudioTool}
+        />
       </div>
       <ModelImportHost />
       <ImageLightbox key={pathname} />
