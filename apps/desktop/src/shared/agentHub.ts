@@ -119,7 +119,7 @@ export interface PendingCapabilityApproval {
   title: string
   summary: string
   argsPreview: string
-  source: 'assistant' | 'ipc' | 'external-agent' | 'system'
+  source: 'assistant' | 'ipc' | 'external-agent' | 'moss-bot' | 'system'
   createdAt: string
 }
 export type CapabilityApprovalRequest = Omit<PendingCapabilityApproval, 'id' | 'createdAt'>

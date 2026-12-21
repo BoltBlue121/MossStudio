@@ -198,6 +198,8 @@ const cases = {
       '拆成区域 defaults': { gbcProviderId: null, gbcVersionId: null },
       '助手和漫画 model': { languageProviderId: 'provider-1' },
       '助手和漫画 default': { languageProviderId: null },
+      'Moss Bot settings': { mossBotEnabled: true, mossBotProviderId: 'provider-2', mossBotOmpPath: '/opt/bin/omp' },
+      'Moss Bot defaults': { mossBotEnabled: false, mossBotProviderId: null, mossBotOmpPath: null },
     },
     rejects: {
       'non-boolean tool hub switch': { toolHubEnabled: 'true' },
@@ -223,6 +225,9 @@ const cases = {
       'unknown GBC detector': { gbcDetector: 'yolo' },
       'empty GBC model': { gbcProviderId: '' },
       'empty 助手和漫画 model': { languageProviderId: '' },
+      'non-boolean Moss Bot switch': { mossBotEnabled: 'yes' },
+      'empty Moss Bot model': { mossBotProviderId: '' },
+      'overlong Moss Bot omp path': { mossBotOmpPath: 'x'.repeat(4097) },
       'unknown engine package': { engineDeviceOverrides: { 'GPU-1': 'cu11' } },
       'engine package for no GPU': { engineDeviceOverrides: { '': 'vulkan' } },
       '65 per-GPU engines': { engineDeviceOverrides: Object.fromEntries(Array.from({ length: 65 }, (_, i) => [`GPU-${i}`, 'vulkan'])) },
