@@ -13,6 +13,7 @@ Developer documentation for MossStudio: an Electron + React + TypeScript desktop
 | Goal | Read |
 | --- | --- |
 | Set up the app as a user (首次运行、显卡与引擎、模型) | [how-to/setup.md](how-to/setup.md) |
+| Try Moss Bot mode on `feat/moss-bot` (下载即用、omp 配置、工具集、资料库、记忆与远程 GPU) | [how-to/moss-bot.md](how-to/moss-bot.md) |
 | Build, test and open a PR | [CONTRIBUTING.md](../CONTRIBUTING.md) |
 | Know the rules a reviewer applies to code | [reference/coding-standards.md](reference/coding-standards.md) |
 | Build or change a screen | [reference/ui-rules.md](reference/ui-rules.md) |
