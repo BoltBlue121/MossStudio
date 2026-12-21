@@ -130,7 +130,8 @@ export function MossBotConsolePanel({
           <Pill tone={selfEditEnabled ? 'warn' : 'neutral'}>{selfEditEnabled ? '已开启' : '未开启'}</Pill>
         </div>
         <span className="text-micro text-ink-2">
-          开启后将启动独立维护 OMP 进程，可维护 Bot 记忆、技能、模板、无密码远程主机与 10 项非敏感系统配置（每次修改均需确认卡）。
+          专用于 Bot 自我迭代（改写/归并记忆、编辑与启用技能、清理模板）与隔离系统维护；日常远程主机接入与非敏感配置在普通 Bot
+          模式即可完成（每次修改均需确认卡）。
         </span>
         <Button
           size="xs"
@@ -155,7 +156,7 @@ export function MossBotConsolePanel({
       <ConfirmDialog
         open={confirmSelfEdit}
         title="开启维护模式？"
-        description="开启后将启动独立的维护 OMP 进程，用于整理记忆、管理自定义/提炼技能、删除自定义模板与修改白名单内的非敏感系统配置。每次修改均需单次确认卡，退出后立即终止该进程。"
+        description="开启后将启动独立的维护 OMP 进程，专用于 Bot 自我迭代（改写/归并记忆、编辑与启用技能、清理模板）与隔离系统维护。每次修改均需单次确认卡，退出后立即终止该进程。"
         confirmLabel="开启维护模式"
         onClose={() => setConfirmSelfEdit(false)}
         onConfirm={() => {

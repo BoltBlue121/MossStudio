@@ -22,6 +22,7 @@ import {
   upsertStickyCard,
 } from '@main/mossBot/boardStore'
 import {
+  OPS_SHARED_TOOL_NAMES,
   SELF_EDIT_TOOL_NAMES,
   buildCapabilityDirectory,
   buildMossBotTools,
@@ -729,20 +730,45 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
       onMemoryChanged: vi.fn(),
     })
 
-    // Creative `th_main` manifest MUST NOT expose ANY self-edit or studio settings tools!
+    // Creative `th_main` manifest MUST NOT expose ANY of the 5 Bot self-upgrade mutation tools,
+    // while everyday ops tools (`OPS_SHARED_TOOL_NAMES`) ARE mounted on both `th_main` and `th_maintenance`.
+    let creativeMode: MossBotPermissionMode = 'auto'
+    const creativeApprovals: string[] = []
+    let creativeApproveImpl: (req: { actionId: string }) => Promise<boolean> = async () => false
     const creativeBuilt = buildMossBotTools({
       dispatcher,
       threadId: 'th_main',
       role: 'concierge',
-      getPermissionMode: () => 'auto',
-      getSelfEditEnabled: () => true,
-      getSelfEditGeneration: () => 1,
+      getPermissionMode: () => creativeMode,
+      getSelfEditEnabled: getMossBotSelfEditEnabled,
+      getSelfEditGeneration: getMossBotSelfEditGeneration,
+      requestApproval: async (req) => {
+        creativeApprovals.push(req.actionId)
+        return creativeApproveImpl(req)
+      },
       runInRenderer: vi.fn(async () => ({ ok: true, content: '{}' })),
       onBoardChanged: vi.fn(),
       onMemoryChanged: vi.fn(),
     })
     for (const forbidden of SELF_EDIT_TOOL_NAMES) {
       expect(creativeBuilt.tools.some((t) => t.name === forbidden)).toBe(false)
+    }
+    for (const shared of OPS_SHARED_TOOL_NAMES) {
+      expect(creativeBuilt.tools.some((t) => t.name === shared)).toBe(true)
+      expect(built.tools.some((t) => t.name === shared)).toBe(true)
+    }
+    // Background `worker` threads must NOT receive self-edit OR shared ops tools.
+    const workerBuilt = buildMossBotTools({
+      dispatcher,
+      threadId: 'th_worker_1',
+      role: 'worker',
+      getPermissionMode: () => 'auto',
+      runInRenderer: vi.fn(async () => ({ ok: true, content: '{}' })),
+      onBoardChanged: vi.fn(),
+      onMemoryChanged: vi.fn(),
+    })
+    for (const forbidden of [...SELF_EDIT_TOOL_NAMES, ...OPS_SHARED_TOOL_NAMES]) {
+      expect(workerBuilt.tools.some((t) => t.name === forbidden)).toBe(false)
     }
     // Maintenance manifest MUST NOT expose creative sticky/delegate tools.
     expect(built.tools.some((t) => t.name === 'moss_bot_sticky_upsert')).toBe(false)
@@ -864,11 +890,13 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     expect(approvals.length).toBe(prevApprovals + 1)
     expect(JSON.parse(updSettingsRaw)).toMatchObject({ ok: true, settings: { workerHostsEnabled: true } })
 
-    // Direct `sshCommand` parsing extracts ONLY user/host/port and strictly rejects `-i`/`-o` options.
+    // Direct `sshCommand` parsing extracts ONLY user/host/port and strictly rejects `-i`/`-o` and conflicting ports.
     expect(parseSshConnectionInput('ssh -p 12345 root@a.pinggy.io')).toEqual({ user: 'root', host: 'a.pinggy.io', port: 12345 })
     expect(parseSshConnectionInput('root@colab.example.com:2222')).toEqual({ user: 'root', host: 'colab.example.com', port: 2222 })
-    expect(() => parseSshConnectionInput('ssh -i ~/.ssh/id_rsa root@a.pinggy.io')).toThrow()
-    expect(() => parseSshConnectionInput('ssh -o ProxyCommand=id root@a.pinggy.io')).toThrow()
+    expect(() => parseSshConnectionInput('ssh -i ~/.ssh/id_rsa root@a.pinggy.io')).toThrow('请勿在对话中传入除 -p 外的 SSH 参数')
+    expect(() => parseSshConnectionInput('ssh -o ProxyCommand=id root@a.pinggy.io')).toThrow('请勿在对话中传入除 -p 外的 SSH 参数')
+    expect(() => parseSshConnectionInput('ssh -p 2222 -p 3333 root@a.pinggy.io')).toThrow(/冲突/)
+    expect(() => parseSshConnectionInput('ssh -p 2222 root@a.pinggy.io:3333')).toThrow(/冲突/)
 
     // `moss_bot_remote_host_save` always requests approval even in `auto`, supports `sshCommand`, and never echoes `identityFile`.
     const beforeHostApprovals = approvals.length
@@ -903,6 +931,94 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
       ctx(),
     )) as { isError?: boolean }
     expect(blockedPwOverwrite.isError).toBe(true)
+    setMossBotSelfEditState(false)
+
+    // Shared ops tools work directly in normal Bot mode (`th_main`) with Maintenance Mode OFF,
+    // enforcing identical zero-secret, permission-mode, and mandatory single-use approval invariants.
+    const mainSettingsRead = creativeBuilt.tools.find((t) => t.name === 'moss_bot_studio_settings_read')!
+    const mainSettingsUpdate = creativeBuilt.tools.find((t) => t.name === 'moss_bot_studio_settings_update')!
+    const mainRemoteHostSave = creativeBuilt.tools.find((t) => t.name === 'moss_bot_remote_host_save')!
+
+    expect(JSON.parse(String(await mainSettingsRead.execute({}, ctx())))).toMatchObject({
+      ok: true,
+      settings: { workerHostsEnabled: true },
+    })
+    await expect(mainSettingsUpdate.execute({ apiKey: 'secret' }, ctx())).rejects.toThrow()
+    await expect(mainRemoteHostSave.execute({ name: 'bad\nname', host: 'example.com', user: 'root' }, ctx())).rejects.toThrow()
+    await expect(mainRemoteHostSave.execute({ name: ' -bad', host: 'example.com', user: 'root' }, ctx())).rejects.toThrow()
+    expect(
+      (
+        (await mainRemoteHostSave.execute({ name: 'Conflict', sshCommand: 'ssh -p 2222 root@example.com', port: 3333 }, ctx())) as {
+          isError?: boolean
+        }
+      ).isError,
+    ).toBe(true)
+
+    creativeMode = 'readonly'
+    expect(
+      ((await mainRemoteHostSave.execute({ name: 'Readonly Host', sshCommand: 'root@ro.example.com:22' }, ctx())) as { isError?: boolean })
+        .isError,
+    ).toBe(true)
+
+    creativeMode = 'plan'
+    const mainPlanRes = (await mainRemoteHostSave.execute(
+      { name: 'Plan Host', sshCommand: 'ssh -p 2200 root@plan.example.com' },
+      ctx(),
+    )) as { content: string; isError?: boolean }
+    expect(mainPlanRes.isError).toBe(false)
+    expect(mainPlanRes.content).toContain('"proposed":true')
+
+    creativeMode = 'auto'
+    creativeApproveImpl = async () => {
+      creativeMode = 'readonly'
+      return true
+    }
+    expect(
+      ((await mainRemoteHostSave.execute({ name: 'Downgraded', sshCommand: 'root@dg.example.com:22' }, ctx())) as { isError?: boolean })
+        .isError,
+    ).toBe(true)
+    expect(creativeApprovals.at(-1)).toBe('moss_bot.ops.remote_host_save')
+
+    creativeMode = 'auto'
+    creativeApproveImpl = async () => true
+    const mainHostSaved = JSON.parse(
+      String(
+        await mainRemoteHostSave.execute(
+          {
+            name: 'Normal Mode GPU',
+            sshCommand: 'ssh -p 2244 root@normal.example.com',
+            identityFile: 'C:/Users/demo/.ssh/private_key_name',
+          },
+          ctx(),
+        ),
+      ),
+    ) as { ok: boolean; host: { name: string; target: string } }
+    expect(mainHostSaved.ok).toBe(true)
+    expect(mainHostSaved.host.target).toBe('root@normal.example.com:2244')
+    expect(JSON.stringify(mainHostSaved)).not.toContain('private_key_name')
+
+    const mainSettingsRes = JSON.parse(String(await mainSettingsUpdate.execute({ workerHostsEnabled: false }, ctx()))) as {
+      ok: boolean
+      settings: { workerHostsEnabled: boolean }
+    }
+    expect(mainSettingsRes).toMatchObject({ ok: true, settings: { workerHostsEnabled: false } })
+    expect(creativeApprovals.at(-1)).toBe('moss_bot.ops.studio_settings')
+
+    // Exiting Maintenance Mode clears `moss_bot.self_edit.*` approvals without cancelling normal `moss_bot.ops.*` approvals.
+    const queue = createCapabilityApprovalQueue({ emit: vi.fn() })
+    setMossBotSelfEditState(true)
+    const opsPending = queue.requestApproval({
+      actionId: 'moss_bot.ops.remote_host_save',
+      packId: 'moss_bot.ops',
+      title: 'ops',
+      summary: 'ops',
+      argsPreview: '{}',
+      source: 'moss-bot',
+    })
+    queue.clearMatching((info) => info.source === 'moss-bot' && info.actionId.startsWith('moss_bot.self_edit.'))
+    expect(queue.listPending('moss-bot')).toHaveLength(1)
+    expect(queue.resolve(queue.listPending('moss-bot')[0]!.id, 'approve', ['moss-bot'])).toBe(true)
+    expect(await opsPending).toBe(true)
     setMossBotSelfEditState(false)
   })
 

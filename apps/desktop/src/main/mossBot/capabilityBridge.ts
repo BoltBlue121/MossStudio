@@ -55,6 +55,9 @@ export const SELF_EDIT_TOOL_NAMES = new Set<string>([
   'moss_bot_memory_update_lesson',
   'moss_bot_skill_manage',
   'moss_bot_template_delete',
+])
+
+export const OPS_SHARED_TOOL_NAMES = new Set<string>([
   'moss_bot_studio_settings_read',
   'moss_bot_studio_settings_update',
   'moss_bot_remote_host_save',
@@ -177,10 +180,11 @@ export const maintenanceRemoteHostSaveSchema = z
       .optional(),
     name: z
       .string()
+      .refine((v) => isSafePathField(v), '主机名称无效（禁止包含控制字符或私钥内容）')
       .trim()
       .min(1)
       .max(80)
-      .refine((v) => isSafePathField(v), '主机名称无效（禁止包含控制字符或私钥内容）'),
+      .refine((v) => !v.startsWith('-'), '主机名称不能以 - 开头'),
     sshCommand: z.string().trim().min(1).max(512).optional(),
     host: z
       .string()
@@ -679,6 +683,82 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
         content: JSON.stringify({
           ok: false,
           error: '编辑模式状态已变更，本次审批已失效，请重新确认后再试',
+          selfEditInvalidated: true,
+        }),
+        isError: true,
+      }
+    }
+    return null
+  }
+
+  async function guardSharedOpsWrite(
+    meta: { actionSuffix: string; title: string; summary: string; argsPreview: string; planPreview: Record<string, unknown> },
+    signal: AbortSignal,
+  ): Promise<{ content: string; isError?: boolean } | null> {
+    const mode = getPermissionMode()
+    if (mode === 'readonly') {
+      return {
+        content: JSON.stringify({
+          ok: false,
+          error: `当前为「只读规划」模式，不能执行「${meta.title}」；如需修改请先切换操作许可模式。`,
+          permissionMode: mode,
+        }),
+        isError: true,
+      }
+    }
+    if (isMaintenance && !getSelfEditEnabled()) {
+      return {
+        content: JSON.stringify({
+          ok: false,
+          error: '请先开启「维护模式」',
+          selfEditRequired: true,
+        }),
+        isError: true,
+      }
+    }
+    if (mode === 'plan') {
+      return {
+        content: JSON.stringify({
+          ok: true,
+          proposed: true,
+          action: `${isMaintenance ? 'moss_bot.self_edit' : 'moss_bot.ops'}.${meta.actionSuffix}`,
+          summary: meta.summary,
+          preview: meta.planPreview,
+        }),
+        isError: false,
+      }
+    }
+    const capturedGen = getSelfEditGeneration()
+    const approved = await requestApproval(
+      {
+        actionId: `${isMaintenance ? 'moss_bot.self_edit' : 'moss_bot.ops'}.${meta.actionSuffix}`,
+        packId: isMaintenance ? 'moss_bot.self_edit' : 'moss_bot.ops',
+        title: meta.title,
+        summary: meta.summary,
+        argsPreview: meta.argsPreview.slice(0, 2000),
+        source: 'moss-bot',
+      },
+      signal,
+    )
+    if (!approved || signal.aborted) {
+      return { content: JSON.stringify({ ok: false, error: '操作未获批准', requiresApproval: true }), isError: true }
+    }
+    const afterMode = getPermissionMode()
+    if (afterMode === 'readonly' || afterMode === 'plan') {
+      return {
+        content: JSON.stringify({
+          ok: false,
+          error: '操作许可模式已变更，本次审批已失效，请重新确认后再试',
+          permissionMode: afterMode,
+        }),
+        isError: true,
+      }
+    }
+    if (isMaintenance && (!getSelfEditEnabled() || getSelfEditGeneration() !== capturedGen)) {
+      return {
+        content: JSON.stringify({
+          ok: false,
+          error: '维护模式状态已变更，本次审批已失效，请重新确认后再试',
           selfEditInvalidated: true,
         }),
         isError: true,
@@ -1556,13 +1636,13 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
     {
       name: 'moss_bot_studio_settings_read',
       label: '读取非敏感系统配置',
-      description: '仅维护模式可用：读取严格白名单的 10 项非敏感 MossStudio 设置（不含任何 API Key / Token / SSH 密码）。',
+      description: '读取严格白名单的 10 项非敏感 MossStudio 设置（不含任何 API Key / Token / SSH 密码）。',
       parameters: { type: 'object', additionalProperties: false, properties: {} },
       loadMode: 'essential',
       execute: (_args, ctx) => {
         assertNotAborted(ctx.signal)
-        if (!isMaintenance || !getSelfEditEnabled()) {
-          return { content: JSON.stringify({ ok: false, error: '仅在独立维护模式中可用' }), isError: true }
+        if (isMaintenance && !getSelfEditEnabled()) {
+          return { content: JSON.stringify({ ok: false, error: '请先开启「维护模式」' }), isError: true }
         }
         return JSON.stringify({ ok: true, settings: readSafeMaintenanceSettings(getSettings()) })
       },
@@ -1571,7 +1651,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
       name: 'moss_bot_studio_settings_update',
       label: '修改非敏感系统配置',
       description:
-        '仅维护模式可用：修改严格白名单的 10 项非敏感 MossStudio 设置（功能开关含 workerHostsEnabled、主题、动效、网络模式、下载并发），每次均需单次确认卡批准。',
+        '修改严格白名单的 10 项非敏感 MossStudio 设置（功能开关含 workerHostsEnabled、主题、动效、网络模式、下载并发），每次均需单次确认卡批准。',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -1600,9 +1680,9 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
           afterDiff[key] = patch[key]
         }
         const capturedGen = getSelfEditGeneration()
-        const blocked = await guardSelfEdit(
+        const blocked = await guardSharedOpsWrite(
           {
-            actionId: 'moss_bot.self_edit.studio_settings',
+            actionSuffix: 'studio_settings',
             title: '修改 MossStudio 系统配置',
             summary: `修改配置项：${Object.keys(patch).join(', ')}`,
             argsPreview: JSON.stringify({ before: beforeDiff, after: afterDiff }),
@@ -1612,7 +1692,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
         )
         if (blocked) return blocked
         assertNotAborted(ctx.signal)
-        if (!getSelfEditEnabled() || getSelfEditGeneration() !== capturedGen) {
+        if (isMaintenance && (!getSelfEditEnabled() || getSelfEditGeneration() !== capturedGen)) {
           return { content: JSON.stringify({ ok: false, error: '维护模式已退出或会话已变更，已取消配置修改' }), isError: true }
         }
         const updated = updateSettings(patch)
@@ -1623,7 +1703,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
       name: 'moss_bot_remote_host_save',
       label: '新增或更新远端 SSH/Worker 主机',
       description:
-        '仅维护模式可用：可直接粘贴 sshCommand（如 ssh -p 12345 root@a.pinggy.io）或填 host/user/port 配置无密码 SSH / GPU Worker 远程主机（默认使用本机默认 SSH 密钥/agent）。严禁要求用户粘贴私钥正文、密码、HF Token 或 -i/-o 参数；每次均需单次确认卡批准。',
+        '可直接粘贴 sshCommand（如 ssh -p 12345 root@a.pinggy.io）或填 host/user/port 配置无密码 SSH / GPU Worker 远程主机（默认使用本机默认 SSH 密钥/agent）。严禁要求用户粘贴私钥正文、密码、HF Token 或 -i/-o 参数；每次均需单次确认卡批准。',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -1662,7 +1742,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
         const existingHost = parsed.id ? getTrainingHost(getSettings(), parsed.id) : undefined
         if (existingHost && existingHost.authMethod === 'password') {
           return {
-            content: JSON.stringify({ ok: false, error: '该远程主机使用密码认证，Bot 维护工具不能覆盖或清除已保存的密码' }),
+            content: JSON.stringify({ ok: false, error: '该远程主机使用密码认证，Bot 工具不能覆盖或清除已保存的密码' }),
             isError: true,
           }
         }
@@ -1676,9 +1756,9 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
           trainerRoot: parsed.trainerRoot,
         }
         const capturedGen = getSelfEditGeneration()
-        const blocked = await guardSelfEdit(
+        const blocked = await guardSharedOpsWrite(
           {
-            actionId: 'moss_bot.self_edit.remote_host_save',
+            actionSuffix: 'remote_host_save',
             title: parsed.id ? '更新远程主机配置' : '添加远程主机',
             summary: `${parsed.id ? '更新' : '添加'}远程主机「${parsed.name}」（${preview.target}）`,
             argsPreview: JSON.stringify(preview),
@@ -1688,7 +1768,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
         )
         if (blocked) return blocked
         assertNotAborted(ctx.signal)
-        if (!getSelfEditEnabled() || getSelfEditGeneration() !== capturedGen) {
+        if (isMaintenance && (!getSelfEditEnabled() || getSelfEditGeneration() !== capturedGen)) {
           return { content: JSON.stringify({ ok: false, error: '维护模式已退出或会话已变更，已取消远程主机配置' }), isError: true }
         }
         const rechecked = parsed.id ? getTrainingHost(getSettings(), parsed.id) : undefined
@@ -1928,9 +2008,12 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
     )
   }
 
-  const scopedNativeTools = nativeTools.filter((tool) =>
-    isMaintenance ? !CREATIVE_ONLY_NATIVE_NAMES.has(tool.name) : !SELF_EDIT_TOOL_NAMES.has(tool.name),
-  )
+  const scopedNativeTools = nativeTools.filter((tool) => {
+    if (isMaintenance) return !CREATIVE_ONLY_NATIVE_NAMES.has(tool.name)
+    if (SELF_EDIT_TOOL_NAMES.has(tool.name)) return false
+    if (OPS_SHARED_TOOL_NAMES.has(tool.name) && options.role !== 'concierge') return false
+    return true
+  })
 
   return {
     tools: [...scopedNativeTools, ...capabilityTools],

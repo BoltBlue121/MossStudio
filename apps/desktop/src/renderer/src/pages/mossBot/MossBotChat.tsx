@@ -54,9 +54,9 @@ const QUICK_PROMPTS = [
 ]
 
 const MAINTENANCE_QUICK_PROMPTS = [
-  '帮我检查引擎、显卡状态并配置一台新的远端生图主机',
   '盘点当前分层记忆，把重复或过时的经验整理归并',
-  '查看当前所有技能与提炼草稿，帮我优化启停配置',
+  '查看当前所有技能与提炼草稿，帮我升级优化启停配置',
+  '检查引擎、显卡与系统诊断状态，排查潜在问题',
 ]
 
 const PERMISSION_OPTIONS: Array<{ value: MossBotPermissionMode; label: string; shortLabel: string; hint: string }> = [
@@ -430,7 +430,7 @@ export function MossBotChat({
                 isWorker
                   ? '这里显示该后台创作助手的执行过程与成果。'
                   : isMaintenance
-                    ? '这里只挂载自我维护、系统诊断、远程主机配置与白名单设置工具，与创作主对话完全隔离。'
+                    ? '维护升级模式（独立 OMP 进程）· 专用于 Bot 自我迭代（改写/归并记忆、编辑与启用技能、清理模板）与系统维护。'
                     : '告诉我你想画什么或想整理什么灵感，我会一边对话一边把配方和成果贴到画板。'
               }
             />
@@ -513,7 +513,7 @@ export function MossBotChat({
           className="flex shrink-0 items-center justify-between gap-2 bg-warn-soft px-3 py-2 text-caption text-ink"
         >
           <span className="min-w-0 [overflow-wrap:anywhere]">
-            维护模式（独立 OMP 进程）· 可维护 Bot 记忆/技能/模板与 MossStudio 系统配置
+            维护升级模式（独立 OMP 进程）· 专用于 Bot 自我迭代（改写/归并记忆、编辑与启用技能、清理模板）与系统维护
           </span>
           <Button size="xs" tone="secondary" data-moss-bot-self-edit-exit onClick={() => void onSetSelfEdit(false)}>
             退出维护模式
@@ -619,7 +619,7 @@ export function MossBotChat({
                   ? '维护模式已开启（独立 OMP 进程），点击退出'
                   : permissionMode === 'readonly' || permissionMode === 'plan'
                     ? '切换到「确认」或「自主」模式后可开启维护模式'
-                    : '启动独立的维护 OMP 进程，维护记忆/技能/模板、远程主机与 10 项非敏感系统配置'
+                    : '启动独立的维护升级 OMP 进程，专用于 Bot 自我迭代（改写/归并记忆、编辑与启用技能、清理模板）与系统维护'
               }
               disabled={!selfEditEnabled && (permissionMode === 'readonly' || permissionMode === 'plan')}
               onClick={() => {
@@ -676,7 +676,7 @@ export function MossBotChat({
       <ConfirmDialog
         open={confirmSelfEdit}
         title="开启维护模式？"
-        description="开启后将启动独立的维护 OMP 进程并切换到维护线程，可协助整理记忆、管理自定义/提炼技能、删除自定义模板、配置无密码远程主机与修改白名单内的 10 项非敏感 MossStudio 配置（不含密钥）。每次修改均需单次确认卡，退出后立即关闭维护进程并回到主对话。"
+        description="开启后将启动独立的维护 OMP 进程并切换到维护线程，专用于 Bot 自我迭代（改写/归并记忆、编辑与启用技能、清理模板）与隔离系统维护。日常接入无密码远程主机与非敏感配置在普通 Bot 模式下即可完成。每次修改均需单次确认卡，退出后立即关闭维护进程并回到主对话。"
         confirmLabel="开启维护模式"
         onClose={() => setConfirmSelfEdit(false)}
         onConfirm={() => {
