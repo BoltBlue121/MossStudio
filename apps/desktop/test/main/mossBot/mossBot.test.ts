@@ -1748,6 +1748,15 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
       describeRemoteBundleError({
         hostName: 'Colab L4',
         bundleName: 'MOSS-Image SFT INT8',
+        scanError: new Error('invalid JSON inventory'),
+        isFileBundle: true,
+        isLocalOrShared: false,
+      }),
+    ).toContain('扫描远端主机「Colab L4」模型失败')
+    expect(
+      describeRemoteBundleError({
+        hostName: 'Colab L4',
+        bundleName: 'MOSS-Image SFT INT8',
         isFileBundle: true,
         isLocalOrShared: false,
       }),
@@ -1760,5 +1769,22 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
         isLocalOrShared: true,
       }),
     ).toContain('只能在这台电脑上运行')
+
+    // Turn-scoped invalidate never clears a different turn's dedup cache.
+    currentTurn = 'turn-x'
+    expect(dedup.checkRead('models__catalog__installed', {}).blocked).toBe(false)
+    dedup.invalidate('turn-old')
+    expect(dedup.checkRead('models__catalog__installed', {}).blocked).toBe(true)
+    dedup.invalidate('turn-x')
+    expect(dedup.checkRead('models__catalog__installed', {}).blocked).toBe(false)
+
+    // A transient `isError: true` read rolls back its dedup slot so the model can retry cleanly.
+    const failingRead = bundle.tools.find((t) => t.name === 'moss_bot_skill_read')!
+    activeTurnId = 'msg-rollback'
+    const badFirst = (await failingRead.execute({ slug: 'missing-skill-xyz' }, ctx())) as { isError?: boolean }
+    expect(badFirst.isError).toBe(true)
+    const badSecond = (await failingRead.execute({ slug: 'missing-skill-xyz' }, ctx())) as { content: string; isError?: boolean }
+    expect(badSecond.isError).toBe(true)
+    expect(badSecond.content).not.toContain('deduplicated')
   })
 })

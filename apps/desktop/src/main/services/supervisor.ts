@@ -1003,9 +1003,18 @@ async function scheduleEngineJob(input: StartEngineJobInput): Promise<JobRecord>
   }
 }
 
+const SSH_TRANSPORT_ERROR_RE =
+  /connection (?:closed|refused|reset)|timed out|\b(?:econn\w*|etimedout|enotfound)\b|unreachable|banner exchange|broken pipe|permission denied/i
+
+export function isSshTransportError(error: unknown): boolean {
+  const detail = error instanceof Error ? error.message : String(error)
+  return SSH_TRANSPORT_ERROR_RE.test(detail)
+}
+
 /**
  * Build an accurate user-facing error when a remote SSH bundle cannot be resolved,
- * distinguishing unreachable hosts from missing remote catalog bundles and local-only models.
+ * distinguishing unreachable hosts from other scan failures, missing remote catalog bundles,
+ * and local-only models.
  */
 export function describeRemoteBundleError(options: {
   hostName: string
@@ -1016,7 +1025,10 @@ export function describeRemoteBundleError(options: {
 }): string {
   if (options.scanError !== undefined) {
     const detail = options.scanError instanceof Error ? options.scanError.message : String(options.scanError)
-    return `无法连接远端主机「${options.hostName}」，请检查 SSH 连接或重新粘贴新的 SSH 隧道地址：${detail}`
+    if (isSshTransportError(options.scanError)) {
+      return `无法连接远端主机「${options.hostName}」，请检查 SSH 连接或重新粘贴新的 SSH 隧道地址：${detail}`
+    }
+    return `扫描远端主机「${options.hostName}」模型失败：${detail}`
   }
   if (options.isFileBundle && !options.isLocalOrShared) {
     return `远端主机「${options.hostName}」尚未安装「${options.bundleName}」，请先在远端准备该模型或切换到已装模型`
@@ -1097,6 +1109,18 @@ async function startEngineJobNow(input: StartEngineJobInput, queuedJob?: JobReco
           )
         }
         if (localOnly) {
+          if (scanError !== undefined && isSshTransportError(scanError)) {
+            throw codedError(
+              'E_REMOTE',
+              describeRemoteBundleError({
+                hostName: host.name,
+                bundleName: bundle.name,
+                scanError,
+                isFileBundle: false,
+                isLocalOrShared: false,
+              }),
+            )
+          }
           throw codedError(
             'E_MODEL',
             describeRemoteBundleError({

@@ -130,7 +130,7 @@ function canonicalizeForKey(value: unknown): unknown {
  */
 export function createTurnReadDedup(getTurnId?: () => string | null): {
   checkRead: (toolName: string, args: Record<string, unknown>) => { blocked: boolean; rollback: () => void }
-  invalidate: () => void
+  invalidate: (expectedTurnId?: string | null) => void
 } {
   let activeTurnId: string | null = null
   let epoch = 0
@@ -169,8 +169,9 @@ export function createTurnReadDedup(getTurnId?: () => string | null): {
         },
       }
     },
-    invalidate() {
-      syncTurn()
+    invalidate(expectedTurnId) {
+      const current = syncTurn()
+      if (expectedTurnId !== undefined && current !== expectedTurnId) return
       if (seen.size) {
         seen.clear()
         epoch += 1
@@ -2530,14 +2531,24 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
         }
         try {
           const outcome = await tool.execute(args, ctx)
-          if (ctx.signal.aborted) guard.rollback()
+          if (ctx.signal.aborted || (typeof outcome === 'object' && outcome !== null && outcome.isError === true)) {
+            guard.rollback()
+          }
           return outcome
         } catch (error) {
           guard.rollback()
           throw error
         }
       }
-      if (isMutating) readDedup.invalidate()
+      if (isMutating) {
+        const startTurnId = options.getTurnId?.() ?? null
+        readDedup.invalidate(startTurnId)
+        try {
+          return await tool.execute(args, ctx)
+        } finally {
+          readDedup.invalidate(startTurnId)
+        }
+      }
       return tool.execute(args, ctx)
     },
   })
