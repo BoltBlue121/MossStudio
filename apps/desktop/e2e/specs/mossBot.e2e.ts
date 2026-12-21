@@ -524,11 +524,40 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     await modelBar.waitFor()
     expect(await modelBar.locator('[data-moss-bot-model-picker]').count()).toBe(1)
     expect(await modelBar.locator('[data-moss-bot-thinking-picker]').count()).toBe(1)
-    expect(await modelBar.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+    for (const widthPx of [280, 340]) {
+      const check = await page.evaluate((w) => {
+        const chat = document.querySelector<HTMLElement>('[data-moss-bot-chat]')
+        const sidebar = chat?.closest('aside')
+        const prevWidth = sidebar?.style.width ?? ''
+        const prevMinWidth = sidebar?.style.minWidth ?? ''
+        if (sidebar) {
+          sidebar.style.width = `${w}px`
+          sidebar.style.minWidth = `${w}px`
+        }
+        try {
+          const bar = document.querySelector<HTMLElement>('[data-moss-bot-model-bar]')!
+          bar.getBoundingClientRect()
+          const model = bar.querySelector<HTMLElement>('[data-moss-bot-model-picker]')!.getBoundingClientRect()
+          const think = bar.querySelector<HTMLElement>('[data-moss-bot-thinking-picker]')!.getBoundingClientRect()
+          const pill = bar.querySelector<HTMLElement>('[data-moss-bot-telemetry-pill]')!.getBoundingClientRect()
+          return {
+            noOverflow: bar.scrollWidth <= bar.clientWidth,
+            visible: model.width > 0 && think.width > 0 && pill.width > 0,
+            nonOverlapping: model.right <= think.left + 1 && think.right <= pill.left + 1,
+          }
+        } finally {
+          if (sidebar) {
+            sidebar.style.width = prevWidth
+            sidebar.style.minWidth = prevMinWidth
+          }
+        }
+      }, widthPx)
+      expect(check).toEqual({ noOverflow: true, visible: true, nonOverlapping: true })
+    }
     await modelBar.locator('[data-moss-bot-thinking-picker]').click()
     await page.getByRole('menuitem', { name: /复杂规划与创作审视/ }).click()
     await expect.poll(() => app.calls('moss-bot:thinking-set').then((c) => c.at(-1))).toEqual({ level: 'high' })
-    await expect.poll(() => modelBar.locator('[data-moss-bot-thinking-picker]').textContent()).toContain('高')
+    await expect.poll(() => modelBar.locator('[data-moss-bot-thinking-picker]').getAttribute('aria-label')).toBe('思考强度：高')
 
     // Toggle Maintenance Mode on -> dedicated isolated maintenance thread banner -> 1-click exit back to main chat.
     await page.locator('[data-moss-bot-self-edit-toggle]').click()

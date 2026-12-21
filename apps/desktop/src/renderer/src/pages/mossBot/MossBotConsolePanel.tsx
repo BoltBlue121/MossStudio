@@ -30,6 +30,7 @@ export interface MossBotConsolePanelProps {
   runtime: MossBotRuntimeInfo
   permissionMode: MossBotPermissionMode
   thinkingLevel?: MossBotThinkingLevel
+  running?: boolean
   stats?: MossBotSessionStats | null
   selfEditEnabled: boolean
   enabledSkillCount: number
@@ -52,6 +53,7 @@ export function MossBotConsolePanel({
   runtime,
   permissionMode,
   thinkingLevel = 'off',
+  running = false,
   stats = null,
   selfEditEnabled,
   enabledSkillCount,
@@ -234,10 +236,14 @@ export function MossBotConsolePanel({
                 <button
                   key={lvl}
                   type="button"
+                  disabled={running}
+                  aria-pressed={thinkingLevel === lvl}
                   onClick={() => void onSelectThinkingLevel(lvl)}
                   className={cn(
-                    'rounded-md px-2 py-0.5 text-micro font-medium transition-colors',
-                    thinkingLevel === lvl ? 'bg-accent-soft text-ink' : 'bg-surface text-ink-2 hover:bg-raised hover:text-ink',
+                    'rounded-md px-2 py-0.5 text-micro font-medium transition-colors disabled:opacity-60',
+                    thinkingLevel === lvl
+                      ? 'bg-accent-soft text-ink'
+                      : 'bg-surface text-ink-2 enabled:hover:bg-raised enabled:hover:text-ink',
                   )}
                 >
                   {THINKING_LABEL[lvl]}

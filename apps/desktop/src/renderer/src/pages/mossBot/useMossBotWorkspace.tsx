@@ -1543,6 +1543,7 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
           runtime={state.runtime}
           permissionMode={state.permissionMode}
           thinkingLevel={state.thinkingLevel ?? 'off'}
+          running={state.threads.find((t) => t.id === activeThreadId)?.status === 'running'}
           stats={activeStats}
           selfEditEnabled={state.selfEditEnabled}
           enabledSkillCount={state.skills.filter((s) => s.enabled).length}

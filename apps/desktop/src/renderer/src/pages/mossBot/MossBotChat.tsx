@@ -480,7 +480,7 @@ export function MossBotChat({
                       onClick={menu.toggle}
                       aria-expanded={menu['aria-expanded']}
                       aria-haspopup="menu"
-                      aria-label="思考强度"
+                      aria-label={`思考强度：${current.shortLabel}`}
                       title={`思考强度 · ${current.label}：${current.hint}`}
                       disabled={running}
                       data-moss-bot-thinking-picker
