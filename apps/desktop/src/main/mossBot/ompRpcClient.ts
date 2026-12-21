@@ -57,7 +57,29 @@ export interface OmpRpcClientOptions {
   onToolEnd?: (callId: string, toolName: string, isError: boolean) => void
   onPromptResult?: (result: OmpPromptResult) => void
   onSessionSettled?: () => void
+  onThinkingLevelChanged?: (level: string) => void
   onExit?: (reason: string) => void
+}
+
+export interface OmpRawSessionStats {
+  sessionId?: string
+  userMessages?: number
+  assistantMessages?: number
+  toolCalls?: number
+  tokens?: {
+    input?: number
+    output?: number
+    reasoning?: number
+    cacheRead?: number
+    cacheWrite?: number
+    total?: number
+  }
+  cost?: number
+  contextUsage?: {
+    tokens?: number
+    contextWindow?: number
+    percent?: number
+  }
 }
 
 export interface OmpRpcClient {
@@ -72,6 +94,10 @@ export interface OmpRpcClient {
   }>
   prompt(message: string, options?: { images?: OmpPromptImage[]; streamingBehavior?: 'steer' | 'followUp' }): Promise<string>
   steer(message: string): Promise<void>
+  getState(): Promise<{ thinkingLevel?: string; modelId?: string }>
+  setThinkingLevel(level: string): Promise<void>
+  getSessionStats(): Promise<OmpRawSessionStats>
+  compact(): Promise<{ ok: boolean; skipped?: boolean; error?: string }>
   abort(): Promise<void>
   stop(): Promise<void>
 }
@@ -618,6 +644,11 @@ export function createOmpRpcClient(options: OmpRpcClientOptions): OmpRpcClient {
           })
           return
         }
+        if (type === 'thinking_level_changed') {
+          const level = typeof frame.thinkingLevel === 'string' ? frame.thinkingLevel : ''
+          if (level) options.onThinkingLevelChanged?.(level)
+          return
+        }
         if (type === 'session_settled') {
           options.onSessionSettled?.()
         }
@@ -743,6 +774,35 @@ export function createOmpRpcClient(options: OmpRpcClientOptions): OmpRpcClient {
 
     async steer(message: string): Promise<void> {
       await request('steer', { message })
+    },
+
+    async getState(): Promise<{ thinkingLevel?: string; modelId?: string }> {
+      const data = await request('get_state', {}, 10_000)
+      const model = data.model && typeof data.model === 'object' ? (data.model as Record<string, unknown>) : undefined
+      return {
+        ...(typeof data.thinkingLevel === 'string' ? { thinkingLevel: data.thinkingLevel } : {}),
+        ...(typeof model?.id === 'string' ? { modelId: model.id } : {}),
+      }
+    },
+
+    async setThinkingLevel(level: string): Promise<void> {
+      await request('set_thinking_level', { level }, 10_000)
+    },
+
+    async getSessionStats(): Promise<OmpRawSessionStats> {
+      const data = await request('get_session_stats', {}, 10_000)
+      return data as OmpRawSessionStats
+    },
+
+    async compact(): Promise<{ ok: boolean; skipped?: boolean; error?: string }> {
+      try {
+        await request('compact', {}, 60_000)
+        return { ok: true }
+      } catch (error) {
+        const msg = cleanText(error instanceof Error ? error.message : String(error))
+        const skipped = /nothing to compact|too small|empty/i.test(msg)
+        return { ok: false, skipped, error: msg }
+      }
     },
 
     async abort(): Promise<void> {

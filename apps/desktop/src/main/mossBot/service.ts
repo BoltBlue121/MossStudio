@@ -11,7 +11,9 @@ import type {
   MossBotPermissionMode,
   MossBotRuntimeInfo,
   MossBotSendInput,
+  MossBotSessionStats,
   MossBotState,
+  MossBotThinkingLevel,
   MossBotThread,
   MossBotToolStep,
 } from '@shared/mossBot'
@@ -34,7 +36,7 @@ import {
   resolveMossBotModelDetailed,
   syncIsolatedOmpConfig,
 } from './modelBridge'
-import { createOmpRpcClient, type OmpPromptImage, type OmpRpcClient } from './ompRpcClient'
+import { createOmpRpcClient, type OmpPromptImage, type OmpRawSessionStats, type OmpRpcClient } from './ompRpcClient'
 import {
   MAIN_THREAD_ID,
   MAINTENANCE_THREAD_ID,
@@ -47,6 +49,7 @@ import {
   getMossBotSelfEditEnabled,
   getMossBotSelfEditGeneration,
   getMossBotStreamCursor,
+  getMossBotThinkingLevel,
   listMossBotEventsSince,
   loadMossBotState,
   maintenancePrompt,
@@ -57,6 +60,7 @@ import {
   setMossBotMaintenanceStatus,
   setMossBotPermissionModeState,
   setMossBotSelfEditState,
+  setMossBotThinkingLevelState,
   updateMossBotThread,
   workerPrompt,
 } from './stateStore'
@@ -191,7 +195,7 @@ export function formatTurnTimeoutMessage(toolCount: number, lastToolLabel?: stri
 }
 
 function sanitizeContextTag(raw: string): string {
-  return raw.replace(/<\/?attached_context>/gi, (match) => match.replace('<', '＜').replace('>', '＞'))
+  return raw.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
 /**
@@ -242,7 +246,71 @@ interface SessionSlot {
 let lifecycleGen = 0
 const sessions = new Map<string, SessionSlot>()
 const pendingWorkerKeys = new Set<string>()
+const statsByThread = new Map<string, MossBotSessionStats>()
+let cachedOmpVersion: string | null = null
 let boundDispatcher: MainCapabilityDispatcher | null = null
+
+export function computeCacheHitRate(tokens: { input: number; cacheRead: number; cacheWrite: number }): number | null {
+  const totalPromptInput = tokens.input + tokens.cacheRead + tokens.cacheWrite
+  return totalPromptInput > 0 ? tokens.cacheRead / totalPromptInput : null
+}
+
+function normalizeSessionStats(
+  threadId: string,
+  raw: OmpRawSessionStats,
+  stateInfo: { thinkingLevel?: string; modelId?: string },
+): MossBotSessionStats {
+  const tokens = {
+    input: Math.max(0, Number(raw.tokens?.input) || 0),
+    output: Math.max(0, Number(raw.tokens?.output) || 0),
+    reasoning: Math.max(0, Number(raw.tokens?.reasoning) || 0),
+    cacheRead: Math.max(0, Number(raw.tokens?.cacheRead) || 0),
+    cacheWrite: Math.max(0, Number(raw.tokens?.cacheWrite) || 0),
+    total: Math.max(0, Number(raw.tokens?.total) || 0),
+  }
+  if (tokens.total === 0) {
+    tokens.total = tokens.input + tokens.output + tokens.reasoning + tokens.cacheRead + tokens.cacheWrite
+  }
+  const ctxTokens = Math.max(0, Number(raw.contextUsage?.tokens) || 0)
+  const ctxWindow = Math.max(0, Number(raw.contextUsage?.contextWindow) || 0)
+  const ctxPercent =
+    typeof raw.contextUsage?.percent === 'number' && Number.isFinite(raw.contextUsage.percent)
+      ? raw.contextUsage.percent
+      : ctxWindow > 0
+        ? (ctxTokens / ctxWindow) * 100
+        : 0
+  return {
+    threadId,
+    ...(typeof raw.sessionId === 'string' ? { sessionId: raw.sessionId } : {}),
+    thinkingLevel: getMossBotThinkingLevel(),
+    ...(stateInfo.thinkingLevel ? { effectiveThinkingLevel: stateInfo.thinkingLevel } : {}),
+    userMessages: Math.max(0, Number(raw.userMessages) || 0),
+    assistantMessages: Math.max(0, Number(raw.assistantMessages) || 0),
+    toolCalls: Math.max(0, Number(raw.toolCalls) || 0),
+    tokens,
+    cacheHitRate: computeCacheHitRate(tokens),
+    cost: Math.max(0, Number(raw.cost) || 0),
+    ...(ctxWindow > 0 ? { contextUsage: { tokens: ctxTokens, contextWindow: ctxWindow, percent: Math.round(ctxPercent * 10) / 10 } } : {}),
+    ...(stateInfo.modelId ? { modelId: stateInfo.modelId } : {}),
+    ompVersion: cachedOmpVersion,
+    updatedAt: new Date().toISOString(),
+  }
+}
+
+export async function refreshMossBotStats(threadId?: string): Promise<MossBotSessionStats | null> {
+  const targetId = threadId || MAIN_THREAD_ID
+  const slot = sessions.get(targetId)
+  if (!slot?.client?.alive) return statsByThread.get(targetId) ?? null
+  try {
+    const [raw, stateInfo] = await Promise.all([slot.client.getSessionStats(), slot.client.getState().catch(() => ({}))])
+    const stats = normalizeSessionStats(targetId, raw, stateInfo)
+    statsByThread.set(targetId, stats)
+    pushMossBotEvent({ kind: 'stats-updated', stats })
+    return stats
+  } catch {
+    return statsByThread.get(targetId) ?? null
+  }
+}
 let boundRendererRunner: ((call: AiToolCall, mode: 'auto' | 'advanced', conversationId?: string) => Promise<AiToolResult>) | null = null
 
 export function configureMossBotHost(options: {
@@ -310,6 +378,8 @@ export async function getMossBotState(): Promise<MossBotState> {
     seq: cursor.seq,
     runtime,
     permissionMode: state.permissionMode,
+    thinkingLevel: state.thinkingLevel,
+    ...(statsByThread.size ? { stats: Object.fromEntries(statsByThread.entries()) } : {}),
     selfEditEnabled: getMossBotSelfEditEnabled(),
     maintenanceStatus: getMossBotMaintenanceStatus(),
     activeThreadId: state.activeThreadId,
@@ -379,6 +449,7 @@ function finishTurn(
   pushMossBotEvent({ kind: 'message-done', threadId: slot.threadId, message: finalMsg })
   updateMossBotThread(slot.threadId, { status: outcome.status === 'error' ? 'error' : 'idle', lastError: safeErr })
   turn.onFinish?.(finalMsg, outcome.status)
+  if (slot.client?.alive) void refreshMossBotStats(slot.threadId)
   if (slot.settled && sessions.get(slot.threadId) === slot) scheduleIdleEvict(slot)
 }
 
@@ -463,6 +534,7 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
       throw codedError('E_FEATURE_OFF', 'Moss Bot 已关闭')
     }
     const omp = await probeOmpBinary(settings.mossBotOmpPath)
+    cachedOmpVersion = omp.version
     if (!omp.found || !omp.launch) {
       throw codedError('E_OMP_MISSING', '未检测到可用的 omp 命令，请先安装 omp 或在 设置 › 功能 › Moss Bot 中指定有效路径')
     }
@@ -531,7 +603,8 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
       if (victim) await releaseSlot(victim)
     }
 
-    const dirs = await syncIsolatedOmpConfig(resolved)
+    const thinkingLevel = getMossBotThinkingLevel()
+    const dirs = await syncIsolatedOmpConfig(resolved, thinkingLevel)
     if (lifecycleGen !== gen || getSettings().mossBotEnabled !== true || sessions.get(thread.id) !== placeholderSlot) {
       throw codedError('E_FEATURE_OFF', 'Moss Bot 已关闭或已重置')
     }
@@ -550,6 +623,7 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
       modelId: dirs.modelId,
       sessionDir,
       sessionId: thread.sessionId,
+      thinkingLevel,
       systemPrompt:
         thread.role === 'concierge'
           ? conciergePrompt(promptCtx)
@@ -616,6 +690,14 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
         placeholderSlot.settled = true
         if (!placeholderSlot.activeTurn && sessions.get(thread.id) === placeholderSlot) {
           scheduleIdleEvict(placeholderSlot)
+        }
+      },
+      onThinkingLevelChanged: (level) => {
+        const prev = statsByThread.get(thread.id)
+        if (prev) {
+          const next = { ...prev, effectiveThinkingLevel: level, updatedAt: new Date().toISOString() }
+          statsByThread.set(thread.id, next)
+          pushMossBotEvent({ kind: 'stats-updated', stats: next })
         }
       },
       onExit: (reason) => {
@@ -790,6 +872,9 @@ async function startTurn(
   if (existingSlot?.activeTurn && input.steer) {
     if (input.attachments?.length) {
       throw codedError('E_MOSS_BOT_STEER', '追加纠偏暂不支持附带新图片，请等待当前回复结束或停止后再发图')
+    }
+    if (!input.message.trim() && !(input.contextRefs?.length ?? 0)) {
+      throw codedError('E_MOSS_BOT_STEER', '追加纠偏需要输入文字或引用内容')
     }
     const turn = existingSlot.activeTurn
     const client = existingSlot.client
@@ -980,6 +1065,38 @@ export function setMossBotPermissionMode(mode: MossBotPermissionMode): Promise<M
   })
 }
 
+export async function setMossBotThinkingLevel(level: MossBotThinkingLevel): Promise<MossBotThinkingLevel> {
+  const next = setMossBotThinkingLevelState(level)
+  // Live hot-switch across all warm OMP processes without restarting so prompt cache stays 100% intact.
+  await Promise.all(
+    [...sessions.values()].map(async (slot) => {
+      if (!slot.client?.alive) return
+      try {
+        await slot.client.setThinkingLevel(next)
+        await refreshMossBotStats(slot.threadId)
+      } catch (error) {
+        console.warn(`[moss-bot] failed to hot-switch thinking level on ${slot.threadId}`, error)
+      }
+    }),
+  )
+  return next
+}
+
+export async function compactMossBotThread(
+  threadId?: string,
+): Promise<{ ok: boolean; skipped?: boolean; message: string; stats: MossBotSessionStats | null }> {
+  const targetId = threadId || MAIN_THREAD_ID
+  const slot = sessions.get(targetId)
+  if (!slot?.client?.alive) {
+    return { ok: false, skipped: true, message: '当前会话尚未启动引擎，无需压缩', stats: statsByThread.get(targetId) ?? null }
+  }
+  const res = await slot.client.compact()
+  const stats = await refreshMossBotStats(targetId)
+  if (res.ok) return { ok: true, message: '已完成上下文压缩', stats }
+  if (res.skipped) return { ok: false, skipped: true, message: '当前会话较短，无需压缩', stats }
+  return { ok: false, message: res.error || '上下文压缩失败', stats }
+}
+
 /** Disable or quit Moss Bot cleanly: kill every `omp` tree, flush state, and drop only `'moss-bot'` approvals. */
 export async function stopMossBot(): Promise<void> {
   lifecycleGen += 1
@@ -991,6 +1108,7 @@ export async function stopMossBot(): Promise<void> {
 
 export async function resetMossBotConversation(): Promise<MossBotState> {
   await stopMossBot()
+  statsByThread.clear()
   await resetMossBotStateStore()
   return getMossBotState()
 }

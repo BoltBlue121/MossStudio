@@ -1410,6 +1410,24 @@ const cases = {
     rejects: { unknown: { mode: 'yolo' }, extra: { mode: 'auto', bypassFloor: true } },
   },
 
+  mossBotThinkingSet: {
+    valid: { level: 'medium' },
+    accepts: { off: { level: 'off' }, low: { level: 'low' }, high: { level: 'high' }, xhigh: { level: 'xhigh' }, auto: { level: 'auto' } },
+    rejects: { unknown: { level: 'turbo' }, extra: { level: 'high', force: true } },
+  },
+
+  mossBotStatsGet: {
+    valid: {},
+    accepts: { 'for thread': { threadId: 'th_main' } },
+    rejects: { empty: { threadId: '' }, extra: { threadId: 'th_main', all: true } },
+  },
+
+  mossBotCompact: {
+    valid: {},
+    accepts: { 'for thread': { threadId: 'th_main' } },
+    rejects: { empty: { threadId: '' }, extra: { threadId: 'th_main', force: true } },
+  },
+
   mossBotSelfEditSet: {
     valid: { enabled: true },
     accepts: { off: { enabled: false } },
@@ -1560,6 +1578,9 @@ const STRICT = new Set<keyof Schemas>([
   'mossBotSkillToggle',
   'mossBotSkillDelete',
   'mossBotPermissionSet',
+  'mossBotThinkingSet',
+  'mossBotStatsGet',
+  'mossBotCompact',
   'mossBotSelfEditSet',
   'mossBotMemorySaveProfile',
   'mossBotMemorySaveTopic',

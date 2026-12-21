@@ -4,6 +4,7 @@ import { mkdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, join } from 'node:path'
 import { languageProvider, type AiProviderInfo, type AiProviderKind } from '@shared/ai'
+import type { MossBotThinkingLevel } from '@shared/mossBot'
 import type { Settings } from '@shared/types'
 import { writeFileAtomic } from '../lib/atomicWrite'
 import { cliLaunch, findCli } from '../lib/cliDiscovery'
@@ -295,8 +296,17 @@ function normalizeBaseUrl(kind: AiProviderKind, rawUrl: string): string {
   return trimmed
 }
 
+const REASONING_MODEL_RE = /deepseek|reasoner|\bo[134]\b|\br1\b|thinking|claude-3-7|claude-4|gemini-2\.5|gemini-3/i
+
 function isDeepSeekModel(baseUrl: string, model: string): boolean {
   return /deepseek/i.test(baseUrl) || /^deepseek/i.test(model)
+}
+
+function modelSupportsReasoning(kind: AiProviderKind, baseUrl: string, model: string, thinkingLevel?: MossBotThinkingLevel): boolean {
+  if (isDeepSeekModel(baseUrl, model)) return true
+  if (kind === 'anthropic' || kind === 'gemini') return true
+  if (REASONING_MODEL_RE.test(model)) return true
+  return thinkingLevel !== undefined && thinkingLevel !== 'off'
 }
 
 function yamlString(value: string): string {
@@ -307,10 +317,14 @@ function yamlString(value: string): string {
  * Render a zero-secret `models.yml` for isolated `omp`. `apiKey` names the
  * environment variable (never the secret itself) so no key is written to disk.
  */
-export function renderOmpModelsYml(provider: Pick<AiProviderInfo, 'kind' | 'baseUrl' | 'model' | 'name' | 'noImageInput'>): string {
+export function renderOmpModelsYml(
+  provider: Pick<AiProviderInfo, 'kind' | 'baseUrl' | 'model' | 'name' | 'noImageInput'>,
+  thinkingLevel?: MossBotThinkingLevel,
+): string {
   const api = ompApiFor(provider.kind)
   const baseUrl = normalizeBaseUrl(provider.kind, provider.baseUrl)
   const deepseek = provider.kind === 'openai' && isDeepSeekModel(baseUrl, provider.model)
+  const reasoning = modelSupportsReasoning(provider.kind, baseUrl, provider.model, thinkingLevel)
   const supportsVision = !provider.noImageInput && provider.kind !== 'ollama'
   const lines = [
     'providers:',
@@ -323,7 +337,7 @@ export function renderOmpModelsYml(provider: Pick<AiProviderInfo, 'kind' | 'base
     `      - id: ${yamlString(provider.model)}`,
     `        name: ${yamlString(`${provider.name} (${provider.model})`)}`,
     `        api: ${api}`,
-    `        reasoning: ${deepseek ? 'true' : 'false'}`,
+    `        reasoning: ${reasoning ? 'true' : 'false'}`,
     '        input:',
     '          - text',
     ...(supportsVision ? ['          - image'] : []),
@@ -347,7 +361,10 @@ export function renderOmpModelsYml(provider: Pick<AiProviderInfo, 'kind' | 'base
   return `${lines.join('\n')}\n`
 }
 
-export async function syncIsolatedOmpConfig(resolved: ResolvedMossBotModel): Promise<{
+export async function syncIsolatedOmpConfig(
+  resolved: ResolvedMossBotModel,
+  thinkingLevel?: MossBotThinkingLevel,
+): Promise<{
   providerKey: string
   modelId: string
   agentDir: string
@@ -359,7 +376,7 @@ export async function syncIsolatedOmpConfig(resolved: ResolvedMossBotModel): Pro
   if (resolved.provider.kind !== 'ollama' && !resolved.apiKey) {
     throw codedError('E_MOSS_BOT_NO_KEY', `模型「${resolved.provider.name}」缺少 API Key，请在 设置 › 语言模型 中补充后再试`)
   }
-  const rendered = renderOmpModelsYml(resolved.provider)
+  const rendered = renderOmpModelsYml(resolved.provider, thinkingLevel)
   const cfgHash = createHash('sha256').update(rendered).digest('hex').slice(0, 12)
   const agentDir = join(paths.mossBotOmpHome(), `cfg-${cfgHash}`)
   const homeDir = paths.mossBotHome()
@@ -424,6 +441,7 @@ export function buildOmpRpcArgs(input: {
   sessionDir: string
   sessionId: string
   systemPrompt: string
+  thinkingLevel?: MossBotThinkingLevel
 }): string[] {
   return [
     '--mode',
@@ -433,7 +451,7 @@ export function buildOmpRpcArgs(input: {
     '--model',
     input.modelId,
     '--thinking',
-    'off',
+    input.thinkingLevel ?? 'off',
     '--session-dir',
     input.sessionDir,
     '--session-id',

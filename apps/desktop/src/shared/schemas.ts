@@ -1358,6 +1358,26 @@ export const schemas = {
     })
     .strict(),
 
+  mossBotThinkingSet: z
+    .object({
+      level: z.enum(['off', 'low', 'medium', 'high', 'xhigh', 'auto']),
+    })
+    .strict(),
+
+  mossBotStatsGet: z
+    .object({
+      threadId: z.string().min(1).max(120).optional(),
+    })
+    .strict()
+    .optional(),
+
+  mossBotCompact: z
+    .object({
+      threadId: z.string().min(1).max(120).optional(),
+    })
+    .strict()
+    .optional(),
+
   mossBotSelfEditSet: z
     .object({
       enabled: z.boolean(),

@@ -1,7 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs'
 import { Events } from '@shared/channels'
-import type { MossBotEventEnvelope, MossBotEventPayload, MossBotMessage, MossBotPermissionMode, MossBotThread } from '@shared/mossBot'
+import type {
+  MossBotEventEnvelope,
+  MossBotEventPayload,
+  MossBotMessage,
+  MossBotPermissionMode,
+  MossBotThinkingLevel,
+  MossBotThread,
+} from '@shared/mossBot'
 import { capabilityApprovalQueue } from '../agentHub'
 import { writeFileAtomic } from '../lib/atomicWrite'
 import { emit } from '../lib/events'
@@ -33,6 +40,7 @@ const MAX_EVENT_LOG = 500
 const MAX_MESSAGES_PER_THREAD = 200
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const VALID_PERMISSION_MODES = new Set<MossBotPermissionMode>(['readonly', 'plan', 'confirm', 'auto'])
+const VALID_THINKING_LEVELS = new Set<MossBotThinkingLevel>(['off', 'low', 'medium', 'high', 'xhigh', 'auto'])
 
 const PERMISSION_PROMPT_HINTS: Record<MossBotPermissionMode, string> = {
   readonly: '当前操作许可模式：【只读规划】。只能读取信息、分析、回答问题；严禁尝试任何写入/生图/修改画板或保存技能操作，只提供文字建议。',
@@ -45,6 +53,7 @@ const PERMISSION_PROMPT_HINTS: Record<MossBotPermissionMode, string> = {
 export interface PersistedMossBotState {
   schemaVersion: 1
   permissionMode: MossBotPermissionMode
+  thinkingLevel: MossBotThinkingLevel
   activeThreadId: string
   threads: MossBotThread[]
   messages: Record<string, MossBotMessage[]>
@@ -132,11 +141,15 @@ export function maintenancePrompt(ctx: MossBotPromptContext = {}): string {
     .join('\n\n')
 }
 
-export function makeInitialState(permissionMode: MossBotPermissionMode = 'auto'): PersistedMossBotState {
+export function makeInitialState(
+  permissionMode: MossBotPermissionMode = 'auto',
+  thinkingLevel: MossBotThinkingLevel = 'off',
+): PersistedMossBotState {
   const now = new Date().toISOString()
   return {
     schemaVersion: 1,
     permissionMode,
+    thinkingLevel,
     activeThreadId: MAIN_THREAD_ID,
     threads: [
       {
@@ -207,6 +220,10 @@ export function loadMossBotState(): PersistedMossBotState {
           typeof parsed.permissionMode === 'string' && VALID_PERMISSION_MODES.has(parsed.permissionMode as MossBotPermissionMode)
             ? (parsed.permissionMode as MossBotPermissionMode)
             : 'auto'
+        const thinkingLevel =
+          typeof parsed.thinkingLevel === 'string' && VALID_THINKING_LEVELS.has(parsed.thinkingLevel as MossBotThinkingLevel)
+            ? (parsed.thinkingLevel as MossBotThinkingLevel)
+            : 'off'
         const rawMessages =
           parsed.messages && typeof parsed.messages === 'object' && !Array.isArray(parsed.messages)
             ? (parsed.messages as Record<string, unknown>)
@@ -221,6 +238,7 @@ export function loadMossBotState(): PersistedMossBotState {
         stateCache = {
           schemaVersion: 1,
           permissionMode: mode,
+          thinkingLevel,
           activeThreadId:
             typeof parsed.activeThreadId === 'string' && validThreads.some((t) => t.id === parsed.activeThreadId)
               ? parsed.activeThreadId
@@ -246,6 +264,19 @@ export function loadMossBotState(): PersistedMossBotState {
 
 export function getMossBotPermissionMode(): MossBotPermissionMode {
   return loadMossBotState().permissionMode
+}
+
+export function getMossBotThinkingLevel(): MossBotThinkingLevel {
+  return loadMossBotState().thinkingLevel
+}
+
+export function setMossBotThinkingLevelState(level: MossBotThinkingLevel): MossBotThinkingLevel {
+  const state = loadMossBotState()
+  if (state.thinkingLevel === level) return level
+  state.thinkingLevel = level
+  persistMossBotState()
+  pushMossBotEvent({ kind: 'thinking-updated', thinkingLevel: level })
+  return level
 }
 
 export function getMossBotSelfEditEnabled(): boolean {
@@ -412,10 +443,12 @@ export function replaceMossBotMessage(threadId: string, message: MossBotMessage)
 }
 
 export async function resetMossBotStateStore(): Promise<void> {
-  const preservedMode = loadMossBotState().permissionMode
+  const loaded = loadMossBotState()
+  const preservedMode = loaded.permissionMode
+  const preservedThinking = loaded.thinkingLevel
   setMossBotSelfEditState(false)
   stateReadOnly = false
-  stateCache = makeInitialState(preservedMode)
+  stateCache = makeInitialState(preservedMode, preservedThinking)
   streamId = `mb_${randomUUID().slice(0, 8)}`
   seq = 0
   eventLog.length = 0

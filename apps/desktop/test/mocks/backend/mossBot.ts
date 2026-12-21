@@ -15,10 +15,12 @@ import {
   type MossBotPermissionMode,
   type MossBotRuntimeInfo,
   type MossBotSendInput,
+  type MossBotSessionStats,
   type MossBotSkill,
   type MossBotState,
   type MossBotStickyCard,
   type MossBotStickyTemplate,
+  type MossBotThinkingLevel,
   type MossBotThread,
 } from '@shared/mossBot'
 import { FIXTURE_NOW } from './fixtures'
@@ -38,6 +40,8 @@ export interface MockMossBotState {
   ompVersion: string | null
   activeToolCount: number
   permissionMode: MossBotPermissionMode
+  thinkingLevel: MossBotThinkingLevel
+  stats: Record<string, MossBotSessionStats>
   selfEditEnabled: boolean
   activeThreadId: string
   threads: MossBotThread[]
@@ -72,6 +76,25 @@ export function mossBotStateFixture(patch: Partial<MockMossBotState> = {}): Mock
     ompVersion: '19.6.0',
     activeToolCount: 38,
     permissionMode: 'auto',
+    thinkingLevel: 'off',
+    stats: {
+      th_main: {
+        threadId: 'th_main',
+        sessionId: 'sess-main',
+        thinkingLevel: 'off',
+        effectiveThinkingLevel: 'off',
+        userMessages: 1,
+        assistantMessages: 1,
+        toolCalls: 2,
+        tokens: { input: 2200, output: 420, reasoning: 0, cacheRead: 9800, cacheWrite: 0, total: 12420 },
+        cacheHitRate: 9800 / 12000,
+        cost: 0.0042,
+        contextUsage: { tokens: 12420, contextWindow: 128000, percent: 9.7 },
+        modelId: 'deepseek-chat',
+        ompVersion: '19.6.0',
+        updatedAt: FIXTURE_NOW,
+      },
+    },
     selfEditEnabled: false,
     activeThreadId: 'th_main',
     threads: [
@@ -411,6 +434,8 @@ function snapshotOf(state: MockBackendState): MossBotState {
     seq: mb.seq,
     runtime: runtimeFor(state),
     permissionMode: mb.permissionMode,
+    thinkingLevel: mb.thinkingLevel,
+    stats: mb.stats,
     selfEditEnabled: mb.selfEditEnabled,
     activeThreadId: mb.activeThreadId,
     threads: mb.threads,
@@ -861,6 +886,42 @@ export function addMossBotHandlers(
         push(context, { kind: 'self-edit-updated', selfEditEnabled: false })
       }
       return mode
+    }),
+  )
+
+  register(
+    Ipc.mossBotThinkingSet,
+    gated((payload, context) => {
+      const { level } = schemas.mossBotThinkingSet.parse(payload)
+      const mb = context.state.mossBot
+      mb.thinkingLevel = level
+      push(context, { kind: 'thinking-updated', thinkingLevel: level })
+      const mainStats = mb.stats.th_main
+      if (mainStats) {
+        const updated = { ...mainStats, thinkingLevel: level, effectiveThinkingLevel: level, updatedAt: FIXTURE_NOW }
+        mb.stats.th_main = updated
+        push(context, { kind: 'stats-updated', stats: updated })
+      }
+      return level
+    }),
+  )
+
+  register(
+    Ipc.mossBotStatsGet,
+    gated((payload, context) => {
+      const input = schemas.mossBotStatsGet.parse(payload)
+      const tid = input?.threadId || 'th_main'
+      return context.state.mossBot.stats[tid] ?? context.state.mossBot.stats.th_main ?? null
+    }),
+  )
+
+  register(
+    Ipc.mossBotCompact,
+    gated((payload, context) => {
+      const input = schemas.mossBotCompact.parse(payload)
+      const tid = input?.threadId || 'th_main'
+      const cur = context.state.mossBot.stats[tid] ?? context.state.mossBot.stats.th_main ?? null
+      return { ok: false, skipped: true, message: '当前会话较短，无需压缩', stats: cur }
     }),
   )
 

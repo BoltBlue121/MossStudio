@@ -29,6 +29,7 @@ import { isNetworkPath, pathLinksToNetwork } from './lib/localPath'
 import { agentHub, attachCapabilityApproval, capabilityApprovalQueue, stopAgentHub } from './agentHub'
 import { assertExternalAgentsOn, externalAgentsOn } from './externalAgents'
 import {
+  compactMossBotThread,
   configureMossBotHost,
   getMossBotState,
   invalidateMossBotSessions,
@@ -38,10 +39,12 @@ import {
   mossBotMemory,
   mossBotSkills,
   mossBotTemplates,
+  refreshMossBotStats,
   resetMossBotConversation,
   sendMossBotMessage,
   setMossBotMaintenanceMode,
   setMossBotPermissionMode,
+  setMossBotThinkingLevel,
   stopMossBot,
   stopMossBotThread,
 } from './mossBot'
@@ -479,6 +482,9 @@ export function registerIpc(): void {
   )
   handleMossBot(Ipc.mossBotSkillDelete, schemas.mossBotSkillDelete, ({ slug }) => mossBotSkills.remove(slug, capabilities))
   handleMossBot(Ipc.mossBotPermissionSet, schemas.mossBotPermissionSet, ({ mode }) => setMossBotPermissionMode(mode))
+  handleMossBot(Ipc.mossBotThinkingSet, schemas.mossBotThinkingSet, ({ level }) => setMossBotThinkingLevel(level))
+  handleMossBot(Ipc.mossBotStatsGet, schemas.mossBotStatsGet, (input) => refreshMossBotStats(input?.threadId))
+  handleMossBot(Ipc.mossBotCompact, schemas.mossBotCompact, (input) => compactMossBotThread(input?.threadId))
   handleMossBot(Ipc.mossBotSelfEditSet, schemas.mossBotSelfEditSet, ({ enabled }) => setMossBotMaintenanceMode(enabled))
   handleMossBot(Ipc.mossBotMemorySaveProfile, schemas.mossBotMemorySaveProfile, ({ profile }) => mossBotMemory.saveProfile(profile))
   handleMossBot(Ipc.mossBotMemorySaveTopic, schemas.mossBotMemorySaveTopic, (input) => mossBotMemory.saveTopic(input))

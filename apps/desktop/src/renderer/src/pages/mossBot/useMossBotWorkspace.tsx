@@ -11,10 +11,12 @@ import type {
   MossBotEventEnvelope,
   MossBotManagementPanel,
   MossBotPermissionMode,
+  MossBotSessionStats,
   MossBotState,
   MossBotStickyCard,
   MossBotStickyKind,
   MossBotStickyTemplate,
+  MossBotThinkingLevel,
 } from '@shared/mossBot'
 import { DEFAULT_VISIBLE_BOOKMARK_BUILTINS } from '@shared/mossBot'
 import type { GpuInventorySnapshot, ManagedHost, ModelBundle, ProjectCanvas, Settings } from '@shared/types'
@@ -565,10 +567,12 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
         }
       }
     } finally {
-      setPendingImportsByThread((prev) => {
-        const next = Math.max(0, (prev[tid] ?? 1) - 1)
-        return { ...prev, [tid]: next }
-      })
+      if (resetGenRef.current === startGen) {
+        setPendingImportsByThread((prev) => {
+          const next = Math.max(0, (prev[tid] ?? 1) - 1)
+          return { ...prev, [tid]: next }
+        })
+      }
     }
   }, [activeThreadId, setAttachments, toast])
 
@@ -1013,14 +1017,15 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
           boardRef.current?.focusRect({ x: card.x, y: card.y, w: dim.w, h: dim.h })
         }
       } else if (ref.kind === 'worker') {
-        if (activeThreadId !== ref.id) workerOriginThreadRef.current = activeThreadId
+        const currentRole = state?.threads.find((t) => t.id === activeThreadId)?.role
+        if (currentRole && currentRole !== 'worker') workerOriginThreadRef.current = activeThreadId
         setActiveThreadId(ref.id)
       } else {
         project.select(ref.id)
         boardRef.current?.reveal(ref.id)
       }
     },
-    [activeThreadId, boardRef, handleSelectStickyCard, project, state?.board.cards],
+    [activeThreadId, boardRef, handleSelectStickyCard, project, state?.board.cards, state?.threads],
   )
 
   const handleResolveApproval = useCallback(
@@ -1139,9 +1144,46 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
     }
   }, [state])
 
+  const handleSelectThinkingLevel = useCallback(
+    async (level: MossBotThinkingLevel) => {
+      try {
+        await call(Ipc.mossBotThinkingSet, { level })
+      } catch (error) {
+        toast.push(error instanceof Error ? error.message : String(error), 'error')
+      }
+    },
+    [toast],
+  )
+
+  const handleRefreshStats = useCallback(async () => {
+    try {
+      const fresh = await call<MossBotSessionStats | null>(Ipc.mossBotStatsGet, { threadId: activeThreadId })
+      if (fresh) {
+        setState((prev) => (prev ? { ...prev, stats: { ...(prev.stats ?? {}), [fresh.threadId]: fresh } } : prev))
+      }
+    } catch (error) {
+      toast.push(error instanceof Error ? error.message : String(error), 'error')
+    }
+  }, [activeThreadId, toast])
+
+  const handleCompact = useCallback(async () => {
+    try {
+      const res = await call<{ ok: boolean; skipped?: boolean; message: string; stats: MossBotSessionStats | null }>(Ipc.mossBotCompact, {
+        threadId: activeThreadId,
+      })
+      if (res.stats) {
+        setState((prev) => (prev ? { ...prev, stats: { ...(prev.stats ?? {}), [res.stats!.threadId]: res.stats! } } : prev))
+      }
+      toast.push(res.message, res.ok ? 'success' : res.skipped ? 'info' : 'error')
+    } catch (error) {
+      toast.push(error instanceof Error ? error.message : String(error), 'error')
+    }
+  }, [activeThreadId, toast])
+
   if (!enabled) return null
 
   const activeMessages = state ? (state.messages[activeThreadId] ?? []) : []
+  const activeStats = state?.stats?.[activeThreadId] ?? state?.stats?.th_main ?? null
 
   const chat = !state ? (
     <div data-moss-bot-chat className="flex h-full min-h-0 flex-1 items-center justify-center bg-panel p-4">
@@ -1165,6 +1207,8 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
     <MossBotChat
       runtime={state.runtime}
       permissionMode={state.permissionMode}
+      thinkingLevel={state.thinkingLevel ?? 'off'}
+      stats={activeStats}
       selfEditEnabled={state.selfEditEnabled}
       enabledSkillCount={state.skills.filter((s) => s.enabled).length}
       threads={state.threads}
@@ -1204,6 +1248,8 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
           toast.push(error instanceof Error ? error.message : String(error), 'error')
         }
       }}
+      onSelectThinkingLevel={handleSelectThinkingLevel}
+      onOpenConsole={() => openManagementPanel('console')}
       onSetSelfEdit={handleSetSelfEdit}
       onOpenProviderDialog={() => setProviderDialogOpen(true)}
       onOpenSettings={(section) => void navigate(`/settings/${section}`)}
@@ -1496,6 +1542,8 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
         <MossBotConsolePanel
           runtime={state.runtime}
           permissionMode={state.permissionMode}
+          thinkingLevel={state.thinkingLevel ?? 'off'}
+          stats={activeStats}
           selfEditEnabled={state.selfEditEnabled}
           enabledSkillCount={state.skills.filter((s) => s.enabled).length}
           stickyCount={state.board.cards.length}
@@ -1513,6 +1561,9 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
               toast.push(error instanceof Error ? error.message : String(error), 'error')
             }
           }}
+          onSelectThinkingLevel={handleSelectThinkingLevel}
+          onRefreshStats={handleRefreshStats}
+          onCompact={handleCompact}
           onSetSelfEdit={handleSetSelfEdit}
           onOpenProviderDialog={() => setProviderDialogOpen(true)}
           onReset={handleReset}

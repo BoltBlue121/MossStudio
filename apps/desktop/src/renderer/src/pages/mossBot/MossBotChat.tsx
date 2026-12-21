@@ -1,7 +1,9 @@
 import {
+  Activity,
   AlertCircle,
   ArrowLeft,
   Bot,
+  Brain,
   Check,
   ChevronDown,
   ImagePlus,
@@ -23,6 +25,8 @@ import type {
   MossBotMessage,
   MossBotPermissionMode,
   MossBotRuntimeInfo,
+  MossBotSessionStats,
+  MossBotThinkingLevel,
   MossBotThread,
   MossBotToolStep,
 } from '@shared/mossBot'
@@ -81,6 +85,21 @@ const PERMISSION_OPTIONS: Array<{ value: MossBotPermissionMode; label: string; s
   { value: 'confirm', label: '逐步确认', shortLabel: '确认', hint: '每次写/跑操作均弹出确认卡' },
   { value: 'auto', label: '标准自主', shortLabel: '自主', hint: '常规改动自动执行，高风险仍审批' },
 ]
+
+const THINKING_OPTIONS: Array<{ value: MossBotThinkingLevel; label: string; shortLabel: string; hint: string }> = [
+  { value: 'off', label: '关闭思考', shortLabel: '关', hint: '最快响应，省 Token' },
+  { value: 'low', label: '低', shortLabel: '低', hint: '轻量推理' },
+  { value: 'medium', label: '中', shortLabel: '中', hint: '均衡质量与速度' },
+  { value: 'high', label: '高', shortLabel: '高', hint: '复杂规划与创作审视' },
+  { value: 'xhigh', label: '极高', shortLabel: '极高', hint: '深度长链路推理' },
+  { value: 'auto', label: '自动', shortLabel: '自动', hint: '由引擎按任务自动决定' },
+]
+
+function fmtCompactTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`
+  return String(n)
+}
 
 function formatDurationMs(ms: number | undefined): string {
   if (!ms || ms < 500) return ''
@@ -141,6 +160,8 @@ export interface MossBotChatProps {
   width?: number
   runtime: MossBotRuntimeInfo
   permissionMode: MossBotPermissionMode
+  thinkingLevel?: MossBotThinkingLevel
+  stats?: MossBotSessionStats | null
   selfEditEnabled: boolean
   enabledSkillCount: number
   threads: MossBotThread[]
@@ -174,6 +195,8 @@ export interface MossBotChatProps {
   onFocusContextRef?: (ref: MossBotContextRef) => void
   onSelectProvider: (providerId: string | null) => Promise<void>
   onSelectPermissionMode: (mode: MossBotPermissionMode) => Promise<void>
+  onSelectThinkingLevel?: (level: MossBotThinkingLevel) => Promise<void>
+  onOpenConsole?: () => void
   onSetSelfEdit: (enabled: boolean) => Promise<void>
   onOpenProviderDialog: () => void
   onOpenSettings: (section: 'features' | 'llm') => void
@@ -185,6 +208,8 @@ export function MossBotChat({
   width,
   runtime,
   permissionMode,
+  thinkingLevel = 'off',
+  stats = null,
   selfEditEnabled,
   enabledSkillCount,
   threads,
@@ -212,6 +237,8 @@ export function MossBotChat({
   onFocusContextRef,
   onSelectProvider,
   onSelectPermissionMode,
+  onSelectThinkingLevel,
+  onOpenConsole,
   onSetSelfEdit,
   onOpenProviderDialog,
   onOpenSettings,
@@ -436,6 +463,23 @@ export function MossBotChat({
           </>
         )}
       </header>
+
+      {/* Compact live OMP telemetry pill (click to open Console metrics) */}
+      {stats ? (
+        <button
+          type="button"
+          data-moss-bot-telemetry-pill
+          onClick={() => onOpenConsole?.()}
+          className="flex shrink-0 items-center gap-2 bg-well px-3 py-1 text-left text-micro text-ink-2 transition-colors hover:bg-raised hover:text-ink"
+        >
+          <Activity className="size-3 shrink-0 text-accent" strokeWidth={1.6} aria-hidden="true" />
+          <span className="min-w-0 truncate">
+            {stats.cacheHitRate !== null ? `缓存 ${(stats.cacheHitRate * 100).toFixed(0)}%` : '缓存 —'}
+            {stats.contextUsage ? ` · 上下文 ${stats.contextUsage.percent.toFixed(0)}%` : ''}
+            {` · ${fmtCompactTokens(stats.tokens.total)}`}
+          </span>
+        </button>
+      ) : null}
 
       {/* Setup notices */}
       {!runtime.ompFound ? (
@@ -758,6 +802,46 @@ export function MossBotChat({
                 </>
               )}
             </Popover>
+            {onSelectThinkingLevel ? (
+              <Popover
+                align="start"
+                label="思考强度"
+                trigger={({ toggle, ...triggerProps }) => {
+                  const current = THINKING_OPTIONS.find((item) => item.value === thinkingLevel) ?? THINKING_OPTIONS[0]!
+                  return (
+                    <Button
+                      {...triggerProps}
+                      size="xs"
+                      tone="ghost"
+                      onClick={toggle}
+                      data-moss-bot-thinking-picker
+                      title={`思考强度 · ${current.label}：${current.hint}`}
+                    >
+                      <Brain className={cn('size-3.5', thinkingLevel !== 'off' && 'text-accent')} strokeWidth={1.6} />
+                      <span>{current.shortLabel}</span>
+                    </Button>
+                  )
+                }}
+              >
+                {(close) => (
+                  <>
+                    {THINKING_OPTIONS.map((opt) => (
+                      <MenuItem
+                        key={opt.value}
+                        selected={thinkingLevel === opt.value}
+                        hint={opt.hint}
+                        onSelect={() => {
+                          close()
+                          void onSelectThinkingLevel(opt.value)
+                        }}
+                      >
+                        {opt.label}
+                      </MenuItem>
+                    ))}
+                  </>
+                )}
+              </Popover>
+            ) : null}
             <Button
               size="xs"
               tone={selfEditEnabled ? 'secondary' : 'ghost'}
@@ -777,7 +861,7 @@ export function MossBotChat({
               }}
             >
               <PencilLine className={cn('size-3.5', selfEditEnabled && 'text-warn')} strokeWidth={1.6} />
-              <span>维护模式</span>
+              <span>维护</span>
             </Button>
             <div className="flex-1" />
             {running ? (

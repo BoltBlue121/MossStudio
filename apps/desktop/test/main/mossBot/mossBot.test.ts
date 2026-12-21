@@ -72,6 +72,7 @@ import {
 } from '@main/mossBot/memoryStore'
 import {
   buildOmpPromptWithContext,
+  computeCacheHitRate,
   createTextDeltaFilter,
   createTurnTimeoutController,
   formatTurnTimeoutMessage,
@@ -1844,9 +1845,36 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     // SSH transport classification ignores generic filesystem permission denied and catches SSH auth/routing errors.
     const { isSshTransportError } = await import('@main/services/supervisor')
     expect(isSshTransportError(new Error('Permission denied writing /tmp/file'))).toBe(false)
+    expect(isSshTransportError(new Error('Permission denied (os error 13)'))).toBe(false)
     expect(isSshTransportError(new Error('Permission denied (publickey).'))).toBe(true)
+    expect(isSshTransportError(new Error('Permission denied (password).'))).toBe(true)
     expect(isSshTransportError(new Error('No route to host'))).toBe(true)
     expect(isSshTransportError(new Error('kex_exchange_identification: Connection closed'))).toBe(true)
+
+    // Thinking level CLI flag, smart reasoning detection, and cache hit rate formula.
+    const argsHigh = buildOmpRpcArgs({
+      providerKey: 'mossbot',
+      modelId: 'gpt-4.1',
+      sessionDir: '/tmp/s',
+      sessionId: 'sess-1',
+      systemPrompt: 'hi',
+      thinkingLevel: 'high',
+    })
+    expect(argsHigh[argsHigh.indexOf('--thinking') + 1]).toBe('high')
+    expect(
+      renderOmpModelsYml(
+        { kind: 'openai', name: 'OpenAI', baseUrl: 'https://api.example.com/v1', model: 'o3-mini', noImageInput: false },
+        'off',
+      ),
+    ).toContain('reasoning: true')
+    expect(
+      renderOmpModelsYml(
+        { kind: 'openai', name: 'Plain', baseUrl: 'https://api.example.com/v1', model: 'gpt-4o-mini', noImageInput: false },
+        'medium',
+      ),
+    ).toContain('reasoning: true')
+    expect(computeCacheHitRate({ input: 2000, cacheRead: 8000, cacheWrite: 0 })).toBeCloseTo(0.8)
+    expect(computeCacheHitRate({ input: 0, cacheRead: 0, cacheWrite: 0 })).toBeNull()
 
     // Structured context refs sanitize closing tag injection and keep clean default header.
     const wrapped = buildOmpPromptWithContext('', [
@@ -1862,6 +1890,7 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     ])
     expect(wrapped).toContain('<attached_context>')
     expect(wrapped).toContain('请结合以下引用的上下文回复或处理。')
+    expect(wrapped).toContain('&lt;/attached_context&gt;')
     expect(wrapped.match(/<\/attached_context>/g)).toHaveLength(1)
   })
 })

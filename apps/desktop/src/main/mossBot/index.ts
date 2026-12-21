@@ -3,15 +3,18 @@ export { mossBotBoards, mossBotMemory, setMossBotPermissionModeState, setMossBot
 export { mossBotSkills } from './skillStore'
 export { mossBotTemplates } from './templateStore'
 export {
+  compactMossBotThread,
   configureMossBotHost,
   getMossBotRuntimeInfo,
   getMossBotState,
   invalidateMossBotSessions,
   listMossBotEventsSince,
+  refreshMossBotStats,
   resetMossBotConversation,
   sendMossBotMessage,
   setMossBotMaintenanceMode,
   setMossBotPermissionMode,
+  setMossBotThinkingLevel,
   stopMossBot,
   stopMossBotThread,
 } from './service'

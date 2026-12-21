@@ -11,6 +11,36 @@ export type MossBotStickyKind = 'note' | 'prompt' | 'image' | 'checklist' | 'tas
  */
 export type MossBotPermissionMode = 'readonly' | 'plan' | 'confirm' | 'auto'
 
+export type MossBotThinkingLevel = 'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'auto'
+
+export interface MossBotSessionStats {
+  threadId: string
+  sessionId?: string
+  thinkingLevel: MossBotThinkingLevel
+  effectiveThinkingLevel?: string
+  userMessages: number
+  assistantMessages: number
+  toolCalls: number
+  tokens: {
+    input: number
+    output: number
+    reasoning: number
+    cacheRead: number
+    cacheWrite: number
+    total: number
+  }
+  cacheHitRate: number | null
+  cost: number
+  contextUsage?: {
+    tokens: number
+    contextWindow: number
+    percent: number
+  }
+  modelId?: string
+  ompVersion?: string | null
+  updatedAt: string
+}
+
 export type MossBotSkillSource = 'moss-studio' | 'moss-bot' | 'custom' | 'distilled'
 
 export interface MossBotSkill {
@@ -285,6 +315,8 @@ export interface MossBotState {
   seq: number
   runtime: MossBotRuntimeInfo
   permissionMode: MossBotPermissionMode
+  thinkingLevel?: MossBotThinkingLevel
+  stats?: Record<string, MossBotSessionStats>
   /** Ephemeral session-scoped toggle enabling the isolated Maintenance Mode OMP process (never persisted). */
   selfEditEnabled: boolean
   maintenanceStatus?: 'off' | 'starting' | 'active' | 'stopping'
@@ -310,6 +342,8 @@ export type MossBotEventPayload =
   | { kind: 'templates-updated'; templates: MossBotStickyTemplate[] }
   | { kind: 'skills-updated'; skills: MossBotSkill[] }
   | { kind: 'permission-updated'; permissionMode: MossBotPermissionMode }
+  | { kind: 'thinking-updated'; thinkingLevel: MossBotThinkingLevel }
+  | { kind: 'stats-updated'; stats: MossBotSessionStats }
   | { kind: 'self-edit-updated'; selfEditEnabled: boolean; maintenanceStatus?: 'off' | 'starting' | 'active' | 'stopping' }
   | { kind: 'memory-updated'; memory: MossBotMemoryOverview }
   | { kind: 'bookmarks-updated'; bookmarks: MossBotBookmarksState }
