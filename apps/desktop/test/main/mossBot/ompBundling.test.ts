@@ -98,11 +98,13 @@ describe('omp manifest and resolution', () => {
     expect(await resolveOmpLaunch(null, env, process.platform, opts)).toMatchObject({ source: 'managed', displayPath: managedPath })
     expect(findOmpBinary(null, env, process.platform, opts)).toBe(managedPath)
 
-    // Tampered LICENSE rejects managed runtime even when its dir is on PATH (never falls back to system execution).
+    // Tampered LICENSE rejects managed runtime even when its dir or a `..cache` sibling-prefix dir is on PATH.
     writeFileSync(join(runtimeRoot, 'omp-v19.6.0', 'LICENSE'), 'tampered')
+    const dotDotDir = join(runtimeRoot, '..cache')
+    writeExec(join(dotDotDir, bin), 'dotdot-stub')
     const poisonedEnv = {
-      PATH: `${join(runtimeRoot, 'omp-v19.6.0')};${sysDir}`,
-      Path: `${join(runtimeRoot, 'omp-v19.6.0')};${sysDir}`,
+      PATH: `${join(runtimeRoot, 'omp-v19.6.0')};${dotDotDir};${sysDir}`,
+      Path: `${join(runtimeRoot, 'omp-v19.6.0')};${dotDotDir};${sysDir}`,
       PATHEXT: '.EXE;.CMD',
     }
     expect(await resolveOmpLaunch(null, poisonedEnv, process.platform, opts)).toMatchObject({ source: 'bundled', displayPath: bundledPath })
