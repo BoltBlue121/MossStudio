@@ -452,10 +452,14 @@ export async function runRemoteEngineJob(host: TrainingHost, opts: RemoteEngineO
     if (!protocolCompatible(hello)) throw new Error('远端 moss-server 协议不兼容，需要 protocol 2（MossInfer ≥ 2.0）')
     rememberRemoteHello(host, hello)
     sink.event({ type: 'hello', protocol: 1, runner_version: `mossinfer-remote-${hello.version ?? ''}` })
+    const device =
+      opts.device ??
+      hello.probe?.devices?.find((d) => d.supported && typeof d.index === 'number' && Number.isInteger(d.index) && d.index >= 0)?.index ??
+      0
     const loadPayload: Record<string, unknown> = {
       model: opts.model,
       mode: opts.mode,
-      device: opts.device ?? -1,
+      device,
       tier: opts.tier,
       cache_dir: `${root.replace(/\/$/, '')}/cache`,
     }
@@ -465,7 +469,7 @@ export async function runRemoteEngineJob(host: TrainingHost, opts: RemoteEngineO
     await request('load', loadPayload)
     sink.event({
       type: 'ready',
-      device: opts.device === undefined ? 'cuda:auto' : `cuda:${opts.device}`,
+      device: `cuda:${device}`,
       dtype: 'bf16',
       capabilities: ['progress', 'cancel'],
     })

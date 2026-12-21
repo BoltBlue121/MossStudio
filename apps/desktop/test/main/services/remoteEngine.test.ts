@@ -299,6 +299,7 @@ describe('runRemoteEngineJob: the session ends with the job', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       expect(await run('job-s1')).toBe(0)
+      expect(child.requests.find((request) => request.method === 'load')).toMatchObject({ params: { device: 0 } })
       const killed = vi.spyOn(child, 'kill')
       expect(child.requests.at(-1)).toMatchObject({ method: 'shutdown' })
       await vi.waitFor(() => expect(child.closed).toBe(true))
