@@ -50,12 +50,14 @@ function ToolButton({
 export function RightRail({
   current,
   mossBotEnabled,
+  botMode,
   gbcEnabled,
   onNavigate,
   onStudioPanel,
 }: {
   current: string
   mossBotEnabled: boolean
+  botMode: boolean
   gbcEnabled: boolean
   onNavigate: (route: string) => void
   onStudioPanel: (panel: StudioPanelId) => void
@@ -63,7 +65,6 @@ export function RightRail({
   const closeActivity = useShell((state) => state.closeActivity)
   const studioPanel = useShell((state) => state.studioPanel)
   const studioVisible = current === '/studio' || current === '/moss-bot'
-  const botMode = current === '/moss-bot' && mossBotEnabled
   return (
     <nav aria-label="工具条" className="flex w-16 shrink-0 flex-col items-center gap-1 bg-frame pb-3 pt-1">
       {mossBotEnabled ? (
@@ -71,7 +72,7 @@ export function RightRail({
           data-tool="bot"
           label="Bot"
           description="Moss Bot：在右侧和 AI 一起创作"
-          active={current === '/moss-bot'}
+          active={botMode}
           onClick={() => {
             closeActivity()
             onNavigate('/moss-bot')

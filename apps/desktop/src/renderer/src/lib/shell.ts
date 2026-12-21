@@ -26,6 +26,13 @@ interface ShellState {
    */
   studioPanel: StudioPanelId | null
   setStudioPanel: (panel: StudioPanelId | null) => void
+  /**
+   * Moss Bot mode is a workspace mode, not a route: once opened from the
+   * right 工具条 it stays on through tool windows and page changes until the
+   * person explicitly turns it off again.
+   */
+  mossBotMode: boolean
+  setMossBotMode: (open: boolean) => void
   setPlanPreview: (steps: readonly PlannedStep[] | null) => void
   openActivity: (tab?: ActivityTab, jobId?: string | null) => void
   closeActivity: () => void
@@ -44,6 +51,8 @@ export const useShell = create<ShellState>((set) => ({
   planPreview: null,
   studioPanel: null,
   setStudioPanel: (studioPanel) => set({ studioPanel }),
+  mossBotMode: false,
+  setMossBotMode: (mossBotMode) => set({ mossBotMode }),
   setPlanPreview: (planPreview) => set({ planPreview }),
   openActivity: (tab, jobId) =>
     set((state) => ({

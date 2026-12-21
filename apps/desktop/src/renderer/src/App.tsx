@@ -40,20 +40,19 @@ const PAGE_ROUTES = new Set(['/studio', '/manga', '/library', '/training'])
 
 /**
  * Pages stay mounted once visited (Studio is expensive to rebuild), but only the
- * current one is shown. `/studio` and `/moss-bot` share the exact same mounted
- * `StudioPage` instance so normal mode and Bot mode operate on one live board.
+ * current one is shown. Bot mode is a workspace state passed to the same mounted
+ * `StudioPage` instance, so normal mode and Bot mode operate on one live board.
  */
 function PageHost({
   active,
+  botMode,
   backgroundMounted,
-  mossBotEnabled,
 }: {
   active: string
+  botMode: boolean
   backgroundMounted: ReadonlySet<string>
-  mossBotEnabled: boolean
 }): React.JSX.Element {
-  const hostKey = active === '/moss-bot' ? '/studio' : active
-  const botMode = active === '/moss-bot' && mossBotEnabled
+  const hostKey = active
   const [mounted, setMounted] = useState<Set<string>>(() => new Set([hostKey, ...backgroundMounted]))
   useEffect(() => {
     setMounted((previous) => {
@@ -142,10 +141,21 @@ function StudioShell(): React.JSX.Element {
   useDiagnosticToasts()
   const externalAgentsEnabled = settings?.externalAgentsEnabled === true
   const mossBotEnabled = settings?.mossBotEnabled === true
+  const mossBotMode = useShell((state) => state.mossBotMode)
   useExternalAgentBridge(externalAgentsEnabled || mossBotEnabled, mountStudio)
 
   const pathname = location.pathname
   const root = routeRoot(pathname)
+  const botModeActive = mossBotEnabled && (mossBotMode || root === '/moss-bot')
+
+  // A /moss-bot link enters the workspace mode; afterwards it stays on through
+  // tool windows and page changes until the person turns it off again.
+  useEffect(() => {
+    if (root === '/moss-bot' && mossBotEnabled && !useShell.getState().mossBotMode) useShell.getState().setMossBotMode(true)
+  }, [root, mossBotEnabled])
+  useEffect(() => {
+    if (!mossBotEnabled && useShell.getState().mossBotMode) useShell.getState().setMossBotMode(false)
+  }, [mossBotEnabled])
 
   // Old links keep working: send them to where that feature lives now.
   useEffect(() => {
@@ -164,17 +174,18 @@ function StudioShell(): React.JSX.Element {
   const isPage = (route: string): boolean => PAGE_ROUTES.has(route) && routes.some((item) => item.to === route)
   const lastMain = useRef('/studio')
   if (isPage(root)) lastMain.current = root
-  const fallbackMain = isPage(lastMain.current) ? lastMain.current : '/studio'
+  else if (root === '/moss-bot' && mossBotEnabled) lastMain.current = '/moss-bot'
+  const fallbackRoute = isPage(lastMain.current) || (lastMain.current === '/moss-bot' && mossBotEnabled) ? lastMain.current : '/studio'
   const panel: 'models' | 'settings' | null = root === '/models' ? 'models' : root === '/settings' ? 'settings' : null
   const devicesOpen = root === '/devices'
-  const mossBotRoute = root === '/moss-bot' && mossBotEnabled
-  const active = mossBotRoute ? '/moss-bot' : panel || devicesOpen ? fallbackMain : isPage(root) ? root : '/studio'
+  const activeRoute = panel || devicesOpen ? fallbackRoute : isPage(root) ? root : '/studio'
+  const active = activeRoute === '/moss-bot' ? '/studio' : activeRoute
 
-  const backToMain = useCallback(() => void navigate(fallbackMain), [navigate, fallbackMain])
+  const backToMain = useCallback(() => void navigate(fallbackRoute), [navigate, fallbackRoute])
   // 活动 is its own left drawer: opening it folds away any tool window first.
   useEffect(() => {
-    if (activityOpen && (panel || devicesOpen)) void navigate(fallbackMain)
-  }, [activityOpen, panel, devicesOpen, fallbackMain, navigate])
+    if (activityOpen && (panel || devicesOpen)) void navigate(fallbackRoute)
+  }, [activityOpen, panel, devicesOpen, fallbackRoute, navigate])
 
   if (root === '/setup') {
     return (
@@ -190,13 +201,21 @@ function StudioShell(): React.JSX.Element {
   }
 
   const fromRail = (to: string): void => {
-    if (to === '/models') void navigate(root === '/models' ? fallbackMain : '/models')
-    else if (to === '/settings') void navigate(root === '/settings' ? fallbackMain : '/settings')
+    if (to === '/models') void navigate(root === '/models' ? fallbackRoute : '/models')
+    else if (to === '/settings') void navigate(root === '/settings' ? fallbackRoute : '/settings')
     else void navigate(to)
   }
   const fromToolRail = (to: string): void => {
-    if (to === '/moss-bot') void navigate(root === '/moss-bot' ? fallbackMain : '/moss-bot')
-    else if (to === '/devices') void navigate(root === '/devices' ? fallbackMain : '/devices')
+    if (to === '/moss-bot') {
+      const shell = useShell.getState()
+      if (botModeActive) {
+        shell.setMossBotMode(false)
+        if (root === '/moss-bot' || root === '/studio' || panel || devicesOpen) void navigate('/studio')
+      } else {
+        shell.setMossBotMode(true)
+        void navigate('/moss-bot')
+      }
+    } else if (to === '/devices') void navigate(root === '/devices' ? fallbackRoute : '/devices')
     else void navigate(to)
   }
   // 助手 and 解析 are panels of Studio, reachable from the right 工具条 on any page.
@@ -213,9 +232,9 @@ function StudioShell(): React.JSX.Element {
     <div className="flex h-full flex-col bg-frame text-ink">
       <Titlebar />
       <div className="flex min-h-0 flex-1">
-        <Rail current={fallbackMain} panel={panel ?? (devicesOpen ? 'devices' : null)} onNavigate={fromRail} />
+        <Rail current={active} panel={panel ?? (devicesOpen ? 'devices' : null)} onNavigate={fromRail} />
         <main className="relative min-w-0 flex-1 overflow-hidden rounded-tl-xl">
-          <PageHost active={active} backgroundMounted={backgroundMounted} mossBotEnabled={mossBotEnabled} />
+          <PageHost active={active} botMode={botModeActive} backgroundMounted={backgroundMounted} />
           {panel === 'models' ? (
             <SidePanel id="models" side="left" label="模型" onClose={backToMain}>
               <ModelsPage onClose={backToMain} />
@@ -239,6 +258,7 @@ function StudioShell(): React.JSX.Element {
         <RightRail
           current={root}
           mossBotEnabled={mossBotEnabled}
+          botMode={botModeActive}
           gbcEnabled={settings?.gbcEnabled === true}
           onNavigate={fromToolRail}
           onStudioPanel={fromStudioTool}

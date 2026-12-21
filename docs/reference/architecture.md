@@ -49,12 +49,12 @@ Start order in `main/index.ts` (`whenReady`): install mode, lock, data folders, 
 
 ## Routes
 
-The left Rail (`components/shell/Rail.tsx`) lists `PRIMARY_ROUTES` from `components/shell/routes.ts`; 活动 and 设置 sit at its bottom. The right 工具条 (`components/shell/RightRail.tsx`) opens the tool windows that live beside the page instead of replacing it: 设备 (`/devices`, the compute-device manager) and, when enabled, Bot (`/moss-bot`). Pages stay mounted once visited (`PageHost` in `App.tsx`); unknown paths show `/studio`.
+The left Rail (`components/shell/Rail.tsx`) lists `PRIMARY_ROUTES` from `components/shell/routes.ts`; 活动 and 设置 sit at its bottom. The right 工具条 (`components/shell/RightRail.tsx`) opens the tool windows that live beside the page instead of replacing it: 设备 (`/devices`, the compute-device manager), the Studio's 助手 and 解析 panels, and, when enabled, Bot (`/moss-bot`). Pages stay mounted once visited (`PageHost` in `App.tsx`); unknown paths show `/studio`.
 
 | Route | Page | Shown |
 | --- | --- | --- |
 | `/studio` | 创作, `pages/Studio.tsx` → `pages/studio/StudioPage.tsx` | Always; the default |
-| `/moss-bot` | Bot on the right 工具条: the Studio in Bot mode with its right agent cabin (`pages/mossBot/`, [ADR-0018](/docs/decisions/0018-moss-bot-mode.md)) | When `Settings.mossBotEnabled`; its first open before omp and a language model are connected shows the welcome card (`MossBotOnboarding.tsx`) |
+| `/moss-bot` | Entry link for Bot mode on the right 工具条: the Studio in Bot mode with its right agent cabin (`pages/mossBot/`, [ADR-0018](/docs/decisions/0018-moss-bot-mode.md)) | When `Settings.mossBotEnabled`; its first open before omp and a language model are connected shows the welcome card (`MossBotOnboarding.tsx`). Bot mode is a workspace state (`useShell.mossBotMode`), not just this route: after it is opened, Settings, 模型, 设备, 解析 and page switches do not leave it; the Bot button turns it off |
 | `/manga` | 漫画, `pages/Manga.tsx` → `pages/manga/MangaPage.tsx` ([manga.md](/docs/reference/manga.md)) | Always |
 | `/library` | 作品, `pages/Library.tsx` | Always |
 | `/models` | 模型, `pages/Models.tsx` | Always; a left slide-over card over the page behind it |

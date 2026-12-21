@@ -160,10 +160,21 @@ function useIsShown(ref: React.RefObject<HTMLElement | null>): boolean {
   useLayoutEffect(() => {
     const element = ref.current
     if (!element) return
-    setShown(element.getClientRects().length > 0)
-    const observer = new ResizeObserver(() => setShown(element.getClientRects().length > 0))
-    observer.observe(element)
-    return () => observer.disconnect()
+    const measure = (): void => setShown(element.getClientRects().length > 0)
+    measure()
+    const resize = new ResizeObserver(measure)
+    resize.observe(element)
+    // A hidden ancestor (another page or the page behind a tool window) does
+    // not reliably fire ResizeObserver when its display flips back; the page
+    // has to wake up its title bar portal when it is shown again.
+    const mutation = new MutationObserver(measure)
+    for (let node: HTMLElement | null = element; node; node = node.parentElement) {
+      mutation.observe(node, { attributes: true, attributeFilter: ['class', 'style', 'hidden'] })
+    }
+    return () => {
+      resize.disconnect()
+      mutation.disconnect()
+    }
   }, [ref])
   return shown
 }

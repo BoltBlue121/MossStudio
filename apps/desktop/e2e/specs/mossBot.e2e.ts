@@ -93,6 +93,53 @@ describe('Moss Bot is on by default', () => {
   })
 })
 
+describe('Moss Bot stays in mode while other surfaces open', () => {
+  const app = useApp()
+
+  it('keeps Bot mode through Settings, Models, the parser and another page until Bot is clicked again', async () => {
+    const page = await app.open({ scenario: 'mossBot', route: '/moss-bot', settings: { gbcEnabled: true } })
+    await page.locator('[data-moss-bot-page]').waitFor()
+    const hash = (): Promise<string> => page.evaluate(() => window.location.hash)
+    const rail = page.getByRole('navigation', { name: '主导航' })
+    const tools = page.getByRole('navigation', { name: '工具条' })
+
+    await rail.getByRole('button', { name: '设置' }).click()
+    await expect.poll(hash).toBe('#/settings/general')
+    const settingsPanel = page.getByRole('complementary', { name: '设置', exact: true })
+    await expect.poll(() => settingsPanel.isVisible()).toBe(true)
+    expect(await page.locator('[data-moss-bot-page]').count()).toBe(1)
+    await settingsPanel.getByRole('button', { name: '关闭设置' }).click()
+    await expect.poll(hash).toBe('#/moss-bot')
+    await expect.poll(() => page.locator('[data-bot-mode-pill]').isVisible()).toBe(true)
+
+    await rail.getByRole('button', { name: '模型' }).click()
+    await expect.poll(hash).toBe('#/models')
+    const modelsPanel = page.getByRole('complementary', { name: '模型', exact: true })
+    await expect.poll(() => modelsPanel.isVisible()).toBe(true)
+    expect(await page.locator('[data-moss-bot-page]').count()).toBe(1)
+    await modelsPanel.getByRole('button', { name: '关闭模型' }).click()
+    await expect.poll(hash).toBe('#/moss-bot')
+
+    await tools.getByRole('button', { name: '解析', exact: true }).click()
+    await expect.poll(() => page.locator('aside[aria-label="解析"]').isVisible()).toBe(true)
+    expect(await page.locator('[data-moss-bot-page]').count()).toBe(1)
+    expect(await page.locator('[data-bot-mode-pill]').isVisible()).toBe(true)
+    await tools.getByRole('button', { name: '解析', exact: true }).click()
+    await expect.poll(() => page.locator('aside[aria-label="解析"]').count()).toBe(0)
+    await expect.poll(() => page.locator('[data-bot-cabin]').getAttribute('data-open')).toBe('true')
+
+    await rail.getByRole('button', { name: '作品' }).click()
+    await expect.poll(hash).toBe('#/library')
+    await rail.getByRole('button', { name: '创作' }).click()
+    await expect.poll(hash).toBe('#/studio')
+    await expect.poll(() => page.locator('[data-bot-mode-pill]').isVisible()).toBe(true)
+    await expect.poll(() => page.locator('[data-bot-cabin]').getAttribute('data-open')).toBe('true')
+
+    await tools.getByRole('button', { name: 'Bot' }).click()
+    await expect.poll(() => page.locator('[data-bot-mode-pill]').count()).toBe(0)
+  })
+})
+
 describe('Moss Bot unified three-column board and dialogue', () => {
   const app = useApp()
 
@@ -219,20 +266,25 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     await page.locator('[data-bot-toggle-stickies]').click()
     await expect.poll(() => page.locator('[data-sticky-layer]').getAttribute('data-visible')).toBe('true')
 
-    // Switching back to /studio cleanly drops Bot identity pill, floating chrome, cabin, and blueprint grid.
+    // Bot mode is a workspace mode: switching to the plain Studio route keeps it on.
     await page.evaluate(() => {
       document.documentElement.dataset.uiAnimation = 'on'
       window.location.hash = '#/studio'
     })
+    await expect.poll(() => page.locator('[data-bot-mode-pill]').isVisible()).toBe(true)
+    await expect.poll(() => page.locator('[data-bot-dot-grid]').getAttribute('data-active')).toBe('true')
+    await expect.poll(() => page.locator('[data-bot-cabin]').getAttribute('data-open')).toBe('true')
+
+    // Only the right 工具条 Bot button turns it off (and back on).
+    const botToggle = page.getByRole('navigation', { name: '工具条' }).getByRole('button', { name: 'Bot' })
+    await botToggle.click()
     await expect.poll(() => page.locator('[data-mode-transition="to-studio"]').count()).toBe(1)
     await expect.poll(() => page.locator('[data-bot-mode-pill]').count()).toBe(0)
     await expect.poll(() => page.locator('[data-bot-dot-grid]').getAttribute('data-active')).toBe('false')
     await expect.poll(() => page.locator('aside[aria-label="生成设置"]').getAttribute('data-floating')).toBeNull()
     await expect.poll(() => page.locator('[data-bot-cabin]').getAttribute('data-open')).toBe('false')
     await expect.poll(() => page.locator('[data-mode-transition]').count()).toBe(0)
-    await page.evaluate(() => {
-      window.location.hash = '#/moss-bot'
-    })
+    await botToggle.click()
     await expect.poll(() => page.locator('[data-mode-transition="to-bot"]').count()).toBe(1)
     await page.locator('[data-bot-mode-pill]').waitFor()
     await page.locator('[data-bot-board-toolbar]').waitFor()

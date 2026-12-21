@@ -326,7 +326,9 @@ describe('tool windows', () => {
     await expect.poll(() => devices.getByText('NVIDIA GeForce RTX 4090').first().isVisible()).toBe(true)
     await app.screenshot('devices-tool-window')
     await devices.getByRole('button', { name: '关闭算力设备' }).click()
-    await expect.poll(() => hash(page)).toBe('#/studio')
+    // 设备 was opened from Bot mode: closing it comes back to the Bot workspace, not plain Studio.
+    await expect.poll(() => hash(page)).toBe('#/moss-bot')
+    await expect.poll(() => page.locator('[data-bot-cabin]').getAttribute('data-open')).toBe('true')
     await expect.poll(() => devices.count()).toBe(0)
   })
 
