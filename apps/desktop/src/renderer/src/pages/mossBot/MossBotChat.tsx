@@ -52,6 +52,7 @@ import { duration } from '../../lib/format'
 import { ApprovalDock } from '../studio/assistant/ApprovalDock'
 import type { PendingApproval } from '../studio/assistant/collabClient'
 import { MossBotContextTray, MossBotMessageContextRefs } from './MossBotContextTray'
+import { MossBotOnboarding } from './MossBotOnboarding'
 
 const QUICK_PROMPTS = [
   '帮我构思一张新画面：先对齐主体、画风和画幅，再上画板出图',
@@ -272,6 +273,16 @@ export function MossBotChat({
     if (!el) return
     el.scrollTop = el.scrollHeight
   }, [messages.length, lastTextLength])
+
+  // Before the runtime and a language model are connected the tool window is a
+  // welcome page: one illustration, a short introduction and the one next step.
+  if (!isWorker && !isMaintenance && (!runtime.ompFound || !runtime.providerId)) {
+    return (
+      <div data-moss-bot-chat className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-surface">
+        <MossBotOnboarding runtime={runtime} onOpenSettings={onOpenSettings} onOpenProviderDialog={onOpenProviderDialog} />
+      </div>
+    )
+  }
 
   const canSendComposer = Boolean(draft.trim() || attachments.length > 0 || contextRefs.length > 0)
 

@@ -102,8 +102,9 @@ describe('settings', () => {
     await page.getByRole('switch', { name: '远程主机', exact: true }).click()
     await expect.poll(() => app.calls('settings:update').then((calls) => calls.at(-1))).toEqual({ remoteHostsEnabled: true })
     await page.getByRole('navigation', { name: '设置分区' }).getByRole('button', { name: '设备与引擎' }).click()
-    await expect.poll(() => page.getByText('Linux GPU').first().isVisible()).toBe(true)
-    await expect.poll(() => page.getByRole('button', { name: /添加 SSH 主机/ }).isVisible()).toBe(true)
+    const settingsPanel = page.getByRole('complementary', { name: '设置', exact: true })
+    await expect.poll(() => settingsPanel.getByText('Linux GPU').first().isVisible()).toBe(true)
+    await expect.poll(() => settingsPanel.getByRole('button', { name: /添加 SSH 主机/ }).isVisible()).toBe(true)
 
     await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '模型' }).click()
     await expect.poll(() => page.getByRole('group', { name: '模型所在的电脑' }).isVisible()).toBe(true)
@@ -117,11 +118,12 @@ describe('settings', () => {
     await page.evaluate(() => {
       window.location.hash = '#/models'
     })
-    await expect.poll(() => page.getByRole('group', { name: '模型所在的电脑' }).count()).toBe(0)
+    const modelsPanel = page.getByRole('complementary', { name: '模型', exact: true })
+    await expect.poll(() => modelsPanel.getByRole('group', { name: '模型所在的电脑' }).count()).toBe(0)
     await page.evaluate(() => {
       window.location.hash = '#/settings/devices'
     })
-    await expect.poll(() => page.getByText('Linux GPU').count()).toBe(0)
+    await expect.poll(() => page.getByRole('complementary', { name: '设置', exact: true }).getByText('Linux GPU').count()).toBe(0)
   })
 
   it('a pasted or typed ssh login command fills 地址, 端口 and 用户名', async () => {
@@ -200,11 +202,12 @@ describe('设置 › 语言模型', () => {
 
   it('connects the first model from nothing, and then asks who does what', async () => {
     const page = await app.open({ route: '/settings/llm', theme: 'light' })
-    await page.getByText('还没有连接语言模型').waitFor()
+    const panel = page.getByRole('complementary', { name: '设置', exact: true })
+    await panel.getByText('还没有连接语言模型').waitFor()
     expect(await page.getByRole('heading', { name: '谁来做' }).count()).toBe(0)
     await app.screenshot('settings-llm-empty-light')
 
-    await page.getByRole('button', { name: '连接语言模型' }).click()
+    await panel.getByRole('button', { name: '连接语言模型' }).click()
     const dialog = page.getByRole('dialog', { name: '连接语言模型' })
     await dialog.getByRole('button', { name: 'DeepSeek' }).click()
     await dialog.getByLabel('API Key').fill('sk-test')

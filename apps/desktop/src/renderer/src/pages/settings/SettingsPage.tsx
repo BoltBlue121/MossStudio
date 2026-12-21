@@ -1,7 +1,8 @@
 import { useEffect, useRef } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
+import { X } from 'lucide-react'
 import { useApp } from '../../store'
-import { LoadingRow, PageHeader, cn } from '../../components/ui'
+import { IconButton, LoadingRow, PageHeader, cn } from '../../components/ui'
 import { AboutSection } from './AboutSection'
 import { DevicesSection } from './DevicesSection'
 import { FeaturesSection } from './FeaturesSection'
@@ -26,11 +27,12 @@ const SECTION_COMPONENTS: Record<SettingsSectionId, () => React.JSX.Element> = {
 }
 
 /**
- * 设置: a section list on the panel tone, the open section on the surface.
- * The section comes from the URL (/settings/<section>), so links and the
- * back button land on the right place.
+ * 设置: a left tool window. The section tabs sit above the open section so the
+ * whole settings panel stays a handy half-width card. The section comes from
+ * the URL (/settings/<section>), so links and the back button land on the
+ * right place.
  */
-export function SettingsPage(): React.JSX.Element {
+export function SettingsPage({ onClose }: { onClose?: () => void } = {}): React.JSX.Element {
   const location = useLocation()
   const navigate = useNavigate()
   const settings = useApp((state) => state.settings)
@@ -58,10 +60,16 @@ export function SettingsPage(): React.JSX.Element {
   const Section = SECTION_COMPONENTS[section]
 
   return (
-    <div className="flex h-full min-h-0 bg-surface">
-      <nav aria-label="设置分区" className="flex w-60 shrink-0 flex-col gap-0.5 overflow-y-auto bg-panel px-3 py-6">
-        {/* The panel's own name, like 活动: one step below the section title it sits beside. */}
-        <div className="px-3 pb-3 text-section font-semibold text-ink">设置</div>
+    <div className="flex h-full min-h-0 flex-col bg-surface">
+      <div className="flex shrink-0 items-center justify-between gap-3 px-5 pb-1 pt-4">
+        <div className="text-section font-semibold text-ink">设置</div>
+        {onClose ? (
+          <IconButton label="关闭设置" onClick={onClose} className="-mr-1">
+            <X className="size-4" strokeWidth={1.6} />
+          </IconButton>
+        ) : null}
+      </div>
+      <nav aria-label="设置分区" className="flex shrink-0 gap-1 overflow-x-auto px-3 pb-2">
         {sections.map((item) => {
           const current = item.id === section
           return (
@@ -71,8 +79,8 @@ export function SettingsPage(): React.JSX.Element {
               aria-current={current ? 'page' : undefined}
               onClick={() => navigate(sectionPath(item.id))}
               className={cn(
-                'flex h-9 shrink-0 items-center rounded-md px-3 text-left text-control text-ink transition-colors',
-                current ? 'bg-surface font-semibold' : 'hover:bg-well',
+                'flex h-8 shrink-0 items-center rounded-md px-3 text-left text-control text-ink transition-colors',
+                current ? 'bg-well-strong font-semibold' : 'text-ink-2 hover:bg-well hover:text-ink',
               )}
             >
               {item.label}
@@ -80,8 +88,8 @@ export function SettingsPage(): React.JSX.Element {
           )
         })}
       </nav>
-      <div ref={scroller} className="min-w-0 flex-1 overflow-y-auto">
-        <div className="flex w-full max-w-[768px] flex-col gap-7 px-14 pb-16 pt-10">
+      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
+        <div className="flex w-full flex-col gap-7 px-6 pb-16 pt-4">
           <PageHeader title={sectionLabel(section)} />
           {settings ? <Section /> : <LoadingRow label="正在读取设置…" />}
         </div>

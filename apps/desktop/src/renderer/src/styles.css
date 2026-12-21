@@ -533,3 +533,26 @@ html[data-ui-animation='off'] *::backdrop {
     scroll-behavior: auto !important;
   }
 }
+
+/* Tool windows slide out from their rail. The reduced-motion rules above zero the duration. */
+@keyframes side-panel-from-left {
+  from {
+    opacity: 0;
+    transform: translateX(-14px);
+  }
+}
+
+@keyframes side-panel-from-right {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+}
+
+.side-panel-left {
+  animation: side-panel-from-left var(--motion-normal) var(--motion-ease);
+}
+
+.side-panel-right {
+  animation: side-panel-from-right var(--motion-normal) var(--motion-ease);
+}

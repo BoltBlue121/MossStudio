@@ -15,7 +15,8 @@ The terms MossStudio coins or uses in a fixed sense, with the Chinese the UI sho
 | UI (Chinese) | Code / English | Meaning | Where |
 | --- | --- | --- | --- |
 | 创作 | Studio, route `/studio` | The page with the node board. The default page. | `renderer/src/components/shell/routes.ts`, `renderer/src/pages/studio/StudioPage.tsx` |
-| 主导航 | Rail | The 64 px navigation column on the left: 创作, 作品, 模型, 训练, then 活动 and 设置 at the bottom. Replaced the bottom tabs of ADR-0008. | `renderer/src/components/shell/Rail.tsx` |
+| 主导航 | Rail | The 64 px navigation column on the left: 创作, 漫画, 作品, 模型, 训练, then 活动 and 设置 at the bottom. 模型 opens the left 模型 tool window; 设置 opens the left 设置 tool window. Replaced the bottom tabs of ADR-0008. | `renderer/src/components/shell/Rail.tsx` |
+| 工具条 | RightRail, tool strip | The 64 px column on the right: optional Bot (right agent window) and 设备 (算力设备 tool window). The panel a tool window opens is `SidePanel`; it floats over the page behind. | `renderer/src/components/shell/RightRail.tsx`, `SidePanel.tsx` |
 | | board, node board | The canvas area where cards sit and are wired together. One board per project. | `renderer/src/pages/studio/Board.tsx`, `boardLayout.ts` |
 | 项目 | Project, `ProjectDocument` | A saved board: its canvases, wires and settings. `schemaVersion: 3` is the file format. | `renderer/src/pages/studio/ProjectSwitcher.tsx`, `shared/types.ts` (`ProjectDocument`) |
 | | canvas, card | One node on the board. Every node is a `Canvas` with a `kind`. | `shared/types.ts` (`kind: 'layout' \| 'result' \| 'image' \| 'style'`), `renderer/src/pages/studio/CanvasCard.tsx` |

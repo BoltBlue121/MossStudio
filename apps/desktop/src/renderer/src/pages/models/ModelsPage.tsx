@@ -1,4 +1,4 @@
-import { ChevronDown, Download, FolderOpen, Package, Plus, RefreshCw } from 'lucide-react'
+import { ChevronDown, Download, FolderOpen, Package, Plus, RefreshCw, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { cliGpuUuids, generationGpus } from '@shared/bundleFit'
@@ -432,7 +432,7 @@ function DownloadsTab({ catalog, location }: { catalog: Catalog | null; location
 }
 
 /** 模型: whole models first, LoRA and downloads in their own tabs, parts under 高级. */
-export function ModelsPage(): React.JSX.Element {
+export function ModelsPage({ onClose }: { onClose?: () => void } = {}): React.JSX.Element {
   const toast = useToast()
   const routeLocation = useLocation()
   const catalog = useApp((state) => state.catalog)
@@ -533,7 +533,7 @@ export function ModelsPage(): React.JSX.Element {
   }
 
   return (
-    <PageScroll>
+    <PageScroll className="gap-6 px-6 pb-12 pt-6">
       <PageHeader
         title="模型"
         description="管理生成图片用的模型和 LoRA。"
@@ -544,6 +544,11 @@ export function ModelsPage(): React.JSX.Element {
               <RefreshCw className={refreshing ? 'size-4 animate-spin' : 'size-4'} strokeWidth={1.6} />
             </IconButton>
             {importButton}
+            {onClose ? (
+              <IconButton label="关闭模型" onClick={onClose}>
+                <X className="size-4" strokeWidth={1.6} />
+              </IconButton>
+            ) : null}
           </>
         }
       />

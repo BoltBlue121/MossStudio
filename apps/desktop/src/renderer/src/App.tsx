@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { HashRouter, useLocation, useNavigate } from 'react-router-dom'
 import { Events } from '@shared/channels'
 import type { Diagnostic } from '@shared/types'
@@ -14,12 +14,15 @@ import { ActivityPanel } from './components/shell/ActivityPanel'
 import { GlobalApprovalOverlay } from './pages/studio/assistant/GlobalApprovalOverlay'
 import { installExternalToolBridge } from './lib/agentTools'
 import { Rail } from './components/shell/Rail'
+import { RightRail } from './components/shell/RightRail'
+import { SidePanel } from './components/shell/SidePanel'
 import { LEGACY_REDIRECTS, routeRoot, visibleRoutes } from './components/shell/routes'
 import { Titlebar } from './components/shell/Titlebar'
 import { LibraryPage } from './pages/Library'
 import { MangaPage } from './pages/Manga'
 import { ModelsPage } from './pages/Models'
 import { SettingsPage } from './pages/Settings'
+import { DevicesPanel } from './pages/settings/DevicesPanel'
 import { SetupPage } from './pages/Setup'
 import { InstallPage } from './pages/install/InstallPage'
 import { UninstallPage } from './pages/install/UninstallPage'
@@ -29,10 +32,11 @@ import { TrainingPage } from './pages/Training'
 const PAGE_COMPONENTS: Record<string, React.ComponentType> = {
   '/manga': MangaPage,
   '/library': LibraryPage,
-  '/models': ModelsPage,
   '/training': TrainingPage,
-  '/settings': SettingsPage,
 }
+
+/** Pages replace the workspace; tool windows open over it and leave it mounted. */
+const PAGE_ROUTES = new Set(['/studio', '/manga', '/library', '/training'])
 
 /**
  * Pages stay mounted once visited (Studio is expensive to rebuild), but only the
@@ -129,6 +133,7 @@ function StudioShell(): React.JSX.Element {
   const navigate = useNavigate()
   const settings = useApp((state) => state.settings)
   const openActivity = useShell((state) => state.openActivity)
+  const activityOpen = useShell((state) => state.activityOpen)
   const [backgroundMounted, setBackgroundMounted] = useState<ReadonlySet<string>>(() => new Set())
   const mountStudio = useCallback(() => {
     setBackgroundMounted((previous) => (previous.has('/studio') ? previous : new Set([...previous, '/studio'])))
@@ -155,6 +160,22 @@ function StudioShell(): React.JSX.Element {
     if (settings?.onboardingState === 'pending' && root !== '/setup') void navigate('/setup', { replace: true })
   }, [settings?.onboardingState, root, navigate])
 
+  const routes = visibleRoutes(settings)
+  const isPage = (route: string): boolean => PAGE_ROUTES.has(route) && routes.some((item) => item.to === route)
+  const lastMain = useRef('/studio')
+  if (isPage(root)) lastMain.current = root
+  const fallbackMain = isPage(lastMain.current) ? lastMain.current : '/studio'
+  const panel: 'models' | 'settings' | null = root === '/models' ? 'models' : root === '/settings' ? 'settings' : null
+  const devicesOpen = root === '/devices'
+  const mossBotRoute = root === '/moss-bot' && mossBotEnabled
+  const active = mossBotRoute ? '/moss-bot' : panel || devicesOpen ? fallbackMain : isPage(root) ? root : '/studio'
+
+  const backToMain = useCallback(() => void navigate(fallbackMain), [navigate, fallbackMain])
+  // 活动 is its own left drawer: opening it folds away any tool window first.
+  useEffect(() => {
+    if (activityOpen && (panel || devicesOpen)) void navigate(fallbackMain)
+  }, [activityOpen, panel, devicesOpen, fallbackMain, navigate])
+
   if (root === '/setup') {
     return (
       <div className="flex h-full flex-col bg-frame text-ink">
@@ -168,22 +189,45 @@ function StudioShell(): React.JSX.Element {
     )
   }
 
-  const routes = visibleRoutes(settings)
-  const known = root === '/settings' || routes.some((route) => route.to === root)
-  const active = known ? root : '/studio'
+  const fromRail = (to: string): void => {
+    if (to === '/models') void navigate(root === '/models' ? fallbackMain : '/models')
+    else if (to === '/settings') void navigate(root === '/settings' ? fallbackMain : '/settings')
+    else void navigate(to)
+  }
+  const fromToolRail = (to: string): void => {
+    if (to === '/moss-bot') void navigate(root === '/moss-bot' ? fallbackMain : '/moss-bot')
+    else if (to === '/devices') void navigate(root === '/devices' ? fallbackMain : '/devices')
+    else void navigate(to)
+  }
 
   return (
     <div className="flex h-full flex-col bg-frame text-ink">
       <Titlebar />
       <div className="flex min-h-0 flex-1">
-        <Rail current={active} onNavigate={navigate} />
+        <Rail current={fallbackMain} panel={panel ?? (devicesOpen ? 'devices' : null)} onNavigate={fromRail} />
         <main className="relative min-w-0 flex-1 overflow-hidden rounded-tl-xl">
           <PageHost active={active} backgroundMounted={backgroundMounted} mossBotEnabled={mossBotEnabled} />
+          {panel === 'models' ? (
+            <SidePanel id="models" side="left" label="模型" onClose={backToMain}>
+              <ModelsPage onClose={backToMain} />
+            </SidePanel>
+          ) : null}
+          {panel === 'settings' ? (
+            <SidePanel id="settings" side="left" label="设置" onClose={backToMain}>
+              <SettingsPage onClose={backToMain} />
+            </SidePanel>
+          ) : null}
+          {devicesOpen ? (
+            <SidePanel id="devices" side="right" label="算力设备" onClose={backToMain}>
+              <DevicesPanel onClose={backToMain} />
+            </SidePanel>
+          ) : null}
           <ActivityPanel />
           {externalAgentsEnabled || mossBotEnabled ? (
             <GlobalApprovalOverlay externalAgentsEnabled={externalAgentsEnabled} mossBotEnabled={mossBotEnabled} />
           ) : null}
         </main>
+        <RightRail current={root} mossBotEnabled={mossBotEnabled} onNavigate={fromToolRail} />
       </div>
       <ModelImportHost />
       <ImageLightbox key={pathname} />

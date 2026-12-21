@@ -7,7 +7,10 @@ import {
   QUALITY_PRESETS,
   SEED_MAX,
   SIZE_PRESETS,
+  STEPS_MAX,
+  STEPS_MIN,
   clampDimension,
+  magnetSteps,
   nearestQuality,
   nextCanvasTitle,
   nextProjectName,
@@ -110,6 +113,21 @@ describe('studio/defaults quality presets', () => {
     expect(nearestQuality(14)).toBe('fast')
     expect(nearestQuality(15)).toBe('standard')
     expect(nearestQuality(36)).toBe('fine')
+  })
+
+  it('pulls the steps slider onto 8, 20 and 50 within two steps, and leaves other values alone', () => {
+    expect(magnetSteps(6)).toBe(8)
+    expect(magnetSteps(10)).toBe(8)
+    expect(magnetSteps(18)).toBe(20)
+    expect(magnetSteps(22)).toBe(20)
+    expect(magnetSteps(48)).toBe(50)
+    expect(magnetSteps(52)).toBe(50)
+    // A step past the magnet is a custom value: the slider is not another preset list.
+    expect(magnetSteps(11)).toBe(11)
+    expect(magnetSteps(30)).toBe(30)
+    expect(magnetSteps(53)).toBe(53)
+    expect(magnetSteps(0)).toBe(STEPS_MIN)
+    expect(magnetSteps(500)).toBe(STEPS_MAX)
   })
 })
 

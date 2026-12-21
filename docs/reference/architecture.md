@@ -49,24 +49,25 @@ Start order in `main/index.ts` (`whenReady`): install mode, lock, data folders, 
 
 ## Routes
 
-The Rail (`components/shell/Rail.tsx`) lists `PRIMARY_ROUTES` from `components/shell/routes.ts`; 活动 and 设置 sit at its bottom. Pages stay mounted once visited (`PageHost` in `App.tsx`); unknown paths show `/studio`.
+The left Rail (`components/shell/Rail.tsx`) lists `PRIMARY_ROUTES` from `components/shell/routes.ts`; 活动 and 设置 sit at its bottom. The right 工具条 (`components/shell/RightRail.tsx`) opens the tool windows that live beside the page instead of replacing it: 设备 (`/devices`, the compute-device manager) and, when enabled, Bot (`/moss-bot`). Pages stay mounted once visited (`PageHost` in `App.tsx`); unknown paths show `/studio`.
 
 | Route | Page | Shown |
 | --- | --- | --- |
 | `/studio` | 创作, `pages/Studio.tsx` → `pages/studio/StudioPage.tsx` | Always; the default |
-| `/moss-bot` | Bot, `pages/MossBot.tsx` → `pages/mossBot/MossBotPage.tsx` ([ADR-0018](/docs/decisions/0018-moss-bot-mode.md)) | When `Settings.mossBotEnabled` |
+| `/moss-bot` | Bot on the right 工具条: the Studio in Bot mode with its right agent cabin (`pages/mossBot/`, [ADR-0018](/docs/decisions/0018-moss-bot-mode.md)) | When `Settings.mossBotEnabled`; its first open before omp and a language model are connected shows the welcome card (`MossBotOnboarding.tsx`) |
 | `/manga` | 漫画, `pages/Manga.tsx` → `pages/manga/MangaPage.tsx` ([manga.md](/docs/reference/manga.md)) | Always |
 | `/library` | 作品, `pages/Library.tsx` | Always |
-| `/models` | 模型, `pages/Models.tsx` | Always |
+| `/models` | 模型, `pages/Models.tsx` | Always; a left slide-over card over the page behind it |
 | `/training`, `/training/<id>` | 训练, `pages/Training.tsx` → `pages/training/TrainingPage.tsx`: the list, or one training ([training.md](/docs/reference/training.md)) | When `Settings.trainingEnabled` |
-| `/settings/<section>` | 设置, `pages/Settings.tsx` | From the Rail's bottom button |
+| `/settings/<section>` | 设置, `pages/Settings.tsx` | From the Rail's bottom button; also a left slide-over card, with its sections as tabs |
+| `/devices` | 算力设备, `pages/settings/DevicesPanel.tsx` | From the right 工具条's 设备 button; a right tool window that reuses `pages/settings/DevicesSection.tsx` |
 | `/setup` | 准备开始创作, `pages/Setup.tsx`, full page without the Rail | While `Settings.onboardingState` is `pending` the app redirects here. 开始下载 installs the engine plan and the recommended model as one preparation (`lib/preparation.ts`); the Studio's 生成 button shows the same progress while it runs (`lib/usePreparation.ts`) |
 
 Settings sections (`pages/settings/sections.ts`): `general` 通用, `devices` 设备与引擎, `storage` 存储, `network` 网络, `llm` 语言模型, `features` 功能, `training` 训练 (listed only while `Settings.trainingEnabled` is on, `visibleSections`), `updates` 通知与更新, `about` 关于. Bare `/settings` and unknown names open 通用; older names (`engine`, `engines`, `remote`, `hosts`, `lan`, `alerts`, `notifications`, `diagnostics`, `appearance`) map to the current section (`ALIASES`).
 
 语言模型 (`pages/settings/LanguageModelsSection.tsx`) lists the connected language models (`ai:providers-list`) with 编辑 and 移除, and picks who does what: 助手和漫画 (`Settings.languageProviderId`: the assistant, 漫画 storyboard and memory, training captions) and 看图 (`Settings.gbcProviderId`: 解析 and 拆成区域, offered only the models `seesPictures` in `shared/ai.ts` accepts). A null choice, or one that was removed, falls back to the first in the list (`languageProvider`), or the first there that sees pictures (`visionProvider`); the list is newest saved first, and saving an edit moves a connection to the top. So that connecting another model never changes 助手和漫画 behind the person's back, connecting while no valid choice is stored saves the one in effect (the new one when it is the first) as the choice (`connectProvider` in `main/services/languageModels.ts`). Settings written before this section existed are migrated once in `getSettings`: `languageProviderId` becomes what the 助手 and training captions used then, the provider of the most recent 助手 conversation, else the newest saved one; a 漫画 series without its own `providerId`, which used the newest saved connection, gets that connection pinned on it (`pinSeriesProvider` in `main/services/manga.ts`), and the choice is written to `settings.json` straight away. Connecting, editing and every action that needs a model use one dialog, `components/common/ProviderDialog.tsx`; `useModelGate` there keeps such an action clickable with no suitable model and opens the dialog titled after the action, which runs it once connected. Main sends `event:ai-providers` after every save, removal or `noImageInput` mark, so the 助手, 设置 and the pages that ask for a model read the same list again. The event carries no payload, because every event also reaches the LAN web page and a connection's address may carry credentials.
 
-Old routes redirect (`LEGACY_REDIRECTS`): `/gallery` → `/library`; `/engines`, `/devices`, `/instances` → `/settings/devices`; `/diagnostics` → `/studio` and opens the Activity panel's 问题 tab. The Activity panel (`components/shell/ActivityPanel.tsx`, state in `lib/shell.ts`) has the tabs `jobs`, `notifications` and `problems`. The Studio itself is described in [studio-node-board.md](/docs/reference/studio-node-board.md); the navigation decision is [ADR-0011](/docs/decisions/0011-rail-navigation-and-node-board.md).
+Old routes redirect (`LEGACY_REDIRECTS`): `/gallery` → `/library`; `/engines`, `/instances` → `/settings/devices`; `/diagnostics` → `/studio` and opens the Activity panel's 问题 tab. The Activity panel (`components/shell/ActivityPanel.tsx`, state in `lib/shell.ts`) has the tabs `jobs`, `notifications` and `problems`. Left and right tool windows are `SidePanel` (`components/shell/SidePanel.tsx`): a half-width card over the page behind, closed by its own button, its rail button again or Escape. The Studio itself is described in [studio-node-board.md](/docs/reference/studio-node-board.md); the navigation decision is [ADR-0011](/docs/decisions/0011-rail-navigation-and-node-board.md).
 
 作品 (`pages/library/`) lists the pictures in the gallery roots by day. A click opens the detail panel (`DetailPanel.tsx`). Ctrl or ⌘ clicks, Shift ranges and a box drawn from empty space pick several (`clickPick`, `listedPicks` in `pages/library/logic.ts`; the box, kept on the tiles while the list scrolls and settled where the pointer is let go, in `marquee.ts`); the picked tiles carry the accent ring and a check, and from two on the panel gives way to a bar at the bottom (`SelectionBar.tsx`): 已选 N 张, 导出到文件夹… (只导出图片 by default, or 连同生成参数, which copies each picture's JSON sidecars too), 删除 (one confirmation, to the system trash) and 取消选择. Esc lets go. The bar has no 复制, because several files on the clipboard do not paste the same way on every system. A tile drags out of the window as a file, all the picks when it is one of them, and its right-click menu is the viewer's: 复制图片, 另存为…, 在文件夹中显示 (`lib/usePictureActions.ts`).
 
@@ -75,7 +76,7 @@ Old routes redirect (`LEGACY_REDIRECTS`): `/gallery` → `/library`; `/engines`,
 | Folder | Holds |
 | --- | --- |
 | `renderer/src/components/ui.tsx`, `components/common/`, `components/form.tsx` | The shared primitives every page uses ([ui-rules.md](/docs/reference/ui-rules.md)) |
-| `components/shell/` | Rail, Titlebar, ActivityPanel, routes |
+| `components/shell/` | Rail, RightRail, SidePanel, Titlebar, ActivityPanel, routes |
 | `components/update/` | The update chip and its model |
 | `pages/studio/` | The node board: cards, wires, ports, runs, recipes, assistant |
 | `pages/mossBot/` | Standalone Moss Bot partner chat, infinite sticky-note canvas, and memory sheet |

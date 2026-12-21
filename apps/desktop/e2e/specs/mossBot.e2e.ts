@@ -29,8 +29,8 @@ describe('Moss Bot is off by default', () => {
     await app.start()
     await settle(page, 120)
 
-    const rail = page.getByRole('navigation', { name: '主导航' })
-    expect(await rail.getByRole('button', { name: 'Bot' }).count()).toBe(0)
+    const toolRail = page.getByRole('navigation', { name: '工具条' })
+    expect(await toolRail.getByRole('button', { name: 'Bot' }).count()).toBe(0)
     expect(await page.locator('[data-global-approval-overlay]').count()).toBe(0)
     expect(await app.calls('moss-bot:state')).toEqual([])
     expect(await app.calls('moss-bot:approvals')).toEqual([])
@@ -58,8 +58,8 @@ describe('Moss Bot is off by default', () => {
     await page.getByRole('switch', { name: 'Moss Bot' }).click()
     await expect.poll(() => app.calls('settings:update').then((c) => c.at(-1))).toEqual({ mossBotEnabled: true })
 
-    const rail = page.getByRole('navigation', { name: '主导航' })
-    await expect.poll(() => rail.getByRole('button', { name: 'Bot' }).count()).toBe(1)
+    const toolRail = page.getByRole('navigation', { name: '工具条' })
+    await expect.poll(() => toolRail.getByRole('button', { name: 'Bot' }).count()).toBe(1)
 
     await page.evaluate(() => {
       window.location.hash = '#/settings/llm'
