@@ -66,13 +66,11 @@ export function MossBotOnboarding({
   runtime,
   ompInstall,
   onInstallOmp,
-  onOpenSettings,
   onOpenProviderDialog,
 }: {
   runtime: MossBotRuntimeInfo
   ompInstall?: MossBotOmpInstallState | null
   onInstallOmp?: () => void
-  onOpenSettings: (section: 'features' | 'llm') => void
   onOpenProviderDialog: () => void
 }): React.JSX.Element {
   const needsOmp = !runtime.ompFound
@@ -80,12 +78,12 @@ export function MossBotOnboarding({
   const failed = ompInstall?.phase === 'error'
   const installLabel =
     ompInstall?.phase === 'verifying'
-      ? '正在校验内核完整性…'
+      ? '正在完成准备…'
       : ompInstall?.phase === 'downloading'
-        ? `正在准备 Moss Bot 内核 · ${ompInstall.percent}%`
+        ? `正在准备 Moss Bot · ${ompInstall.percent}%`
         : failed
-          ? '重试准备内核'
-          : '准备 Moss Bot 内核'
+          ? '重试准备'
+          : '准备 Moss Bot'
   return (
     <div data-moss-bot-onboarding className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-surface">
       <header className="flex shrink-0 items-center justify-between gap-3 px-5 pb-2 pt-4">
@@ -100,30 +98,25 @@ export function MossBotOnboarding({
       </div>
       <div className="flex flex-col gap-3 px-5 pb-4 pt-4">
         <h3 className="text-section font-semibold text-ink">
-          {needsOmp ? (installing ? '正在准备 Moss Bot 内核' : '准备 Moss Bot 内核') : '认识一下 Moss Bot'}
+          {needsOmp ? (installing ? '正在准备 Moss Bot' : '准备 Moss Bot') : '认识一下 Moss Bot'}
         </h3>
         <p className="text-ui leading-6 text-ink-2">
           {needsOmp
-            ? 'Moss Bot 内核已随发行版内置；源码运行或缺少内核时会自动下载并校验内置内核，完成后即可连接语言模型。'
+            ? '首次使用前需要准备一下 Moss Bot 运行环境，完成后即可连接语言模型开始共创。'
             : '它是住在你画板旁边的共创伙伴：说出想画什么，它会帮你整理便签、布置画面、补全配方，再把图片交给 MossInfer 生成。'}
         </p>
         <div className="flex flex-wrap items-center gap-2">
           {needsOmp ? (
-            <>
-              <Button
-                tone="primary"
-                size="md"
-                data-moss-bot-install-omp
-                disabled={installing || !onInstallOmp}
-                onClick={() => onInstallOmp?.()}
-              >
-                {installing ? <Spinner className="size-3.5" /> : null}
-                {installLabel}
-              </Button>
-              <Button tone="ghost" size="md" data-moss-bot-connect onClick={() => onOpenSettings('features')}>
-                高级设置
-              </Button>
-            </>
+            <Button
+              tone="primary"
+              size="md"
+              data-moss-bot-install-omp
+              disabled={installing || !onInstallOmp}
+              onClick={() => onInstallOmp?.()}
+            >
+              {installing ? <Spinner className="size-3.5" /> : null}
+              {installLabel}
+            </Button>
           ) : (
             <>
               <Button tone="primary" size="md" data-moss-bot-connect onClick={onOpenProviderDialog}>
@@ -134,7 +127,7 @@ export function MossBotOnboarding({
           )}
         </div>
         {needsOmp && failed && ompInstall.error ? (
-          <Notice tone="danger" title="内核准备失败" className="bg-danger-soft">
+          <Notice tone="danger" title="准备失败" className="bg-danger-soft">
             {ompInstall.error}
           </Notice>
         ) : null}

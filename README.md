@@ -127,4 +127,4 @@ pnpm dev
 
 ## 许可
 
-代码以 [MIT](LICENSE) 发布。推理引擎 [MossInfer](https://github.com/mossimage-cpp/mossimage.cpp) 以 Apache-2.0 独立开源；MOSS-Image 权重与训练器遵循各自上游许可，本仓库不分发这些模型。
+代码以 [MIT](LICENSE) 发布。内置 Moss Bot 运行组件基于 [oh-my-pi](https://github.com/can1357/oh-my-pi)（MIT 许可），完整第三方开源声明见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。推理引擎 [MossInfer](https://github.com/mossimage-cpp/mossimage.cpp) 以 Apache-2.0 独立开源；MOSS-Image 权重与训练器遵循各自上游许可，本仓库不分发这些模型。

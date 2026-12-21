@@ -71,20 +71,20 @@ export function ompBinaryName(platform: NodeJS.Platform = process.platform): str
 export function loadOmpManifest(overridePath?: string): OmpManifest {
   const dir = overridePath ? null : contentDir()
   const file = overridePath ?? (dir ? join(dir, 'omp.json') : null)
-  if (!file || !lstatSync(file, { throwIfNoEntry: false })?.isFile()) throw new Error('未找到内置的 omp.json 清单文件')
+  if (!file || !lstatSync(file, { throwIfNoEntry: false })?.isFile()) throw new Error('未找到内置运行组件清单文件')
   const raw = JSON.parse(readFileSync(file, 'utf8')) as Partial<OmpManifest>
   const assertAsset = (entry: unknown, label: string): ManifestAsset => {
     const rec = entry as Partial<ManifestAsset> | undefined
     if (!rec || typeof rec.asset !== 'string' || !SAFE_SEGMENT_RE.test(rec.asset) || rec.asset.includes('..')) {
-      throw new Error(`omp.json 中 ${label} 资源名称无效`)
+      throw new Error(`运行组件清单中 ${label} 资源名称无效`)
     }
-    if (typeof rec.sha256 !== 'string' || !SHA256_RE.test(rec.sha256)) throw new Error(`omp.json 中 ${label} SHA-256 校验值无效`)
+    if (typeof rec.sha256 !== 'string' || !SHA256_RE.test(rec.sha256)) throw new Error(`运行组件清单中 ${label} 校验值无效`)
     return { asset: rec.asset, sha256: rec.sha256 }
   }
   const okRepo = typeof raw.repo === 'string' && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(raw.repo)
   const okVer = typeof raw.version === 'string' && SAFE_SEGMENT_RE.test(raw.version)
   if (raw.schemaVersion !== 1 || !okRepo || !okVer || !raw.platforms || typeof raw.platforms !== 'object') {
-    throw new Error('omp.json 清单格式无效')
+    throw new Error('运行组件清单格式无效')
   }
   const platforms: Record<string, ManifestAsset> = {}
   for (const [key, value] of Object.entries(raw.platforms)) platforms[key] = assertAsset(value, key)
@@ -96,7 +96,7 @@ export function resolveOmpPlatformKey(
   arch: NodeJS.Architecture = process.arch,
   glibcVersion?: string,
 ): string {
-  if (arch !== 'x64' && arch !== 'arm64') throw new Error(`托管 omp 暂不支持架构 ${arch}`)
+  if (arch !== 'x64' && arch !== 'arm64') throw new Error(`当前架构（${arch}）暂不支持自动准备运行组件`)
   if (platform === 'win32' || platform === 'darwin') return `${platform}-${arch}`
   if (platform === 'linux') {
     const glibc =
@@ -104,7 +104,7 @@ export function resolveOmpPlatformKey(
       (process.report?.getReport() as { header?: { glibcVersionRuntime?: string } } | undefined)?.header?.glibcVersionRuntime
     return glibc ? `linux-${arch}` : `linux-musl-${arch}`
   }
-  throw new Error(`托管 omp 暂不支持系统 ${platform}`)
+  throw new Error(`当前系统（${platform}）暂不支持自动准备运行组件`)
 }
 
 export async function sha256File(filePath: string): Promise<string> {

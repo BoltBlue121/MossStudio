@@ -82,6 +82,14 @@ describe('Moss Bot is on by default', () => {
     await expect.poll(() => toolRail.getByRole('button', { name: 'Bot' }).count()).toBe(1)
 
     await page.evaluate(() => {
+      window.location.hash = '#/settings/features'
+    })
+    const settingsPanel = page.getByRole('complementary', { name: '设置', exact: true })
+    await settingsPanel.getByRole('switch', { name: 'Moss Bot' }).waitFor()
+    const featuresText = ((await settingsPanel.textContent()) ?? '').toLowerCase()
+    expect(featuresText).not.toContain('自定义内核路径')
+    expect(featuresText).not.toContain('oh-my-pi')
+    await page.evaluate(() => {
       window.location.hash = '#/settings/llm'
     })
     const select = page.getByLabel('Moss Bot 模型')
@@ -586,7 +594,13 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     expect(await telemetryPill.textContent()).toContain('缓存 82%')
     await telemetryPill.click()
     await page.locator('[data-left-panel="console"]').waitFor()
-    expect(await page.locator('[data-omp-telemetry]').textContent()).toContain('81.7%')
+    const telemetryText = (await page.locator('[data-omp-telemetry]').textContent()) ?? ''
+    expect(telemetryText).toContain('运行指标')
+    expect(telemetryText).toContain('81.7%')
+    expect(telemetryText.toLowerCase()).not.toContain('omp')
+    expect(telemetryText.toLowerCase()).not.toContain('oh-my-pi')
+    expect(telemetryText).not.toContain('19.6.0')
+    expect(telemetryText).not.toContain('托管内核')
     expect(await page.locator('[data-omp-telemetry] [data-console-thinking-picker]').count()).toBe(0)
     await page.locator('[data-left-panel="console"] [data-console-thinking-picker]').waitFor()
     await page.locator('[data-omp-compact-btn]').click()
@@ -915,7 +929,7 @@ describe('Moss Bot onboarding built-in kernel bootstrap', () => {
       await app.start()
       const btn = page.locator('[data-moss-bot-install-omp]')
       await btn.waitFor()
-      await expect.poll(() => btn.textContent()).toContain('重试准备内核')
+      await expect.poll(() => btn.textContent()).toContain('重试准备')
       await settle(page, 120)
       await expectVisualRules(page, `moss-bot onboarding kernel retry · ${theme}`)
       await btn.click()

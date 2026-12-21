@@ -51,7 +51,7 @@ Chosen option: 3. Option 1 crowds the node board and changes the documented 助�
 
 - Good: 创作, 助手 and 协同 remain unchanged when `mossBotEnabled` is false; external-agent IPC can only list and resolve `'external-agent'` approvals; disabling Moss Bot stops all `omp` children and drops only Moss Bot approvals.
 - Good: Normal-mode capabilities, approvals, path checks, z-order and single-step undo stay in one shared registry and board.
-- Bad: Running Moss Bot requires an `omp` binary on the host; when missing, the interface shows a setup notice.
+- Good: Packaged releases bundle pinned `can1357/oh-my-pi` under `resources/tools/omp/` and source runs auto-bootstrap on first entry; third-party MIT attribution lives in repo/package notice files (`THIRD-PARTY-NOTICES.md` and `resources/tools/omp/LICENSE`) rather than inside the product UI.
 - Bad: Hosting Bot mode inside `/studio` keeps a single mounted workspace whose Bot hooks stay inert while `mossBotEnabled` is false.
 
 ## More information

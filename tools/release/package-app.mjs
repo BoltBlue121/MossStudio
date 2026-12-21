@@ -28,7 +28,12 @@ const ICON_ICO = join(DESKTOP_DIR, 'src', 'renderer', 'public', 'mossstudio-icon
 const ICON_ICNS = join(DESKTOP_DIR, 'build', 'mossstudio-icon.icns')
 /** Shipped next to app.asar (process.resourcesPath); read by main/lib/content.ts. */
 const OMP_MANIFEST_PATH = join(DESKTOP_DIR, 'resources', 'omp.json')
-const RESOURCES = [join(DESKTOP_DIR, 'resources', 'models.json'), join(DESKTOP_DIR, 'resources', 'rules.json'), OMP_MANIFEST_PATH]
+const RESOURCES = [
+  join(DESKTOP_DIR, 'resources', 'models.json'),
+  join(DESKTOP_DIR, 'resources', 'rules.json'),
+  OMP_MANIFEST_PATH,
+  join(REPO_ROOT, 'THIRD-PARTY-NOTICES.md'),
+]
 
 async function sha256File(filePath) {
   const hash = createHash('sha256')
@@ -257,6 +262,7 @@ function checkPackage(target, os, version, bundledOmpBin) {
     join(resources, 'models.json'),
     join(resources, 'rules.json'),
     join(resources, 'omp.json'),
+    join(resources, 'THIRD-PARTY-NOTICES.md'),
     join(resources, 'tools', 'mcp', 'mossstudio-mcp-stdio.mjs'),
   ]
   for (const path of required) {
