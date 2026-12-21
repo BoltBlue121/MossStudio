@@ -125,6 +125,7 @@ export function parseSshConnectionInput(raw: string): { user: string; host: stri
       if (!next || !/^\d{1,5}$/.test(next)) throw codedError('E_SSH_PARSE', 'SSH 端口必须是 1..65535 的整数')
       const n = Number(next)
       if (!Number.isInteger(n) || n < 1 || n > 65535) throw codedError('E_SSH_PARSE', 'SSH 端口必须在 1..65535 之间')
+      if (port !== undefined && port !== n) throw codedError('E_SSH_PARSE', 'SSH 端口存在冲突')
       port = n
       idx += 2
       continue
@@ -132,12 +133,13 @@ export function parseSshConnectionInput(raw: string): { user: string; host: stri
     if (/^-p\d{1,5}$/.test(tok)) {
       const n = Number(tok.slice(2))
       if (!Number.isInteger(n) || n < 1 || n > 65535) throw codedError('E_SSH_PARSE', 'SSH 端口必须在 1..65535 之间')
+      if (port !== undefined && port !== n) throw codedError('E_SSH_PARSE', 'SSH 端口存在冲突')
       port = n
       idx += 1
       continue
     }
     if (tok.startsWith('-')) {
-      throw codedError('E_SSH_PARSE', `为保护密钥与连接安全，请勿在对话中传入 SSH 参数「${tok}」`)
+      throw codedError('E_SSH_PARSE', '为保护密钥与连接安全，请勿在对话中传入除 -p 外的 SSH 参数')
     }
     if (target !== undefined) throw codedError('E_SSH_PARSE', 'SSH 连接指令只能包含一个目标地址')
     target = tok
@@ -173,7 +175,12 @@ export const maintenanceRemoteHostSaveSchema = z
       .string()
       .regex(/^ssh-[a-z0-9-]{1,32}$/, '主机编号无效')
       .optional(),
-    name: z.string().trim().min(1).max(80),
+    name: z
+      .string()
+      .trim()
+      .min(1)
+      .max(80)
+      .refine((v) => isSafePathField(v), '主机名称无效（禁止包含控制字符或私钥内容）'),
     sshCommand: z.string().trim().min(1).max(512).optional(),
     host: z
       .string()
@@ -1646,6 +1653,9 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
         assertNotAborted(ctx.signal)
         const parsed = maintenanceRemoteHostSaveSchema.parse(args)
         const cmdParsed = parsed.sshCommand ? parseSshConnectionInput(parsed.sshCommand) : null
+        if (cmdParsed?.port !== undefined && parsed.port !== undefined && cmdParsed.port !== parsed.port) {
+          return { content: JSON.stringify({ ok: false, error: 'SSH 指令中的端口与 port 参数冲突' }), isError: true }
+        }
         const resolvedUser = cmdParsed?.user ?? parsed.user!
         const resolvedHost = cmdParsed?.host ?? parsed.host!
         const resolvedPort = cmdParsed?.port ?? parsed.port ?? 22
