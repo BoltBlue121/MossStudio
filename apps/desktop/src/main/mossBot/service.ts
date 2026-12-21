@@ -24,8 +24,9 @@ import { codedError } from '../lib/codedError'
 import { getSettings } from '../services/settings'
 import { listBookmarks } from './bookmarkStore'
 import { listBoards, upsertStickyCard } from './boardStore'
-import { buildMossBotTools } from './capabilityBridge'
-import { formatMemoryDigest, getMemoryOverview, getMemoryRevision, tryParseProjectIdFromBoardId } from './memoryStore'
+import { buildStaticToolPackDirectory } from '@shared/mossBotToolPacks'
+import { buildDynamicPolicyDigest, buildMossBotTools, computeOmpHeadHash } from './capabilityBridge'
+import { formatMemoryDigest, getMemoryOverview, getMemoryRevisionKey, tryParseProjectIdFromBoardId } from './memoryStore'
 import { listMossBotSkills } from './skillStore'
 import { listStickyTemplates } from './templateStore'
 import {
@@ -241,8 +242,13 @@ interface SessionSlot {
   lastActiveAt: number
   idleTimer: ReturnType<typeof setTimeout> | null
   lastTurnBoardId?: string
-  lastMemoryRevision: number
-  lastMemoryProjectId?: string
+  lastMemoryKey?: string
+  lastHadMemory?: boolean
+  lastPolicySig?: string
+  lastBoardId?: string
+  lastToolPackSig?: string
+  projectSyncSeq: number
+  headHash?: string
   effectiveThinkingLevel?: string
   thinkingSyncChain?: Promise<boolean>
   thinkingSyncPending?: number
@@ -286,11 +292,69 @@ function applySlotThinkingLevel(slot: SessionSlot, target: MossBotThinkingLevel)
   return next
 }
 
+export interface ProjectSyncMarkers {
+  memoryKey?: string
+  hadMemory?: boolean
+  policySig?: string
+  boardId?: string
+  toolPackSig?: string
+  seq: number
+}
+
+export interface ProjectSyncResult {
+  block: string
+  changed: boolean
+  nextMarkers: ProjectSyncMarkers
+}
+
 /**
- * Compact `<memory_sync>` block injected into a turn prompt only when memory or
- * active project changed, keeping `--append-system-prompt` 100% cache-stable.
- * Escapes XML delimiters so untrusted memory text cannot break out of the wrapper.
+ * Unified tail `<project_sync rev="N">` envelope containing ONLY the child sections
+ * that changed since the last successfully sent prompt, keeping OMP's prefix cache intact.
  */
+export function buildProjectSyncBlock(input: {
+  prev: ProjectSyncMarkers
+  projectId?: string
+  boardId?: string
+  boardTitle?: string
+  policyText: string
+  policySig: string
+  toolPackDelta?: string
+  toolPackSig?: string
+}): ProjectSyncResult {
+  const parts: string[] = []
+  const nextMemoryKey = getMemoryRevisionKey(input.projectId)
+  const memDigest = formatMemoryDigest(input.projectId).trim()
+  const hasMemory = Boolean(memDigest)
+  if (input.prev.memoryKey !== nextMemoryKey) {
+    const memBlock = buildMemorySyncBlock(input.projectId, { emitWhenEmpty: Boolean(input.prev.hadMemory) })
+    if (memBlock) parts.push(memBlock)
+  }
+  if (input.prev.policySig !== input.policySig) {
+    parts.push(`<policy_sync>\n${sanitizeContextTag(input.policyText)}\n</policy_sync>`)
+  }
+  if (input.boardId && input.prev.boardId !== input.boardId) {
+    const label = sanitizeContextTag(`${input.boardId}${input.boardTitle ? ` · ${input.boardTitle}` : ''}`)
+    parts.push(`<board_sync>\n当前活动画板：${label}\n</board_sync>`)
+  }
+  if (input.toolPackSig !== undefined && input.prev.toolPackSig !== input.toolPackSig && input.toolPackDelta) {
+    parts.push(`<tool_pack_delta>\n${sanitizeContextTag(input.toolPackDelta)}\n</tool_pack_delta>`)
+  }
+  const nextSeq = parts.length ? input.prev.seq + 1 : input.prev.seq
+  const nextMarkers: ProjectSyncMarkers = {
+    memoryKey: nextMemoryKey,
+    hadMemory: hasMemory,
+    policySig: input.policySig,
+    boardId: input.boardId,
+    toolPackSig: input.toolPackSig,
+    seq: nextSeq,
+  }
+  if (!parts.length) return { block: '', changed: false, nextMarkers }
+  return {
+    block: `<project_sync rev="${nextSeq}">\n${parts.join('\n')}\n</project_sync>`,
+    changed: true,
+    nextMarkers,
+  }
+}
 export function buildMemorySyncBlock(projectId?: string, opts?: { emitWhenEmpty?: boolean }): string {
   const digest = formatMemoryDigest(projectId).trim()
   if (!digest) {
@@ -574,7 +638,7 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
     settled: false,
     lastActiveAt: Date.now(),
     idleTimer: null,
-    lastMemoryRevision: 0,
+    projectSyncSeq: 0,
     activeTurn: null,
   }
   const canReuse = existing && existing.client?.alive && existing.settled && existing.generation === gen
@@ -650,7 +714,7 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
       readWorkerStatus: thread.role === 'concierge' ? readWorkersSummary : undefined,
     })
 
-    const signature = `${resolved.signature}|${omp.path}|${toolBundle.policySignature}|${boardId ?? ''}`
+    const signature = `${resolved.signature}|${omp.path}|${toolBundle.policySignature}`
     if (canReuse && existing && existing.signature === signature && lifecycleGen === gen) {
       existing.lastActiveAt = Date.now()
       if (existing.idleTimer) clearTimeout(existing.idleTimer)
@@ -678,25 +742,23 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
     const sessionDir = join(dirs.sessionsDir, thread.id)
     mkdirSync(sessionDir, { recursive: true })
     const promptCtx = {
-      capabilityDirectory: toolBundle.capabilityDirectory,
-      skillDirectory: toolBundle.skillDirectory,
-      permissionMode: getMossBotPermissionMode(),
-      selfEditEnabled: getMossBotSelfEditEnabled(),
-      projectId: tryParseProjectIdFromBoardId(boardId ?? listBoards().activeBoardId),
-      omitMemoryDigest: true,
+      staticHead: true,
+      toolPackDirectory: buildStaticToolPackDirectory(toolBundle.packs),
     }
+    const systemPrompt =
+      thread.role === 'concierge'
+        ? conciergePrompt(promptCtx)
+        : thread.role === 'maintenance'
+          ? maintenancePrompt(promptCtx)
+          : workerPrompt(promptCtx)
+    placeholderSlot.headHash = computeOmpHeadHash(systemPrompt, toolBundle.tools)
     const rpcArgs = buildOmpRpcArgs({
       providerKey: dirs.providerKey,
       modelId: dirs.modelId,
       sessionDir,
       sessionId: thread.sessionId,
       thinkingLevel,
-      systemPrompt:
-        thread.role === 'concierge'
-          ? conciergePrompt(promptCtx)
-          : thread.role === 'maintenance'
-            ? maintenancePrompt(promptCtx)
-            : workerPrompt(promptCtx),
+      systemPrompt,
     })
     const env = buildIsolatedOmpEnv(dirs, resolved.apiKey, resolved.provider.kind, process.env, omp.launch.command)
 
@@ -1048,7 +1110,6 @@ async function startTurn(
 
   try {
     const turnProjectId = tryParseProjectIdFromBoardId(turnBoardId)
-    const curMemRev = getMemoryRevision()
     // Drain all queued thinking-level updates regardless of earlier failures; bound retries per failed target.
     const failedThinkingTargets = new Set<MossBotThinkingLevel>()
     while (!turn.finished && !turn.stopRequested && slot.activeTurn === turn) {
@@ -1078,17 +1139,36 @@ async function startTurn(
       throw codedError('E_MAINTENANCE_OFF', '维护模式已关闭，请重新开启后再发送维护指令')
     }
     let ompPrompt = buildOmpPromptWithContext(input.message, input.contextRefs)
-    const memoryChanged = slot.lastMemoryRevision !== curMemRev || slot.lastMemoryProjectId !== turnProjectId
-    if (memoryChanged) {
-      const syncBlock = buildMemorySyncBlock(turnProjectId, { emitWhenEmpty: slot.lastMemoryRevision > 0 })
-      if (syncBlock) ompPrompt = `${syncBlock}\n\n${ompPrompt}`
+    const boardMeta = listBoards().boards.find((b) => b.id === turnBoardId)
+    const policy = boundDispatcher
+      ? buildDynamicPolicyDigest(boundDispatcher, getSettings(), getMossBotPermissionMode(), getMossBotSelfEditEnabled())
+      : { text: '', signature: '' }
+    const syncRes = buildProjectSyncBlock({
+      prev: {
+        memoryKey: slot.lastMemoryKey,
+        hadMemory: slot.lastHadMemory,
+        policySig: slot.lastPolicySig,
+        boardId: slot.lastBoardId,
+        toolPackSig: slot.lastToolPackSig,
+        seq: slot.projectSyncSeq,
+      },
+      projectId: turnProjectId,
+      boardId: turnBoardId,
+      boardTitle: boardMeta?.title,
+      policyText: policy.text,
+      policySig: policy.signature,
+    })
+    if (syncRes.changed && syncRes.block) {
+      ompPrompt = `${syncRes.block}\n\n${ompPrompt}`
     }
     turn.promptId = await slot.client.prompt(ompPrompt, { images })
-    // Commit synced memory markers ONLY after `prompt()` succeeds so failed sends retry the delta cleanly.
-    if (memoryChanged) {
-      slot.lastMemoryRevision = curMemRev
-      slot.lastMemoryProjectId = turnProjectId
-    }
+    // Commit synced markers ONLY after `prompt()` succeeds so failed sends retry the delta cleanly.
+    slot.lastMemoryKey = syncRes.nextMarkers.memoryKey
+    slot.lastHadMemory = syncRes.nextMarkers.hadMemory
+    slot.lastPolicySig = syncRes.nextMarkers.policySig
+    slot.lastBoardId = syncRes.nextMarkers.boardId
+    slot.lastToolPackSig = syncRes.nextMarkers.toolPackSig
+    slot.projectSyncSeq = syncRes.nextMarkers.seq
   } catch (error) {
     const rawMsg = error instanceof Error ? error.message : String(error)
     finishTurn(slot, { status: 'error', errorMessage: `发送失败：${rawMsg}`, settled: true })

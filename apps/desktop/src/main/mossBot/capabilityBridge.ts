@@ -1,7 +1,15 @@
+import { createHash } from 'node:crypto'
 import { nativeTheme } from 'electron'
 import { z } from 'zod'
 import type { AiToolCall, AiToolResult } from '@shared/ai'
-import { ALL_CAPABILITY_PACKS, isMutatingEffects, type CapabilityId } from '@shared/capabilities'
+import { ALL_CAPABILITY_PACKS, isMutatingEffects, projectCapabilities, type CapabilityId } from '@shared/capabilities'
+import {
+  EXCLUDED_CAPABILITY_PACKS,
+  NATIVE_TOOL_TO_PACK,
+  normalizeToolPacks,
+  resolveActionToolPack,
+  type MossBotToolPackId,
+} from '@shared/mossBotToolPacks'
 import { Events } from '@shared/channels'
 import type {
   MossBotBoard,
@@ -54,9 +62,15 @@ import {
 } from './skillStore'
 import { deleteStickyTemplate, listStickyTemplates, saveStickyTemplate } from './templateStore'
 
-const EXCLUDED_PACKS: readonly CapabilityId[] = ['studio.ask']
+const EXCLUDED_PACKS: readonly CapabilityId[] = EXCLUDED_CAPABILITY_PACKS
 export const MAINTENANCE_PACKS: readonly CapabilityId[] = ['system.runtime', 'models.catalog', 'remote.hosts']
 const MAINTENANCE_PACK_SET = new Set<string>(MAINTENANCE_PACKS)
+const ALL_FEATURE_FLAGS_ENABLED: Readonly<Record<string, boolean>> = {
+  externalImageEditEnabled: true,
+  gbcEnabled: true,
+  trainingEnabled: true,
+  remoteHostsEnabled: true,
+}
 
 export const SELF_EDIT_TOOL_NAMES = new Set<string>([
   'moss_bot_memory_update_profile',
@@ -581,6 +595,11 @@ export interface MossBotToolBridgeOptions {
   getBoardId?: () => string | undefined
   /** Optional active turn identifier so duplicate read-tool scans are deduplicated strictly within one turn. */
   getTurnId?: () => string | null
+  /** Optional locked tool packs exposed in this session's static head (defaults to all 5 packs). */
+  packs?: readonly MossBotToolPackId[]
+  /** Optional static or dynamic set of tool packs currently disabled at runtime (returns E_PACK_DISABLED). */
+  disabledPacks?: readonly MossBotToolPackId[]
+  getDisabledPacks?: () => ReadonlySet<MossBotToolPackId>
   /** Dynamic getter so tightening permission mode takes effect immediately on the next tool call. */
   getPermissionMode?: () => MossBotPermissionMode
   /** Dynamic getters for ephemeral session-scoped Edit Mode (never persisted or model-mutable). */
@@ -605,6 +624,65 @@ export interface BuiltMossBotTools {
   capabilityCount: number
   capabilityDirectory: string
   skillDirectory: string
+  packs: MossBotToolPackId[]
+}
+
+/** Canonical SHA-256 fingerprint of the prefix-cached OMP head (`systemPrompt` + sorted tool schemas). */
+export function computeOmpHeadHash(systemPrompt: string, tools: readonly OmpHostToolDef[]): string {
+  const sortedTools = [...tools]
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((t) => ({
+      name: t.name,
+      description: t.description,
+      parameters: t.parameters,
+      loadMode: t.loadMode ?? 'essential',
+    }))
+  return createHash('sha256')
+    .update(JSON.stringify({ systemPrompt, tools: sortedTools }))
+    .digest('hex')
+}
+
+/**
+ * Dynamic runtime policy digest injected into the conversation tail (`<policy_sync>`)
+ * so switching permission modes, feature flags, or skills never busts the prefix cache.
+ */
+export function buildDynamicPolicyDigest(
+  dispatcher: MainCapabilityDispatcher,
+  settings: Partial<Settings> = getSettings(),
+  permissionMode: MossBotPermissionMode = 'auto',
+  selfEditEnabled = false,
+): { text: string; signature: string } {
+  const modeLabel: Record<MossBotPermissionMode, string> = {
+    readonly: '只读规划（严禁写入/生图/改画板）',
+    plan: '仅提方案（创作页修改仅返回 proposed 预览）',
+    confirm: '逐步确认（所有改动弹确认卡）',
+    auto: '标准自主（高风险操作仍需审批）',
+  }
+  const flagStates = (Object.keys(FEATURE_FLAG_HINTS) as Array<keyof typeof FEATURE_FLAG_HINTS>).map((flag) => {
+    const on = Boolean((settings as Record<string, unknown>)[flag])
+    const hint = FEATURE_FLAG_HINTS[flag]!
+    return `- ${hint.name}：${on ? '已开启' : `已关闭（请在「${hint.toggle}」开启）`}`
+  })
+  const workerNote =
+    settings.remoteHostsEnabled === true
+      ? settings.workerHostsEnabled === true
+        ? '- Worker 远程主机：已开启'
+        : '- Worker 远程主机：已关闭（SSH 远程主机已开，Worker Daemon 子开关关闭）'
+      : '- Worker 远程主机：已关闭'
+  const enabledSkills = listMossBotSkills(dispatcher)
+    .filter((s) => s.enabled)
+    .sort((a, b) => a.slug.localeCompare(b.slug))
+  const skillLines = enabledSkills.map((s) => `- \`${s.slug}\` · ${s.name}：${s.description}`)
+  const text = [
+    `操作许可模式：${modeLabel[permissionMode]}`,
+    `维护模式：${selfEditEnabled ? '已开启（独立维护进程）' : '未开启'}`,
+    '功能开关状态：',
+    ...flagStates,
+    workerNote,
+    ...(skillLines.length ? ['已启用技能（按需用 moss_bot_skill_read 加载）：', ...skillLines] : ['已启用技能：无']),
+  ].join('\n')
+  const signature = createHash('sha256').update(text).digest('hex').slice(0, 16)
+  return { text, signature }
 }
 
 /**
@@ -674,26 +752,37 @@ function assertNotAborted(signal: AbortSignal): void {
  */
 export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossBotTools {
   const isMaintenance = options.role === 'maintenance'
-  const rawProjected = options.dispatcher.list({
+  const effectivePacks = normalizeToolPacks(options.packs)
+  const effectivePackSet = new Set<MossBotToolPackId>(effectivePacks)
+  // Always project all non-excluded packs with known feature flags enabled so tool schemas stay byte-stable
+  // across flag toggles; live runtime gating enforces E_FEATURE_OFF inside `execute()`.
+  const staticProjected = projectCapabilities(options.dispatcher.registry, {
     profile: 'atomic',
-    source: 'moss-bot',
     excludePacks: EXCLUDED_PACKS,
+    enabledFlags: ALL_FEATURE_FLAGS_ENABLED,
   })
   const projected = isMaintenance
-    ? { ...rawProjected, actions: rawProjected.actions.filter((action) => MAINTENANCE_PACK_SET.has(action.packId)) }
-    : rawProjected
+    ? { ...staticProjected, actions: staticProjected.actions.filter((action) => MAINTENANCE_PACK_SET.has(action.packId)) }
+    : {
+        ...staticProjected,
+        actions: staticProjected.actions.filter((action) => {
+          if (!options.packs) return true
+          const toolPack = resolveActionToolPack(action.packId, action.id)
+          return toolPack !== null && effectivePackSet.has(toolPack)
+        }),
+      }
   const settings = getSettings()
   const getPermissionMode = options.getPermissionMode ?? (() => 'auto' as const)
   const getSelfEditEnabled = options.getSelfEditEnabled ?? (() => false)
   const getSelfEditGeneration = options.getSelfEditGeneration ?? (() => 0)
+  const getDisabledPacks = (): ReadonlySet<MossBotToolPackId> => {
+    if (options.getDisabledPacks) return options.getDisabledPacks()
+    return new Set<MossBotToolPackId>(options.disabledPacks ?? [])
+  }
   const requestApproval = options.requestApproval ?? capabilityApprovalQueue.requestApproval.bind(capabilityApprovalQueue)
   const allowed = new Set<string>(projected.actions.map((action) => action.id))
-  const enabledSkillSig = listMossBotSkills(options.dispatcher)
-    .filter((s) => s.enabled)
-    .map((s) => `${s.slug}@${s.updatedAt}`)
-    .sort()
-    .join(',')
-  const policySignature = `${[...allowed].sort().join(',')}|wh:${settings.workerHostsEnabled === true ? 1 : 0}|pm:${getPermissionMode()}|se:${getSelfEditEnabled() ? 1 : 0}|sk:${enabledSkillSig}`
+  // Strictly static head signature: permissionMode, skills, featureFlags, and boardId NEVER bust OMP prefix cache.
+  const policySignature = `${options.role}|packs:${isMaintenance ? 'maintenance' : effectivePacks.join(',')}|actions:${[...allowed].sort().join(',')}`
   const capabilityDirectory = buildCapabilityDirectory(options.dispatcher, settings)
   const skillDirectory = buildSkillDirectoryPrompt(options.dispatcher)
   const getActiveBoardId = (): string | undefined => options.getBoardId?.() ?? options.boardId ?? listBoards().activeBoardId
@@ -958,6 +1047,30 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
     loadMode: 'essential',
     execute: async (args, ctx) => {
       assertNotAborted(ctx.signal)
+      const livePack = options.dispatcher.registry.getPack(action.packId)
+      if (livePack?.featureFlag && (getSettings() as unknown as Record<string, unknown>)[livePack.featureFlag] !== true) {
+        const hint = FEATURE_FLAG_HINTS[livePack.featureFlag]
+        return {
+          content: JSON.stringify({
+            ok: false,
+            code: 'E_FEATURE_OFF',
+            error: `功能「${hint?.name ?? livePack.title}」当前关闭，请提示用户在「${hint?.toggle ?? '设置 › 功能'}」开启`,
+          }),
+          isError: true,
+        }
+      }
+      const toolPack = resolveActionToolPack(action.packId, action.id)
+      if (!isMaintenance && toolPack && toolPack !== 'core' && getDisabledPacks().has(toolPack)) {
+        return {
+          content: JSON.stringify({
+            ok: false,
+            code: 'E_PACK_DISABLED',
+            packId: toolPack,
+            error: `工具集「${toolPack}」当前已停用，如需调用请先在项目工具集中启用`,
+          }),
+          isError: true,
+        }
+      }
       const perm = getPermissionMode()
       const mutating = isMutatingEffects(action.effects)
       if (perm === 'confirm' && mutating && action.policyFloor === 'auto') {
@@ -2525,6 +2638,10 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
     if (SELF_EDIT_TOOL_NAMES.has(tool.name)) return false
     if (OPS_SHARED_TOOL_NAMES.has(tool.name) && options.role !== 'concierge') return false
     if (WORKER_ALLOWED_OPS_READ_NAMES.has(tool.name) && options.role !== 'concierge' && options.role !== 'worker') return false
+    if (options.packs) {
+      const ownerPack = NATIVE_TOOL_TO_PACK[tool.name]
+      if (ownerPack && ownerPack !== 'maintenance' && !effectivePackSet.has(ownerPack)) return false
+    }
     return true
   })
 
@@ -2567,14 +2684,38 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
     },
   })
 
+  const sortedTools = [
+    ...scopedNativeTools.map((tool) => {
+      const wrapped = wrapToolWithReadDedup(tool, !READ_ONLY_NATIVE_TOOLS.has(tool.name))
+      const ownerPack = NATIVE_TOOL_TO_PACK[tool.name]
+      if (isMaintenance || !ownerPack || ownerPack === 'maintenance' || ownerPack === 'core') return wrapped
+      return {
+        ...wrapped,
+        execute: async (args: Record<string, unknown>, ctx: Parameters<OmpHostToolDef['execute']>[1]) => {
+          if (getDisabledPacks().has(ownerPack)) {
+            return {
+              content: JSON.stringify({
+                ok: false,
+                code: 'E_PACK_DISABLED',
+                packId: ownerPack,
+                error: `工具集「${ownerPack}」当前已停用，如需调用请先在项目工具集中启用`,
+              }),
+              isError: true,
+            }
+          }
+          return wrapped.execute(args, ctx)
+        },
+      }
+    }),
+    ...capabilityTools.map((tool) => wrapToolWithReadDedup(tool, mutatingCapabilityWireNames.has(tool.name))),
+  ].sort((a, b) => a.name.localeCompare(b.name))
+
   return {
-    tools: [
-      ...scopedNativeTools.map((tool) => wrapToolWithReadDedup(tool, !READ_ONLY_NATIVE_TOOLS.has(tool.name))),
-      ...capabilityTools.map((tool) => wrapToolWithReadDedup(tool, mutatingCapabilityWireNames.has(tool.name))),
-    ],
-    policySignature: `${options.role}|${policySignature}`,
+    tools: sortedTools,
+    policySignature,
     capabilityCount: capabilityTools.length,
     capabilityDirectory,
     skillDirectory,
+    packs: effectivePacks,
   }
 }

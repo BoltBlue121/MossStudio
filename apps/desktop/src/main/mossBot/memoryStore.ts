@@ -31,14 +31,32 @@ export const CANONICAL_TOPIC_TEMPLATE = ['## 现行规范', '', '## 适用场景
 
 /** Serializes memory writes so concurrent turns never race on atomicWrite temp files. */
 let memoryWriteChain: Promise<void> = Promise.resolve()
-let memoryRevision = 1
+let globalMemoryRevision = 1
+const projectMemoryRevisions = new Map<string, number>()
 
-export function getMemoryRevision(): number {
-  return memoryRevision
+export function getGlobalMemoryRevision(): number {
+  return globalMemoryRevision
 }
 
-function bumpMemoryRevision(): void {
-  memoryRevision += 1
+export function getProjectMemoryRevision(projectId?: string): number {
+  if (!projectId) return 0
+  return projectMemoryRevisions.get(projectId) ?? 0
+}
+
+export function getMemoryRevision(projectId?: string): number {
+  return globalMemoryRevision + getProjectMemoryRevision(projectId)
+}
+
+export function getMemoryRevisionKey(projectId?: string): string {
+  return `${globalMemoryRevision}:${projectId ?? ''}:${getProjectMemoryRevision(projectId)}`
+}
+
+function bumpMemoryRevision(scope: MossBotMemoryScope = 'global', projectId?: string): void {
+  if (scope === 'project' && projectId) {
+    projectMemoryRevisions.set(projectId, (projectMemoryRevisions.get(projectId) ?? 0) + 1)
+    return
+  }
+  globalMemoryRevision += 1
 }
 
 function withMemoryLock<T>(fn: () => Promise<T>): Promise<T> {
@@ -325,7 +343,7 @@ export function saveProjectMemorySummary(projectId: string, summary: string): Pr
   return withMemoryLock(async () => {
     const safeProject = validateMemoryProjectId(projectId)
     await writeFileAtomic(projectSummaryFile(safeProject), summary.slice(0, 4096))
-    bumpMemoryRevision()
+    bumpMemoryRevision('project', safeProject)
     return getMemoryOverview(safeProject)
   })
 }
@@ -386,7 +404,7 @@ export function saveMemoryTopic(input: {
       updatedAt: new Date().toISOString(),
     }
     await writeFileAtomic(file, JSON.stringify(topic, null, 2))
-    bumpMemoryRevision()
+    bumpMemoryRevision(scope, safeProject)
     return { topic, overview: getMemoryOverview(safeProject) }
   })
 }
@@ -401,7 +419,7 @@ export function forgetMemoryTopic(
     const safe = validateExplicitSlug(slug)
     options?.beforeWrite?.()
     rmSync(topicFile(safe, scope, safeProject), { force: true })
-    bumpMemoryRevision()
+    bumpMemoryRevision(scope, safeProject)
     return getMemoryOverview(safeProject)
   })
 }
@@ -436,7 +454,7 @@ export function appendMemoryLesson(input: {
     const next = [lesson, ...existing].slice(0, MAX_LESSONS)
     const payload = next.map((item) => JSON.stringify(item)).join('\n') + '\n'
     await writeFileAtomic(lessonsFile(scope, safeProject), payload)
-    bumpMemoryRevision()
+    bumpMemoryRevision(scope, safeProject)
     return { lesson, overview: getMemoryOverview(safeProject) }
   })
 }
@@ -480,7 +498,7 @@ export function updateMemoryLesson(
     const next = existing.map((item) => (item.id === safeId ? updated : item))
     const payload = next.map((item) => JSON.stringify(item)).join('\n') + '\n'
     await writeFileAtomic(lessonsFile(scope, safeProject), payload)
-    bumpMemoryRevision()
+    bumpMemoryRevision(scope, safeProject)
     return { lesson: updated, overview: getMemoryOverview(safeProject) }
   })
 }
@@ -499,7 +517,7 @@ export function forgetMemoryLesson(
     options?.beforeWrite?.()
     const payload = next.length ? next.map((item) => JSON.stringify(item)).join('\n') + '\n' : ''
     await writeFileAtomic(lessonsFile(scope, safeProject), payload)
-    bumpMemoryRevision()
+    bumpMemoryRevision(scope, safeProject)
     return getMemoryOverview(safeProject)
   })
 }
@@ -697,7 +715,7 @@ export function recordMemoryLessonHits(
         if (changed) {
           const payload = next.map((item) => JSON.stringify(item)).join('\n') + '\n'
           await writeFileAtomic(lessonsFile(bucket.scope, bucket.projectId), payload)
-          bumpMemoryRevision()
+          bumpMemoryRevision(bucket.scope, bucket.projectId)
           anyChanged = true
         }
       } catch {

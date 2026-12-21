@@ -62,11 +62,14 @@ export interface PersistedMossBotState {
 export interface MossBotPromptContext {
   capabilityDirectory?: string
   skillDirectory?: string
+  toolPackDirectory?: string
   permissionMode?: MossBotPermissionMode
   selfEditEnabled?: boolean
   projectId?: string
   /** When true, omit volatile memory digest from system prompt so warm sessions keep prompt cache stable. */
   omitMemoryDigest?: boolean
+  /** When true, omit ALL volatile state (permission mode, feature flags, skills, memory) so head stays byte-identical. */
+  staticHead?: boolean
 }
 
 let streamId = `mb_${randomUUID().slice(0, 8)}`
@@ -81,10 +84,14 @@ const eventLog: MossBotEventEnvelope[] = []
 let stateCache: PersistedMossBotState | null = null
 
 export function conciergePrompt(ctx: MossBotPromptContext = {}): string {
-  const digest = ctx.omitMemoryDigest ? '' : formatMemoryDigest(ctx.projectId)
-  const modeHint = PERMISSION_PROMPT_HINTS[ctx.permissionMode ?? getMossBotPermissionMode()]
-  const selfEditHint =
-    (ctx.selfEditEnabled ?? selfEditEnabled)
+  const staticHead = Boolean(ctx.staticHead)
+  const digest = staticHead || ctx.omitMemoryDigest ? '' : formatMemoryDigest(ctx.projectId)
+  const modeHint = staticHead
+    ? '当前操作许可模式、功能开关、已启用技能、记忆与工具集增量均在每轮对话尾部 `<project_sync>` 中动态同步，请严格以最新同步内容为准。'
+    : PERMISSION_PROMPT_HINTS[ctx.permissionMode ?? getMossBotPermissionMode()]
+  const selfEditHint = staticHead
+    ? '日常创作、无密码远程主机接入（只需 `ssh -p <port> user@host`）、裸 SSH 主机一键部署推理后端（先测试与查状态，再安装远端引擎、扫描/准备远端模型并切换运行位置，所有安装/下载/配置均需单次确认卡，严禁要求用户粘贴 SSH 私钥正文、私钥路径、密码、HF Token 或 API Key）与 10 项非敏感系统配置均可在主对话完成；Bot 自我迭代升级工具仅在独立「维护模式」进程中可用。'
+    : (ctx.selfEditEnabled ?? selfEditEnabled)
       ? '当前独立【维护模式】已开启：右侧已切换到维护线程，请提醒用户在维护线程进行自我修改或系统配置维护。'
       : '当前为创作主模式：可直接协助日常创作、无密码远程主机接入（只需 `ssh -p <port> user@host`）、裸 SSH 主机一键部署推理后端（先测试与查状态，再安装远端引擎、扫描/准备远端模型并切换运行位置，所有安装/下载/配置均需单次确认卡，严禁要求用户粘贴 SSH 私钥正文、私钥路径、密码、HF Token 或 API Key）与 10 项非敏感系统配置。不含 Bot 自我迭代升级工具；如需改写/归并/删除记忆、管理技能或删除自定义模板，请提示用户在聊天底部开启「维护模式」（独立 OMP 进程）。'
   return [
@@ -103,8 +110,8 @@ export function conciergePrompt(ctx: MossBotPromptContext = {}): string {
     '画板顶端有一条全局常驻书签栏，展示持久状态（算力机器、模型、记忆、技能、种类、控制台）与跨项目提醒；你可以主动查询并按需添加/更新/移除自己创建的精简提醒或状态书签（最多 8 个），不要修改或删除用户书签。',
     '按任务的主要交付目标，最多加载一个 workflow-* 技能：文生图 → workflow-t2i；参考图编辑 → workflow-i2i；漫画分镜 → workflow-manga；模型训练 → workflow-training。无需场景流程时不加载。',
     '轻操作、闲聊、查记忆、记偏好、建/改便利贴自己直接完成；多步复杂出图或系列整理可用内部后台子助手异步处理（同类课题复用同一 projectKey 保持缓存），立即回复用户无需干等。',
-    ctx.skillDirectory ?? '',
-    ctx.capabilityDirectory ?? '',
+    staticHead ? (ctx.toolPackDirectory ?? '') : (ctx.skillDirectory ?? ''),
+    staticHead ? '' : (ctx.capabilityDirectory ?? ''),
     digest,
   ]
     .filter(Boolean)
@@ -112,16 +119,19 @@ export function conciergePrompt(ctx: MossBotPromptContext = {}): string {
 }
 
 export function workerPrompt(ctx: MossBotPromptContext = {}): string {
-  const digest = ctx.omitMemoryDigest ? '' : formatMemoryDigest(ctx.projectId)
-  const modeHint = PERMISSION_PROMPT_HINTS[ctx.permissionMode ?? getMossBotPermissionMode()]
+  const staticHead = Boolean(ctx.staticHead)
+  const digest = staticHead || ctx.omitMemoryDigest ? '' : formatMemoryDigest(ctx.projectId)
+  const modeHint = staticHead
+    ? '当前操作许可模式、功能开关、已启用技能与记忆增量均在对话尾部 `<project_sync>` 中动态同步，请严格以最新同步内容为准。'
+    : PERMISSION_PROMPT_HINTS[ctx.permissionMode ?? getMossBotPermissionMode()]
   return [
     '你是 Moss Bot 的后台创作执行子助手，请将委派的多步创作、提示词润色、画板编排或生图任务一次做透，并用简洁中文总结「核心结论 / 生成与画板成果 / 下一步建议」。',
     modeHint,
     '防空转纪律：同一轮内不要用相同参数重复调用只读查询或扫描工具；未知模型/LoRA 查 1 次仍未找到时直接如实回报现状与替代选项；除非委派指令明确要求，否则绝不调用主机保存、引擎安装、模型下载或设置修改工具。常用 16px 对齐尺寸：1MP（1024×1024、1248×832、1280×720、1152×864、832×1248）；2MP 横图（1728×1152、1632×1216、1888×1056）；2MP 竖图（1152×1728、1216×1632）。',
     '按任务的主要交付目标，最多加载一个 workflow-* 技能：文生图 → workflow-t2i；参考图编辑 → workflow-i2i；漫画分镜 → workflow-manga；模型训练 → workflow-training。无需场景流程时不加载。',
     '产出的关键配方、角色/分镜自定义卡、图片和清单请整理到画板便利贴，并可使用全部已启用的 MossStudio 能力。',
-    ctx.skillDirectory ?? '',
-    ctx.capabilityDirectory ?? '',
+    staticHead ? (ctx.toolPackDirectory ?? '') : (ctx.skillDirectory ?? ''),
+    staticHead ? '' : (ctx.capabilityDirectory ?? ''),
     digest,
   ]
     .filter(Boolean)
@@ -129,14 +139,17 @@ export function workerPrompt(ctx: MossBotPromptContext = {}): string {
 }
 
 export function maintenancePrompt(ctx: MossBotPromptContext = {}): string {
-  const digest = ctx.omitMemoryDigest ? '' : formatMemoryDigest(ctx.projectId)
-  const modeHint = PERMISSION_PROMPT_HINTS[ctx.permissionMode ?? getMossBotPermissionMode()]
+  const staticHead = Boolean(ctx.staticHead)
+  const digest = staticHead || ctx.omitMemoryDigest ? '' : formatMemoryDigest(ctx.projectId)
+  const modeHint = staticHead
+    ? '当前操作许可模式、功能开关、已启用技能与记忆增量均在对话尾部 `<project_sync>` 中动态同步，请严格以最新同步内容为准。'
+    : PERMISSION_PROMPT_HINTS[ctx.permissionMode ?? getMossBotPermissionMode()]
   return [
     '你是 Moss Bot 的独立维护升级进程助手（维护模式），专用于两类工作：(A) Bot 自我迭代升级（分层记忆整理/改写/归并/删除、技能草稿审阅与升级启停、自定义模板清理、顶端书签提醒）；(B) 隔离的系统维护诊断（运行态与 GPU 诊断、模型库与磁盘空间、远程主机与 LoRA 检查、以及 10 项严格白名单的非敏感系统配置）。',
     '本进程与创作主对话进程完全隔离，不含画布创作与生图工具；所有自我升级修改、远程主机配置与系统配置修改均需通过单次确认卡批准。严禁要求用户在对话中粘贴 SSH 私钥正文、私钥路径、密码、HF Token 或 API Key；配置远端主机时只需让用户粘贴 `ssh -p <port> user@host` 指令即可，默认使用本机 SSH 密钥/agent。',
     modeHint,
-    ctx.skillDirectory ?? '',
-    ctx.capabilityDirectory ?? '',
+    staticHead ? (ctx.toolPackDirectory ?? '') : (ctx.skillDirectory ?? ''),
+    staticHead ? '' : (ctx.capabilityDirectory ?? ''),
     digest,
   ]
     .filter(Boolean)

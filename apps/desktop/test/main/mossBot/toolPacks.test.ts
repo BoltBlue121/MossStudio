@@ -1,0 +1,219 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ALL_CAPABILITY_PACKS } from '@shared/capabilities'
+import {
+  ALL_TOOL_PACK_IDS,
+  CAPABILITY_ACTION_TO_TOOL_PACK_OVERRIDE,
+  CAPABILITY_PACK_TO_TOOL_PACK,
+  EXCLUDED_CAPABILITY_PACKS,
+  NATIVE_TOOL_TO_PACK,
+  TOOL_PACK_PRESETS,
+  buildStaticToolPackDirectory,
+  inferToolPackPreset,
+  normalizeToolPacks,
+  resolveActionToolPack,
+  resolveEffectiveToolPacks,
+} from '@shared/mossBotToolPacks'
+import { createBuiltinMainDispatcher } from '@main/capabilities/builtinHandlers'
+import {
+  SELF_EDIT_TOOL_NAMES,
+  buildDynamicPolicyDigest,
+  buildMossBotTools,
+  capabilityWireName,
+  computeOmpHeadHash,
+} from '@main/mossBot/capabilityBridge'
+import { getMemoryRevisionKey, saveProjectMemorySummary } from '@main/mossBot/memoryStore'
+import { buildProjectSyncBlock } from '@main/mossBot/service'
+import { saveMossBotSkill } from '@main/mossBot/skillStore'
+import { conciergePrompt } from '@main/mossBot/stateStore'
+import { getSettings, updateSettings } from '@main/services/settings'
+
+let dataRoot = ''
+
+beforeEach(() => {
+  dataRoot = mkdtempSync(join(tmpdir(), 'mossstudio-packs-'))
+  process.env.MOSSSTUDIO_DATA_DIR = dataRoot
+  updateSettings({
+    mossBotEnabled: true,
+    externalAgentsEnabled: false,
+    remoteHostsEnabled: false,
+    workerHostsEnabled: false,
+    gbcEnabled: false,
+    trainingEnabled: false,
+    externalImageEditEnabled: false,
+  })
+})
+
+afterEach(() => {
+  delete process.env.MOSSSTUDIO_DATA_DIR
+  rmSync(dataRoot, { recursive: true, force: true })
+})
+
+describe('Moss Bot tool packs & cache-stable prefix head', () => {
+  it('maps every non-excluded capability action to exactly one tool pack and isolates maintenance tools', () => {
+    const excluded = new Set<string>(EXCLUDED_CAPABILITY_PACKS)
+    for (const pack of ALL_CAPABILITY_PACKS) {
+      if (excluded.has(pack.id)) {
+        for (const action of pack.actions) {
+          expect(resolveActionToolPack(pack.id, action.id)).toBeNull()
+        }
+        continue
+      }
+      expect(CAPABILITY_PACK_TO_TOOL_PACK[pack.id], `pack ${pack.id} must be mapped`).toBeDefined()
+      for (const action of pack.actions) {
+        const mapped = resolveActionToolPack(pack.id, action.id)
+        expect(mapped, `action ${action.id} (${pack.id}) must map to a tool pack`).not.toBeNull()
+        expect(ALL_TOOL_PACK_IDS).toContain(mapped!)
+      }
+    }
+    // Every override action must belong to an actual registered action in ALL_CAPABILITY_PACKS.
+    const allActionIds = new Set<string>(ALL_CAPABILITY_PACKS.flatMap((p) => p.actions.map((a) => a.id)))
+    for (const actionId of Object.keys(CAPABILITY_ACTION_TO_TOOL_PACK_OVERRIDE)) {
+      expect(allActionIds.has(actionId)).toBe(true)
+    }
+    // No SELF_EDIT tool may appear in any project pack.
+    for (const toolName of SELF_EDIT_TOOL_NAMES) {
+      expect(NATIVE_TOOL_TO_PACK[toolName]).toBe('maintenance')
+    }
+    // Normalization & preset round-trips.
+    expect(normalizeToolPacks(['manga'])).toEqual(['core', 'studio', 'manga'])
+    expect(inferToolPackPreset(TOOL_PACK_PRESETS.paint.packs)).toBe('paint')
+    expect(inferToolPackPreset(TOOL_PACK_PRESETS.manga.packs)).toBe('manga')
+    expect(inferToolPackPreset(TOOL_PACK_PRESETS.lab.packs)).toBe('lab')
+    expect(inferToolPackPreset(TOOL_PACK_PRESETS.full.packs)).toBe('full')
+    expect(inferToolPackPreset(['core', 'review'])).toBe('custom')
+    expect(resolveEffectiveToolPacks({ locked: ['core', 'studio'], pendingAdd: ['review'], pendingRemove: ['core'] })).toEqual([
+      'core',
+      'studio',
+      'review',
+    ])
+  })
+
+  it('keeps sorted tools, policySignature, and headHash byte-identical across permission, skill, flag, and board changes', async () => {
+    const dispatcher = createBuiltinMainDispatcher()
+    const buildHead = (opts: { perm: 'readonly' | 'plan' | 'confirm' | 'auto'; boardId: string }) => {
+      const built = buildMossBotTools({
+        dispatcher,
+        threadId: 'th_main',
+        role: 'concierge',
+        boardId: opts.boardId,
+        packs: TOOL_PACK_PRESETS.paint.packs,
+        getPermissionMode: () => opts.perm,
+        getSelfEditEnabled: () => false,
+        runInRenderer: vi.fn(async () => ({ ok: true, content: '{}' })),
+        onBoardChanged: vi.fn(),
+        onMemoryChanged: vi.fn(),
+      })
+      const names = built.tools.map((t) => t.name)
+      expect(names).toEqual([...names].sort((a, b) => a.localeCompare(b)))
+      expect(SELF_EDIT_TOOL_NAMES.size).toBeGreaterThan(0)
+      for (const forbidden of SELF_EDIT_TOOL_NAMES) {
+        expect(names).not.toContain(forbidden)
+      }
+      // Every registered native tool must be owned in NATIVE_TOOL_TO_PACK.
+      for (const name of names) {
+        if (name.startsWith('moss_bot_')) {
+          expect(NATIVE_TOOL_TO_PACK[name], `native tool ${name} missing from NATIVE_TOOL_TO_PACK`).toBeDefined()
+        }
+      }
+      const sys = conciergePrompt({
+        staticHead: true,
+        toolPackDirectory: buildStaticToolPackDirectory(built.packs),
+        permissionMode: opts.perm,
+        projectId: opts.boardId,
+      })
+      return { policySignature: built.policySignature, headHash: computeOmpHeadHash(sys, built.tools) }
+    }
+
+    const baseline = buildHead({ perm: 'auto', boardId: 'proj-a' })
+    updateSettings({ remoteHostsEnabled: true, workerHostsEnabled: true, gbcEnabled: true, trainingEnabled: true })
+    await saveMossBotSkill({ name: '临时测试技能', description: '不应影响头部哈希', content: '# body', enabled: true }, dispatcher)
+    const afterChanges = buildHead({ perm: 'readonly', boardId: 'proj-b' })
+
+    expect(afterChanges.policySignature).toBe(baseline.policySignature)
+    expect(afterChanges.headHash).toBe(baseline.headHash)
+
+    // Dynamic policy digest reflects live changes cleanly for `<policy_sync>`.
+    const policy = buildDynamicPolicyDigest(dispatcher, getSettings(), 'readonly', false)
+    expect(policy.text).toContain('只读规划')
+    expect(policy.text).toContain('临时测试技能')
+    expect(policy.text).toContain('已开启')
+  })
+
+  it('registers flagged-pack tools statically and enforces live E_FEATURE_OFF and E_PACK_DISABLED gates', async () => {
+    const dispatcher = createBuiltinMainDispatcher()
+    const disabledPacks = new Set<'compute'>()
+    const built = buildMossBotTools({
+      dispatcher,
+      threadId: 'th_main',
+      role: 'concierge',
+      getDisabledPacks: () => disabledPacks,
+      runInRenderer: vi.fn(async () => ({ ok: true, content: '{}' })),
+      onBoardChanged: vi.fn(),
+      onMemoryChanged: vi.fn(),
+    })
+    const ctx = () => ({ toolCallId: 'gate-1', signal: new AbortController().signal, sendUpdate: () => undefined })
+    const remoteList = built.tools.find((t) => t.name === capabilityWireName('remote.hosts.list'))
+    expect(remoteList).toBeDefined()
+    const offRes = (await remoteList!.execute({}, ctx())) as { content: string; isError?: boolean }
+    expect(offRes.isError).toBe(true)
+    expect(JSON.parse(offRes.content)).toMatchObject({ ok: false, code: 'E_FEATURE_OFF' })
+
+    disabledPacks.add('compute')
+    const catalogInstalled = built.tools.find((t) => t.name === capabilityWireName('models.catalog.installed'))!
+    const packOffRes = (await catalogInstalled.execute({}, ctx())) as { content: string; isError?: boolean }
+    expect(packOffRes.isError).toBe(true)
+    expect(JSON.parse(packOffRes.content)).toMatchObject({ ok: false, code: 'E_PACK_DISABLED', packId: 'compute' })
+  })
+
+  it('isolates per-project memory revisions and emits only changed <project_sync> sections', async () => {
+    const revA0 = getMemoryRevisionKey('proj_a')
+    const revB0 = getMemoryRevisionKey('proj_b')
+    await saveProjectMemorySummary('proj_a', '项目 A 摘要')
+    expect(getMemoryRevisionKey('proj_a')).not.toBe(revA0)
+    expect(getMemoryRevisionKey('proj_b')).toBe(revB0)
+
+    const first = buildProjectSyncBlock({
+      prev: { seq: 0 },
+      projectId: 'proj_a',
+      boardId: 'proj-proj_a',
+      boardTitle: '主画板',
+      policyText: 'mode: auto',
+      policySig: 'p1',
+    })
+    expect(first.changed).toBe(true)
+    expect(first.block).toContain('<project_sync rev="1">')
+    expect(first.block).toContain('<memory_sync>')
+    expect(first.block).toContain('<policy_sync>')
+    expect(first.block).toContain('<board_sync>')
+
+    // Identical state emits nothing.
+    const unchanged = buildProjectSyncBlock({
+      prev: first.nextMarkers,
+      projectId: 'proj_a',
+      boardId: 'proj-proj_a',
+      boardTitle: '主画板',
+      policyText: 'mode: auto',
+      policySig: 'p1',
+    })
+    expect(unchanged.changed).toBe(false)
+    expect(unchanged.block).toBe('')
+
+    // Changing only policy emits ONLY <policy_sync> (no redundant memory or board block).
+    const policyOnly = buildProjectSyncBlock({
+      prev: first.nextMarkers,
+      projectId: 'proj_a',
+      boardId: 'proj-proj_a',
+      boardTitle: '主画板',
+      policyText: 'mode: confirm',
+      policySig: 'p2',
+    })
+    expect(policyOnly.changed).toBe(true)
+    expect(policyOnly.block).toContain('<project_sync rev="2">')
+    expect(policyOnly.block).toContain('<policy_sync>')
+    expect(policyOnly.block).not.toContain('<memory_sync>')
+    expect(policyOnly.block).not.toContain('<board_sync>')
+  })
+})
