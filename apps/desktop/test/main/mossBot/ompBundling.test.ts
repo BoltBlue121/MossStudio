@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   bundledOmpCandidate,
@@ -102,9 +102,10 @@ describe('omp manifest and resolution', () => {
     writeFileSync(join(runtimeRoot, 'omp-v19.6.0', 'LICENSE'), 'tampered')
     const dotDotDir = join(runtimeRoot, '..cache')
     writeExec(join(dotDotDir, bin), 'dotdot-stub')
+    const joinedPath = [join(runtimeRoot, 'omp-v19.6.0'), dotDotDir, sysDir].join(delimiter)
     const poisonedEnv = {
-      PATH: `${join(runtimeRoot, 'omp-v19.6.0')};${dotDotDir};${sysDir}`,
-      Path: `${join(runtimeRoot, 'omp-v19.6.0')};${dotDotDir};${sysDir}`,
+      PATH: joinedPath,
+      Path: joinedPath,
       PATHEXT: '.EXE;.CMD',
     }
     expect(await resolveOmpLaunch(null, poisonedEnv, process.platform, opts)).toMatchObject({ source: 'bundled', displayPath: bundledPath })
