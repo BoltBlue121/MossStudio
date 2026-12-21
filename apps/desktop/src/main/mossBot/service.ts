@@ -720,8 +720,21 @@ let maintenanceLifecycleChain: Promise<boolean> = Promise.resolve(false)
  * Serialized lifecycle transition for the dedicated `th_maintenance` OMP process.
  * Terminating immediately stops the child process and clears all pending maintenance approvals.
  */
+function enqueueMaintenanceTransition<T>(fn: () => Promise<T>): Promise<T> {
+  const next = maintenanceLifecycleChain.then(fn, fn)
+  maintenanceLifecycleChain = next.then(
+    () => getMossBotSelfEditEnabled(),
+    () => getMossBotSelfEditEnabled(),
+  )
+  return next
+}
+
 export function setMossBotMaintenanceMode(enabled: boolean): Promise<boolean> {
-  const run = async (): Promise<boolean> => {
+  return enqueueMaintenanceTransition(async () => {
+    const targetStatus = enabled ? 'active' : 'off'
+    if (getMossBotSelfEditEnabled() === enabled && getMossBotMaintenanceStatus() === targetStatus) {
+      return enabled
+    }
     if (enabled) {
       const mode = getMossBotPermissionMode()
       if (mode === 'readonly' || mode === 'plan') {
@@ -738,22 +751,23 @@ export function setMossBotMaintenanceMode(enabled: boolean): Promise<boolean> {
     if (maintSlot) {
       await releaseSlot(maintSlot, '已退出维护模式，独立维护进程已关闭。')
     }
+    setMossBotMaintenanceStatus('off')
     return false
-  }
-  const next = maintenanceLifecycleChain.then(run, run)
-  maintenanceLifecycleChain = next.catch(() => false)
-  return next
+  })
 }
 
-export async function setMossBotPermissionMode(mode: MossBotPermissionMode): Promise<MossBotPermissionMode> {
-  const next = setMossBotPermissionModeState(mode)
-  if (mode === 'readonly' || mode === 'plan') {
-    const maintSlot = sessions.get(MAINTENANCE_THREAD_ID)
-    if (maintSlot) {
-      await releaseSlot(maintSlot, '权限模式已收紧，独立维护进程已自动关闭。')
+export function setMossBotPermissionMode(mode: MossBotPermissionMode): Promise<MossBotPermissionMode> {
+  return enqueueMaintenanceTransition(async () => {
+    const next = setMossBotPermissionModeState(mode)
+    if (mode === 'readonly' || mode === 'plan') {
+      const maintSlot = sessions.get(MAINTENANCE_THREAD_ID)
+      if (maintSlot) {
+        await releaseSlot(maintSlot, '权限模式已收紧，独立维护进程已自动关闭。')
+      }
+      setMossBotMaintenanceStatus('off')
     }
-  }
-  return next
+    return next
+  })
 }
 
 /** Disable or quit Moss Bot cleanly: kill every `omp` tree, flush state, and drop only `'moss-bot'` approvals. */

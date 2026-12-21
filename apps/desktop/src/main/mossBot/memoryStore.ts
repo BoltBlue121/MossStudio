@@ -46,18 +46,20 @@ export function validateMemoryProjectId(projectId: string): string {
   if (!PROJECT_ID_RE.test(clean) || WINDOWS_RESERVED_RE.test(clean)) {
     throw codedError('E_MEMORY_PROJECT_ID', '项目记忆标识无效')
   }
-  // Reject Windows case-folding collisions against existing project directories.
-  const projectsRoot = join(paths.mossBotMemory(), 'projects')
-  try {
-    const entries = readdirSync(projectsRoot)
-    const lower = clean.toLowerCase()
-    if (entries.some((entry) => entry.toLowerCase() === lower && entry !== clean)) {
-      throw codedError('E_MEMORY_PROJECT_ID', '项目记忆标识与已有目录仅大小写不同')
-    }
-  } catch (error) {
-    if ((error as { code?: string })?.code === 'E_MEMORY_PROJECT_ID') throw error
-    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-      throw codedError('E_MEMORY_READ', '读取项目记忆目录失败，已阻止继续写入')
+  // Reject case-folding collisions on case-insensitive filesystems (Windows/macOS).
+  if (process.platform === 'win32' || process.platform === 'darwin') {
+    const projectsRoot = join(paths.mossBotMemory(), 'projects')
+    try {
+      const entries = readdirSync(projectsRoot)
+      const lower = clean.toLowerCase()
+      if (entries.some((entry) => entry.toLowerCase() === lower && entry !== clean)) {
+        throw codedError('E_MEMORY_PROJECT_ID', '项目记忆标识与已有目录仅大小写不同')
+      }
+    } catch (error) {
+      if ((error as { code?: string })?.code === 'E_MEMORY_PROJECT_ID') throw error
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        throw codedError('E_MEMORY_READ', '读取项目记忆目录失败，已阻止继续写入')
+      }
     }
   }
   return clean
@@ -348,7 +350,13 @@ export function saveMemoryTopic(input: {
     try {
       const existingRaw = readFileSync(file, 'utf8')
       const parsed = JSON.parse(existingRaw) as Partial<MossBotMemoryTopic>
-      if (!parsed || typeof parsed !== 'object' || typeof parsed.slug !== 'string' || typeof parsed.title !== 'string') {
+      if (
+        !parsed ||
+        typeof parsed !== 'object' ||
+        parsed.slug !== slug ||
+        typeof parsed.title !== 'string' ||
+        typeof parsed.content !== 'string'
+      ) {
         throw codedError('E_MEMORY_CORRUPT', '原有记忆主题文件结构无效，已停止覆盖')
       }
     } catch (error) {
