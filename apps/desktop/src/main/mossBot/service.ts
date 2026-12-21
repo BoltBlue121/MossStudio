@@ -25,7 +25,7 @@ import { getSettings } from '../services/settings'
 import { listBookmarks } from './bookmarkStore'
 import { listBoards, upsertStickyCard } from './boardStore'
 import { buildMossBotTools } from './capabilityBridge'
-import { getMemoryOverview, tryParseProjectIdFromBoardId } from './memoryStore'
+import { formatMemoryDigest, getMemoryOverview, getMemoryRevision, tryParseProjectIdFromBoardId } from './memoryStore'
 import { listMossBotSkills } from './skillStore'
 import { listStickyTemplates } from './templateStore'
 import {
@@ -240,7 +240,19 @@ interface SessionSlot {
   lastActiveAt: number
   idleTimer: ReturnType<typeof setTimeout> | null
   lastTurnBoardId?: string
+  lastMemoryRevision: number
+  lastMemoryProjectId?: string
   activeTurn: ActiveTurn | null
+}
+
+/**
+ * Compact `<memory_sync>` block injected into a turn prompt only when memory or
+ * active project changed, keeping `--append-system-prompt` 100% cache-stable.
+ */
+export function buildMemorySyncBlock(projectId?: string): string {
+  const digest = formatMemoryDigest(projectId).trim()
+  if (!digest) return ''
+  return `<memory_sync>\n${digest}\n</memory_sync>`
 }
 
 let lifecycleGen = 0
@@ -517,6 +529,7 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
     settled: false,
     lastActiveAt: Date.now(),
     idleTimer: null,
+    lastMemoryRevision: 0,
     activeTurn: null,
   }
   const canReuse = existing && existing.client?.alive && existing.settled && existing.generation === gen
@@ -580,6 +593,14 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
         const slot = sessions.get(thread.id)
         slot?.activeTurn?.refs.push({ kind: 'sticky', id: card.id, title: card.title, subtitle: card.summary })
       },
+      onMemoryRecalled: (callId, titles) => {
+        const turn = sessions.get(thread.id)?.activeTurn
+        const step = turn?.tools.find((s) => s.id === callId)
+        if (!step || !titles.length) return
+        const preview = titles.slice(0, 2).join('、')
+        step.summary = `命中 ${titles.length} 条：${preview}${titles.length > 2 ? ' 等' : ''}`
+        pushMossBotEvent({ kind: 'tool-step', threadId: thread.id, messageId: turn!.messageId, step: { ...step } })
+      },
       dispatchWorker: thread.role === 'concierge' ? dispatchWorkerTask : undefined,
       readWorkerStatus: thread.role === 'concierge' ? readWorkersSummary : undefined,
     })
@@ -617,6 +638,7 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
       permissionMode: getMossBotPermissionMode(),
       selfEditEnabled: getMossBotSelfEditEnabled(),
       projectId: tryParseProjectIdFromBoardId(boardId ?? listBoards().activeBoardId),
+      omitMemoryDigest: true,
     }
     const rpcArgs = buildOmpRpcArgs({
       providerKey: dirs.providerKey,
@@ -713,6 +735,12 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
     if (lifecycleGen !== gen || getSettings().mossBotEnabled !== true || sessions.get(thread.id) !== placeholderSlot) {
       await releaseSlot(placeholderSlot)
       throw codedError('E_FEATURE_OFF', 'Moss Bot 已关闭或已重置')
+    }
+    const latestThinking = getMossBotThinkingLevel()
+    if (latestThinking !== thinkingLevel) {
+      await client.setThinkingLevel(latestThinking).catch((error: unknown) => {
+        console.warn(`[moss-bot] failed to reconcile thinking level after startup on ${thread.id}`, error)
+      })
     }
     placeholderSlot.settled = true
     return placeholderSlot
@@ -960,7 +988,15 @@ async function startTurn(
   slot.activeTurn = turn
 
   try {
-    const ompPrompt = buildOmpPromptWithContext(input.message, input.contextRefs)
+    const turnProjectId = tryParseProjectIdFromBoardId(turnBoardId)
+    const curMemRev = getMemoryRevision()
+    let ompPrompt = buildOmpPromptWithContext(input.message, input.contextRefs)
+    if (slot.lastMemoryRevision !== curMemRev || slot.lastMemoryProjectId !== turnProjectId) {
+      const syncBlock = buildMemorySyncBlock(turnProjectId)
+      if (syncBlock) ompPrompt = `${syncBlock}\n\n${ompPrompt}`
+      slot.lastMemoryRevision = curMemRev
+      slot.lastMemoryProjectId = turnProjectId
+    }
     turn.promptId = await slot.client.prompt(ompPrompt, { images })
   } catch (error) {
     const rawMsg = error instanceof Error ? error.message : String(error)

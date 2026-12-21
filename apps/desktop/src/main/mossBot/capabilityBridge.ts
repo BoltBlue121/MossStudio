@@ -594,6 +594,7 @@ export interface MossBotToolBridgeOptions {
   onSkillsChanged?: (skills: MossBotSkill[]) => void
   onBookmarksChanged?: (bookmarks: MossBotBookmarksState) => void
   onStickyLinked?: (card: MossBotStickyCard) => void
+  onMemoryRecalled?: (callId: string, titles: string[]) => void
   dispatchWorker?: (input: { projectKey: string; title: string; prompt: string }) => Promise<Record<string, unknown>>
   readWorkerStatus?: (threadId?: string) => Record<string, unknown>
 }
@@ -1425,13 +1426,19 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
       execute: (args, ctx) => {
         assertNotAborted(ctx.signal)
         const parsed = nativeMemoryRecallSchema.parse(args)
-        return JSON.stringify({
-          matches: recallMemory(parsed.query, {
-            projectId: getActiveProjectId(),
-            scope: parsed.scope,
-            includeArchived: parsed.includeArchived,
-          }),
+        const matches = recallMemory(parsed.query, {
+          projectId: getActiveProjectId(),
+          scope: parsed.scope,
+          includeArchived: parsed.includeArchived,
+          trackHits: true,
         })
+        if (matches.length) {
+          options.onMemoryRecalled?.(
+            ctx.toolCallId,
+            matches.map((m) => m.title),
+          )
+        }
+        return JSON.stringify({ matches })
       },
     },
     {

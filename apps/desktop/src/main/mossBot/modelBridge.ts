@@ -296,17 +296,21 @@ function normalizeBaseUrl(kind: AiProviderKind, rawUrl: string): string {
   return trimmed
 }
 
-const REASONING_MODEL_RE = /deepseek|reasoner|\bo[134]\b|\br1\b|thinking|claude-3-7|claude-4|gemini-2\.5|gemini-3/i
+const REASONING_MODEL_RE =
+  /deepseek|reasoner|\bo[134](?:[-_.]|$)|\br1\b|gpt-5|gpt5|qwen3|qwq|thinking|claude-3-7|claude-4|gemini-2\.5|gemini-3|glm-4\.5|kimi-k2|minimax-m2|grok-[34]/i
 
 function isDeepSeekModel(baseUrl: string, model: string): boolean {
   return /deepseek/i.test(baseUrl) || /^deepseek/i.test(model)
 }
 
-function modelSupportsReasoning(kind: AiProviderKind, baseUrl: string, model: string, thinkingLevel?: MossBotThinkingLevel): boolean {
+/**
+ * Determine model reasoning capability strictly from provider/model identity (independent of
+ * initial `thinkingLevel`) so live `set_thinking_level` hot-switches `off -> high` safely.
+ */
+function modelSupportsReasoning(kind: AiProviderKind, baseUrl: string, model: string): boolean {
   if (isDeepSeekModel(baseUrl, model)) return true
   if (kind === 'anthropic' || kind === 'gemini') return true
-  if (REASONING_MODEL_RE.test(model)) return true
-  return thinkingLevel !== undefined && thinkingLevel !== 'off'
+  return REASONING_MODEL_RE.test(model)
 }
 
 function yamlString(value: string): string {
@@ -319,12 +323,12 @@ function yamlString(value: string): string {
  */
 export function renderOmpModelsYml(
   provider: Pick<AiProviderInfo, 'kind' | 'baseUrl' | 'model' | 'name' | 'noImageInput'>,
-  thinkingLevel?: MossBotThinkingLevel,
+  _thinkingLevel?: MossBotThinkingLevel,
 ): string {
   const api = ompApiFor(provider.kind)
   const baseUrl = normalizeBaseUrl(provider.kind, provider.baseUrl)
   const deepseek = provider.kind === 'openai' && isDeepSeekModel(baseUrl, provider.model)
-  const reasoning = modelSupportsReasoning(provider.kind, baseUrl, provider.model, thinkingLevel)
+  const reasoning = modelSupportsReasoning(provider.kind, baseUrl, provider.model)
   const supportsVision = !provider.noImageInput && provider.kind !== 'ollama'
   const lines = [
     'providers:',

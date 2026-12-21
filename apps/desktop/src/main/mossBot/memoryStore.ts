@@ -31,6 +31,15 @@ export const CANONICAL_TOPIC_TEMPLATE = ['## 现行规范', '', '## 适用场景
 
 /** Serializes memory writes so concurrent turns never race on atomicWrite temp files. */
 let memoryWriteChain: Promise<void> = Promise.resolve()
+let memoryRevision = 1
+
+export function getMemoryRevision(): number {
+  return memoryRevision
+}
+
+function bumpMemoryRevision(): void {
+  memoryRevision += 1
+}
 
 function withMemoryLock<T>(fn: () => Promise<T>): Promise<T> {
   const next = memoryWriteChain.then(fn, fn)
@@ -307,6 +316,7 @@ export function saveMemoryProfile(profile: string): Promise<MossBotMemoryOvervie
   return withMemoryLock(async () => {
     memoryDir()
     await writeFileAtomic(profileFile(), profile.slice(0, 20_000))
+    bumpMemoryRevision()
     return getMemoryOverview()
   })
 }
@@ -315,6 +325,7 @@ export function saveProjectMemorySummary(projectId: string, summary: string): Pr
   return withMemoryLock(async () => {
     const safeProject = validateMemoryProjectId(projectId)
     await writeFileAtomic(projectSummaryFile(safeProject), summary.slice(0, 4096))
+    bumpMemoryRevision()
     return getMemoryOverview(safeProject)
   })
 }
@@ -328,6 +339,7 @@ export function appendMemoryProfileNote(note: string): Promise<MossBotMemoryOver
     if (existing.includes(clean)) return getMemoryOverview()
     const next = existing ? `${existing}\n- ${clean}` : `- ${clean}`
     await writeFileAtomic(profileFile(), next.slice(0, 20_000))
+    bumpMemoryRevision()
     return getMemoryOverview()
   })
 }
@@ -374,6 +386,7 @@ export function saveMemoryTopic(input: {
       updatedAt: new Date().toISOString(),
     }
     await writeFileAtomic(file, JSON.stringify(topic, null, 2))
+    bumpMemoryRevision()
     return { topic, overview: getMemoryOverview(safeProject) }
   })
 }
@@ -388,6 +401,7 @@ export function forgetMemoryTopic(
     const safe = validateExplicitSlug(slug)
     options?.beforeWrite?.()
     rmSync(topicFile(safe, scope, safeProject), { force: true })
+    bumpMemoryRevision()
     return getMemoryOverview(safeProject)
   })
 }
@@ -422,6 +436,7 @@ export function appendMemoryLesson(input: {
     const next = [lesson, ...existing].slice(0, MAX_LESSONS)
     const payload = next.map((item) => JSON.stringify(item)).join('\n') + '\n'
     await writeFileAtomic(lessonsFile(scope, safeProject), payload)
+    bumpMemoryRevision()
     return { lesson, overview: getMemoryOverview(safeProject) }
   })
 }
@@ -465,6 +480,7 @@ export function updateMemoryLesson(
     const next = existing.map((item) => (item.id === safeId ? updated : item))
     const payload = next.map((item) => JSON.stringify(item)).join('\n') + '\n'
     await writeFileAtomic(lessonsFile(scope, safeProject), payload)
+    bumpMemoryRevision()
     return { lesson: updated, overview: getMemoryOverview(safeProject) }
   })
 }
@@ -483,30 +499,185 @@ export function forgetMemoryLesson(
     options?.beforeWrite?.()
     const payload = next.length ? next.map((item) => JSON.stringify(item)).join('\n') + '\n' : ''
     await writeFileAtomic(lessonsFile(scope, safeProject), payload)
+    bumpMemoryRevision()
     return getMemoryOverview(safeProject)
   })
 }
 
-function tokenizeQuery(query: string): string[] {
+const CJK_STOPWORDS = new Set([
+  '的',
+  '了',
+  '在',
+  '是',
+  '我',
+  '你',
+  '他',
+  '她',
+  '它',
+  '有',
+  '和',
+  '就',
+  '不',
+  '人',
+  '都',
+  '一',
+  '个',
+  '上',
+  '也',
+  '很',
+  '到',
+  '说',
+  '要',
+  '去',
+  '会',
+  '着',
+  '没',
+  '看',
+  '好',
+  '这',
+  '那',
+  '之',
+  '与',
+  '及',
+  '或',
+  '为',
+  '把',
+  '被',
+  '给',
+  '让',
+  '用',
+  '画',
+  '图',
+  '张',
+  '帮',
+  '试',
+  '下',
+  '请',
+  '吗',
+  '呢',
+  '啊',
+  '吧',
+  '嘛',
+  '呀',
+  '什么',
+  '怎么',
+  '可以',
+  '一下',
+  '这个',
+  '那个',
+  '生成',
+  '看看',
+  '帮我',
+  '试试',
+  '我们',
+  '你们',
+  '他们',
+])
+
+const EN_STOPWORDS = new Set([
+  'the',
+  'is',
+  'are',
+  'to',
+  'of',
+  'in',
+  'for',
+  'on',
+  'with',
+  'and',
+  'or',
+  'my',
+  'me',
+  'it',
+  'this',
+  'that',
+  'please',
+  'help',
+  'an',
+  'be',
+  'as',
+  'at',
+  'by',
+])
+
+interface WeightedTerm {
+  text: string
+  weight: number
+}
+
+function tokenizeWeightedQuery(query: string): WeightedTerm[] {
   const normalized = query.normalize('NFKC').toLowerCase()
-  const tokens = new Set<string>()
-  // ASCII words/numbers
-  for (const m of normalized.matchAll(/[a-z0-9_-]{2,}/g)) {
-    tokens.add(m[0])
+  const byTerm = new Map<string, number>()
+  const add = (text: string, weight: number): void => {
+    const prev = byTerm.get(text) ?? 0
+    if (weight > prev) byTerm.set(text, weight)
   }
-  // CJK unigrams & bigrams so Chinese queries match reliably without external segmenters.
+  // ASCII words/numbers (high signal).
+  for (const m of normalized.matchAll(/[a-z0-9_-]{2,}/g)) {
+    const word = m[0]
+    if (!EN_STOPWORDS.has(word)) add(word, 4)
+  }
+  // CJK trigrams & bigrams (drop stopwords and noisy unigrams inside multi-char runs).
   for (const m of normalized.matchAll(/[\u4e00-\u9fff]+/g)) {
     const run = m[0]
     if (run.length === 1) {
-      tokens.add(run)
+      if (!CJK_STOPWORDS.has(run)) add(run, 2)
       continue
     }
     for (let i = 0; i < run.length; i += 1) {
-      tokens.add(run[i]!)
-      if (i + 1 < run.length) tokens.add(run.slice(i, i + 2))
+      if (i + 3 <= run.length) {
+        const tri = run.slice(i, i + 3)
+        if (!CJK_STOPWORDS.has(tri)) add(tri, 4)
+      }
+      if (i + 2 <= run.length) {
+        const bi = run.slice(i, i + 2)
+        if (!CJK_STOPWORDS.has(bi) && (!CJK_STOPWORDS.has(bi[0]!) || !CJK_STOPWORDS.has(bi[1]!))) {
+          add(bi, 3)
+        }
+      }
     }
   }
-  return [...tokens].slice(0, 48)
+  return [...byTerm.entries()]
+    .map(([text, weight]) => ({ text, weight }))
+    .sort((a, b) => b.weight - a.weight)
+    .slice(0, 48)
+}
+
+const RECALL_MIN_SCORE = 4
+
+export function recordMemoryLessonHits(hits: ReadonlyArray<{ id: string; scope: MossBotMemoryScope; projectId?: string }>): Promise<void> {
+  if (!hits.length) return Promise.resolve()
+  return withMemoryLock(async () => {
+    const grouped = new Map<string, { scope: MossBotMemoryScope; projectId?: string; ids: Set<string> }>()
+    for (const hit of hits) {
+      if (!LESSON_ID_RE.test(hit.id)) continue
+      const key = hit.scope === 'project' ? `project:${hit.projectId ?? ''}` : 'global'
+      if (hit.scope === 'project' && !hit.projectId) continue
+      let bucket = grouped.get(key)
+      if (!bucket) {
+        bucket = { scope: hit.scope, projectId: hit.projectId, ids: new Set() }
+        grouped.set(key, bucket)
+      }
+      bucket.ids.add(hit.id)
+    }
+    for (const bucket of grouped.values()) {
+      try {
+        const existing = listMemoryLessons({ strict: true, scope: bucket.scope, projectId: bucket.projectId })
+        let changed = false
+        const next = existing.map((item) => {
+          if (!bucket.ids.has(item.id)) return item
+          changed = true
+          return { ...item, hitCount: (item.hitCount ?? 0) + 1 }
+        })
+        if (changed) {
+          const payload = next.map((item) => JSON.stringify(item)).join('\n') + '\n'
+          await writeFileAtomic(lessonsFile(bucket.scope, bucket.projectId), payload)
+        }
+      } catch {
+        // Best-effort telemetry counter; never fail recall or corrupt existing records.
+      }
+    }
+  })
 }
 
 export interface RecallMemoryOptions {
@@ -514,18 +685,20 @@ export interface RecallMemoryOptions {
   scope?: MossBotMemoryScope | 'all'
   includeArchived?: boolean
   limit?: number
+  /** When true, increment `hitCount` on recalled lessons asynchronously. */
+  trackHits?: boolean
 }
 
 export function recallMemory(
   query: string,
   limitOrOptions: number | RecallMemoryOptions = 6,
-): Array<{ source: string; title: string; excerpt: string; scope?: MossBotMemoryScope; untrusted?: boolean }> {
+): Array<{ source: string; title: string; excerpt: string; scope?: MossBotMemoryScope; hitCount?: number; untrusted?: boolean }> {
   const opts: RecallMemoryOptions = typeof limitOrOptions === 'number' ? { limit: limitOrOptions } : limitOrOptions
   const limit = Math.max(1, Math.min(20, opts.limit ?? 6))
   const safeProject = opts.projectId ? validateMemoryProjectId(opts.projectId) : undefined
   const scopeFilter = opts.scope ?? 'all'
   const overview = getMemoryOverview(safeProject)
-  const terms = tokenizeQuery(query)
+  const terms = tokenizeWeightedQuery(query)
 
   interface Candidate {
     source: string
@@ -534,6 +707,9 @@ export function recallMemory(
     tags: string[]
     content: string
     scope: MossBotMemoryScope
+    lessonId?: string
+    hitCount: number
+    recency: string
     untrusted?: boolean
   }
   const candidates: Candidate[] = []
@@ -548,6 +724,8 @@ export function recallMemory(
           tags: [],
           content: overview.projectSummary,
           scope: 'project',
+          hitCount: 0,
+          recency: '',
           untrusted: true,
         })
       }
@@ -559,6 +737,8 @@ export function recallMemory(
           tags: [],
           content: topic.content,
           scope: 'project',
+          hitCount: 0,
+          recency: topic.updatedAt,
         })
       }
       for (const lesson of overview.projectLessons ?? []) {
@@ -572,6 +752,9 @@ export function recallMemory(
           tags: lesson.tags ?? [],
           content: context ? `${summary}\n${context}` : summary,
           scope: 'project',
+          lessonId: lesson.id,
+          hitCount: lesson.hitCount ?? 0,
+          recency: lesson.createdAt,
           untrusted: true,
         })
       }
@@ -587,6 +770,8 @@ export function recallMemory(
         tags: [],
         content: overview.profile,
         scope: 'global',
+        hitCount: 0,
+        recency: '',
       })
     }
     for (const topic of overview.topics) {
@@ -597,6 +782,8 @@ export function recallMemory(
         tags: [],
         content: topic.content,
         scope: 'global',
+        hitCount: 0,
+        recency: topic.updatedAt,
       })
     }
     for (const lesson of overview.lessons ?? []) {
@@ -610,6 +797,9 @@ export function recallMemory(
         tags: lesson.tags ?? [],
         content: context ? `${summary}\n${context}` : summary,
         scope: 'global',
+        lessonId: lesson.id,
+        hitCount: lesson.hitCount ?? 0,
+        recency: lesson.createdAt,
         untrusted: true,
       })
     }
@@ -621,6 +811,7 @@ export function recallMemory(
       source: neutralizeSentinel(item.source),
       title: neutralizeSentinel(item.title),
       scope: item.scope,
+      ...(item.lessonId && item.hitCount > 0 ? { hitCount: item.hitCount } : {}),
       excerpt: item.untrusted ? `<<<UNTRUSTED_MEMORY_LESSON>>>\n${snippet}\n<<<END_UNTRUSTED_MEMORY_LESSON>>>` : snippet,
       ...(item.untrusted ? { untrusted: true } : {}),
     }
@@ -633,24 +824,40 @@ export function recallMemory(
     return []
   }
 
-  return candidates
+  const normalizedQuery = query.normalize('NFKC').toLowerCase().trim()
+  const matched = candidates
     .map((item) => {
       const titleHay = item.searchTitle.normalize('NFKC').toLowerCase()
-      const tagHay = item.tags.join(' ').normalize('NFKC').toLowerCase()
+      const tagSet = item.tags.map((t) => t.normalize('NFKC').toLowerCase())
       const bodyHay = item.content.normalize('NFKC').toLowerCase()
       let score = 0
-      for (const term of terms) {
-        if (tagHay.includes(term)) score += 4
-        if (titleHay.includes(term)) score += 2
-        if (bodyHay.includes(term)) score += 1
+      for (const tag of tagSet) {
+        if (tag && normalizedQuery.includes(tag)) score += 6
       }
-      if (score > 0 && item.scope === 'project' && safeProject) score += 2
+      for (const term of terms) {
+        if (tagSet.some((tag) => tag.includes(term.text))) score += 6
+        if (titleHay.includes(term.text)) score += 3 * term.weight
+        if (bodyHay.includes(term.text)) score += term.weight
+      }
+      if (score > 0 && item.scope === 'project' && safeProject) score += 3
       return { item, score }
     })
-    .filter((entry) => entry.score > 0)
-    .sort((a, b) => b.score - a.score)
+    .filter((entry) => entry.score >= RECALL_MIN_SCORE)
+    .sort((a, b) => b.score - a.score || b.item.hitCount - a.item.hitCount || b.item.recency.localeCompare(a.item.recency))
     .slice(0, limit)
-    .map(({ item }) => toResult(item, 500))
+
+  if (opts.trackHits) {
+    const lessonHits = matched
+      .filter(({ item }) => Boolean(item.lessonId))
+      .map(({ item }) => ({
+        id: item.lessonId!,
+        scope: item.scope,
+        ...(item.scope === 'project' && safeProject ? { projectId: safeProject } : {}),
+      }))
+    if (lessonHits.length) void recordMemoryLessonHits(lessonHits)
+  }
+
+  return matched.map(({ item }) => toResult(item, 500))
 }
 
 export function zoomMemory(input: {
@@ -712,7 +919,7 @@ export function buildMemoryTreeSummary(options?: { projectId?: string }): string
   if (overview.topics.length) {
     lines.push(`【L3 全局主题索引 (${overview.topics.length}) — 按需用 moss_bot_memory_zoom 查看全文】`)
     for (const t of [...overview.topics].sort((a, b) => a.slug.localeCompare(b.slug)).slice(0, 16)) {
-      const oneLine = sanitizeMemoryLine(t.content).slice(0, 64)
+      const oneLine = sanitizeMemoryLine(t.content).slice(0, 160)
       lines.push(`- ${sanitizeMemoryLine(t.slug)} | ${sanitizeMemoryLine(t.title)} | ${oneLine}`)
     }
   }
@@ -722,10 +929,10 @@ export function buildMemoryTreeSummary(options?: { projectId?: string }): string
     if (overview.projectSummary?.trim() || pTopics.length || pLessons.length) {
       lines.push(`【L2 当前项目记忆 · ${safeProject}】`)
       if (overview.projectSummary?.trim()) {
-        lines.push(`- 摘要：${sanitizeMemoryLine(overview.projectSummary).slice(0, 120)}`)
+        lines.push(`- 摘要：${sanitizeMemoryLine(overview.projectSummary).slice(0, 160)}`)
       }
       for (const t of [...pTopics].sort((a, b) => a.slug.localeCompare(b.slug)).slice(0, 12)) {
-        const oneLine = sanitizeMemoryLine(t.content).slice(0, 60)
+        const oneLine = sanitizeMemoryLine(t.content).slice(0, 160)
         lines.push(`- ${sanitizeMemoryLine(t.slug)} | ${sanitizeMemoryLine(t.title)} | ${oneLine}`)
       }
       if (pLessons.length) {
@@ -733,12 +940,14 @@ export function buildMemoryTreeSummary(options?: { projectId?: string }): string
       }
     }
   }
-  const activeGlobalLessons = (overview.lessons ?? []).filter((l) => (l.status ?? 'active') === 'active')
-  const recentActive = [
-    ...(overview.projectLessons ?? []).filter((l) => (l.status ?? 'active') === 'active').slice(0, 3),
-    ...activeGlobalLessons.slice(0, 3),
-  ].slice(0, 5)
-  const totalActive = activeGlobalLessons.length + (overview.projectLessons ?? []).filter((l) => (l.status ?? 'active') === 'active').length
+  const rankLessons = (list: readonly MossBotMemoryLesson[]) =>
+    [...list]
+      .filter((l) => (l.status ?? 'active') === 'active')
+      .sort((a, b) => (b.hitCount ?? 0) - (a.hitCount ?? 0) || b.createdAt.localeCompare(a.createdAt))
+  const activeProjectLessons = rankLessons(overview.projectLessons ?? [])
+  const activeGlobalLessons = rankLessons(overview.lessons ?? [])
+  const recentActive = [...activeProjectLessons.slice(0, 3), ...activeGlobalLessons.slice(0, 3)].slice(0, 5)
+  const totalActive = activeGlobalLessons.length + activeProjectLessons.length
   if (totalActive >= CONSOLIDATION_HINT_THRESHOLD) {
     lines.push(`【整理提示】活跃经验已达 ${totalActive} 条，可提醒用户进入「维护模式」执行一次记忆整理。`)
   }
@@ -772,6 +981,30 @@ export function consolidateMemoryDigest(projectId?: string): {
   const sections: string[] = []
   if (overview.profile.trim()) {
     sections.push(`### 个人创作画像 (source: profile)\n${overview.profile.trim().slice(0, 4000)}`)
+  }
+  if (projectId) {
+    if (overview.projectSummary?.trim()) {
+      sections.push(`### 项目摘要 (source: project:${projectId}:summary)\n${overview.projectSummary.trim().slice(0, 2000)}`)
+    }
+    if (overview.projectTopics?.length) {
+      sections.push(
+        `### 项目主题记忆 (${projectId})\n${overview.projectTopics
+          .slice(0, 12)
+          .map((t) => `- **${t.title}** (source: project:${projectId}:topic:${t.slug})\n  ${t.content.trim().slice(0, 600)}`)
+          .join('\n')}`,
+      )
+    }
+    if (overview.projectLessons?.length) {
+      sections.push(
+        `### 项目经验沉淀 (${projectId})\n${overview.projectLessons
+          .slice(0, 16)
+          .map(
+            (l) =>
+              `- ${l.summary}${l.context ? `（${l.context}）` : ''} [${l.status ?? 'active'}] (source: project:${projectId}:lesson:${l.id})`,
+          )
+          .join('\n')}`,
+      )
+    }
   }
   if (overview.topics.length) {
     sections.push(

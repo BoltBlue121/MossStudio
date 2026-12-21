@@ -65,6 +65,8 @@ export interface MossBotPromptContext {
   permissionMode?: MossBotPermissionMode
   selfEditEnabled?: boolean
   projectId?: string
+  /** When true, omit volatile memory digest from system prompt so warm sessions keep prompt cache stable. */
+  omitMemoryDigest?: boolean
 }
 
 let streamId = `mb_${randomUUID().slice(0, 8)}`
@@ -79,7 +81,7 @@ const eventLog: MossBotEventEnvelope[] = []
 let stateCache: PersistedMossBotState | null = null
 
 export function conciergePrompt(ctx: MossBotPromptContext = {}): string {
-  const digest = formatMemoryDigest(ctx.projectId)
+  const digest = ctx.omitMemoryDigest ? '' : formatMemoryDigest(ctx.projectId)
   const modeHint = PERMISSION_PROMPT_HINTS[ctx.permissionMode ?? getMossBotPermissionMode()]
   const selfEditHint =
     (ctx.selfEditEnabled ?? selfEditEnabled)
@@ -110,7 +112,7 @@ export function conciergePrompt(ctx: MossBotPromptContext = {}): string {
 }
 
 export function workerPrompt(ctx: MossBotPromptContext = {}): string {
-  const digest = formatMemoryDigest(ctx.projectId)
+  const digest = ctx.omitMemoryDigest ? '' : formatMemoryDigest(ctx.projectId)
   const modeHint = PERMISSION_PROMPT_HINTS[ctx.permissionMode ?? getMossBotPermissionMode()]
   return [
     '你是 Moss Bot 的后台创作执行子助手，请将委派的多步创作、提示词润色、画板编排或生图任务一次做透，并用简洁中文总结「核心结论 / 生成与画板成果 / 下一步建议」。',
@@ -127,7 +129,7 @@ export function workerPrompt(ctx: MossBotPromptContext = {}): string {
 }
 
 export function maintenancePrompt(ctx: MossBotPromptContext = {}): string {
-  const digest = formatMemoryDigest(ctx.projectId)
+  const digest = ctx.omitMemoryDigest ? '' : formatMemoryDigest(ctx.projectId)
   const modeHint = PERMISSION_PROMPT_HINTS[ctx.permissionMode ?? getMossBotPermissionMode()]
   return [
     '你是 Moss Bot 的独立维护升级进程助手（维护模式），专用于两类工作：(A) Bot 自我迭代升级（分层记忆整理/改写/归并/删除、技能草稿审阅与升级启停、自定义模板清理、顶端书签提醒）；(B) 隔离的系统维护诊断（运行态与 GPU 诊断、模型库与磁盘空间、远程主机与 LoRA 检查、以及 10 项严格白名单的非敏感系统配置）。',

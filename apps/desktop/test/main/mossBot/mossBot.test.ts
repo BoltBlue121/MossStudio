@@ -62,7 +62,9 @@ import {
   forgetMemoryLesson,
   forgetMemoryTopic,
   getMemoryOverview,
+  getMemoryRevision,
   recallMemory,
+  recordMemoryLessonHits,
   saveMemoryProfile,
   saveMemoryTopic,
   saveProjectMemorySummary,
@@ -71,6 +73,7 @@ import {
   zoomMemory,
 } from '@main/mossBot/memoryStore'
 import {
+  buildMemorySyncBlock,
   buildOmpPromptWithContext,
   computeCacheHitRate,
   createTextDeltaFilter,
@@ -1869,10 +1872,16 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     ).toContain('reasoning: true')
     expect(
       renderOmpModelsYml(
+        { kind: 'openai', name: 'OpenAI', baseUrl: 'https://api.example.com/v1', model: 'gpt-5', noImageInput: false },
+        'off',
+      ),
+    ).toContain('reasoning: true')
+    expect(
+      renderOmpModelsYml(
         { kind: 'openai', name: 'Plain', baseUrl: 'https://api.example.com/v1', model: 'gpt-4o-mini', noImageInput: false },
         'medium',
       ),
-    ).toContain('reasoning: true')
+    ).toContain('reasoning: false')
     expect(computeCacheHitRate({ input: 2000, cacheRead: 8000, cacheWrite: 0 })).toBeCloseTo(0.8)
     expect(computeCacheHitRate({ input: 0, cacheRead: 0, cacheWrite: 0 })).toBeNull()
 
@@ -1892,5 +1901,53 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     expect(wrapped).toContain('请结合以下引用的上下文回复或处理。')
     expect(wrapped).toContain('&lt;/attached_context&gt;')
     expect(wrapped.match(/<\/attached_context>/g)).toHaveLength(1)
+  })
+
+  it('scores memory recall without CJK stopword noise, tracks hitCount, preserves 160-char summaries, and syncs L2 deltas', async () => {
+    const revBefore = getMemoryRevision()
+    const { lesson: neonLesson } = await appendMemoryLesson({
+      summary: '雨夜霓虹街景用青紫反光搭配暖黄灯箱',
+      context: '赛博朋克街道构图',
+      tags: ['cyberpunk', '雨夜霓虹'],
+    })
+    const { lesson: hotLesson } = await appendMemoryLesson({
+      summary: '海边日落逆光人物保留发丝金边高光',
+      context: '海滩黄昏',
+      tags: ['sunset', '海边日落'],
+    })
+    expect(getMemoryRevision()).toBeGreaterThan(revBefore)
+
+    // Unrelated CJK prompt packed with stopwords must produce zero false positives.
+    expect(recallMemory('帮我用这个画一张图试试看')).toEqual([])
+
+    // Relevant tag/bigram query returns the exact lesson and tracks hitCount atomically.
+    const hits = recallMemory('帮我画一张赛博朋克雨夜霓虹街道', { trackHits: true })
+    expect(hits.some((m) => m.source === `lesson:${neonLesson.id}`)).toBe(true)
+    await recordMemoryLessonHits([{ id: hotLesson.id, scope: 'global' }])
+    await recordMemoryLessonHits([{ id: hotLesson.id, scope: 'global' }])
+    await recordMemoryLessonHits([{ id: hotLesson.id, scope: 'global' }])
+
+    await vi.waitFor(() => {
+      const updated = getMemoryOverview().lessons?.find((l) => l.id === neonLesson.id)
+      expect(updated?.hitCount ?? 0).toBeGreaterThanOrEqual(1)
+    })
+
+    // Higher hitCount lesson ranks ahead in buildMemoryTreeSummary, and topic preview keeps > 64 chars.
+    const longTopic = '主体为银发少女站在灯塔栏杆旁，'.repeat(8)
+    await saveMemoryTopic({ title: '灯塔长锚点', content: longTopic, scope: 'project', projectId: 'proj_sync' })
+    await saveProjectMemorySummary('proj_sync', '雨夜灯塔短片项目')
+    const tree = buildMemoryTreeSummary({ projectId: 'proj_sync' })
+    expect(tree.indexOf(hotLesson.summary)).toBeLessThan(tree.indexOf(neonLesson.summary))
+    expect(tree).toContain('主体为银发少女站在灯塔栏杆旁，'.repeat(6))
+
+    // consolidateMemoryDigest includes L2 project summary & topics.
+    const consolidated = consolidateMemoryDigest('proj_sync')
+    expect(consolidated.digest).toContain('雨夜灯塔短片项目')
+    expect(consolidated.digest).toContain('灯塔长锚点')
+
+    // Cache-stable system prompt omits volatile memory digest; sync block wraps it cleanly.
+    expect(conciergePrompt({ omitMemoryDigest: true, projectId: 'proj_sync' })).not.toContain('雨夜灯塔短片项目')
+    expect(buildMemorySyncBlock('proj_sync')).toContain('<memory_sync>')
+    expect(buildMemorySyncBlock('proj_sync')).toContain('雨夜灯塔短片项目')
   })
 })

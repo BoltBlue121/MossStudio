@@ -476,6 +476,11 @@ export function MossBotMemoryPanel({
                   <div key={lesson.id} data-memory-lesson={lesson.id} className="flex flex-col gap-1 rounded-xl bg-well p-2.5">
                     <div className="flex items-start justify-between gap-1.5">
                       <span className="min-w-0 flex-1 text-caption font-medium text-ink [overflow-wrap:anywhere]">{lesson.summary}</span>
+                      {(lesson.hitCount ?? 0) > 0 ? (
+                        <Pill tone="accent" data-lesson-hits>
+                          命中 {lesson.hitCount} 次
+                        </Pill>
+                      ) : null}
                       <Pill tone={STATUS_PILL[status].tone}>{STATUS_PILL[status].label}</Pill>
                     </div>
                     {lesson.context ? <span className="text-micro text-ink-2 [overflow-wrap:anywhere]">{lesson.context}</span> : null}

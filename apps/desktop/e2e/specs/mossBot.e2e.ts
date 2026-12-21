@@ -440,6 +440,20 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     await expect.poll(() => memPanel.textContent()).toContain('夜景人物轮廓加微弱冷光描边')
     await memPanel.locator('[data-lesson-toggle-archive]').first().click()
     await memPanel.locator('[data-lesson-status-filter="active"]').click()
+    // Lesson hitCount badge renders cleanly when > 0.
+    await page.evaluate(() => {
+      const mb = window.__mock.state.mossBot
+      const lesson = mb.memory.lessons?.[0]
+      if (lesson) lesson.hitCount = 3
+      mb.seq += 1
+      window.__mock.emit('event:moss-bot', {
+        streamId: mb.streamId,
+        seq: mb.seq,
+        timestamp: new Date().toISOString(),
+        payload: { kind: 'memory-updated', memory: structuredClone(mb.memory) },
+      })
+    })
+    await expect.poll(() => memPanel.textContent()).toContain('命中 3 次')
     await memPanel.locator('[data-lesson-promote]').first().click()
     await expect.poll(() => memPanel.getByLabel('主题名称').inputValue()).toBeTruthy()
     await memPanel.getByLabel('主题名称').fill('海港场景')
