@@ -20,6 +20,7 @@ const MAX_HISTORY = 20
 const MAX_BOARDS_PER_PROJECT = 50
 const VALID_PACK_SET = new Set<string>(ALL_TOOL_PACK_IDS)
 const BOARD_ID_RE = /^[a-zA-Z0-9_-]{1,80}$/
+const SHEET_BOARD_ID_RE = /^pb-[a-zA-Z0-9_-]{1,77}$/
 const PROJECT_ID_RE = /^[A-Za-z0-9_-]{1,75}$/
 
 /** Serializes manifest writes so concurrent updates never race on atomicWrite temp files. */
@@ -144,15 +145,23 @@ function sanitizeManifest(raw: Partial<MossBotProjectManifest>, projectId: strin
     ? raw.toolPacks.pending.remove.filter((id): id is MossBotToolPackId => VALID_PACK_SET.has(String(id)) && id !== 'core')
     : []
   const rawBoards = Array.isArray(raw.boards) ? raw.boards : []
-  const boards: MossBotProjectBoardEntry[] = rawBoards.filter(
-    (b): b is MossBotProjectBoardEntry =>
-      Boolean(b) &&
-      typeof b.id === 'string' &&
-      BOARD_ID_RE.test(b.id) &&
-      typeof b.title === 'string' &&
-      (b.kind === 'primary' || b.kind === 'sheet') &&
-      typeof b.createdAt === 'string',
-  )
+  const seenBoardIds = new Set<string>()
+  const boards: MossBotProjectBoardEntry[] = []
+  for (const b of rawBoards) {
+    if (!b || typeof b !== 'object' || typeof b.id !== 'string' || typeof b.title !== 'string' || typeof b.createdAt !== 'string') {
+      return null
+    }
+    if (seenBoardIds.has(b.id)) return null
+    if (b.kind === 'primary') {
+      if (b.id !== expectedPrimary) return null
+    } else if (b.kind === 'sheet') {
+      if (!SHEET_BOARD_ID_RE.test(b.id)) return null
+    } else {
+      return null
+    }
+    seenBoardIds.add(b.id)
+    boards.push({ id: b.id, title: b.title, kind: b.kind, createdAt: b.createdAt })
+  }
   const now = new Date().toISOString()
   if (!boards.some((b) => b.id === primaryBoardId)) {
     boards.unshift({
@@ -199,7 +208,6 @@ function sanitizeManifest(raw: Partial<MossBotProjectManifest>, projectId: strin
 function readManifestSync(projectId: string, strict = true): MossBotProjectManifest | null {
   const safe = assertValidManifestProjectId(projectId)
   const file = manifestFile(safe)
-  if (!existsSync(file)) return null
   let rawText: string
   try {
     rawText = readFileSync(file, 'utf8')
@@ -432,6 +440,9 @@ export function buildProjectToolPackDelta(manifest: MossBotProjectManifest): { s
     `工具集版本：r${manifest.toolPacks.revision}（前缀固化 r${manifest.toolPacks.boundRevision}）`,
     `当前生效：${effective.join(', ')}`,
     ...(add.length ? [`热挂载新增（请通过 moss_pack_describe / moss_pack_invoke 调用）：${add.join(', ')}`] : []),
+    ...(add.includes('compute')
+      ? ['提示：原生运维工具（moss_bot_remote_* / moss_bot_studio_settings_update）需点击「立即应用（重建缓存）」固化后可用。']
+      : []),
     ...(remove.length ? [`已停用（调用将返回 E_PACK_DISABLED）：${remove.join(', ')}`] : []),
   ]
   return {

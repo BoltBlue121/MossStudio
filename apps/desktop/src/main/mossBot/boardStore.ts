@@ -348,6 +348,31 @@ export function createBoard(title: string): Promise<{ activeBoardId: string; boa
   })
 }
 
+/**
+ * Exclusively create a new board JSON file with a collision-free ID (`flag: 'wx'`),
+ * without touching global `activeBoardId` or `index.json`.
+ */
+export function createExclusiveBoardFile(prefix: string, title: string): Promise<MossBotBoard> {
+  return withBoardLock(async () => {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const id = `${prefix}-${randomUUID().slice(0, 8)}`
+      const file = boardFile(id)
+      const board = makeEmptyBoard(id, title)
+      try {
+        await writeFile(file, JSON.stringify(board, null, 2), { encoding: 'utf8', flag: 'wx' })
+        return board
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') continue
+        throw error
+      }
+    }
+    const fallbackId = `${prefix}-${randomUUID().replace(/-/g, '')}`
+    const board = makeEmptyBoard(fallbackId, title)
+    await writeFile(boardFile(fallbackId), JSON.stringify(board, null, 2), { encoding: 'utf8', flag: 'wx' })
+    return board
+  })
+}
+
 export function deleteBoardFileIfExists(id: string): void {
   try {
     rmSync(boardFile(id), { force: true })

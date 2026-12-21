@@ -1145,6 +1145,26 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
         assertNotAborted(ctx.signal)
         const parsed = nativePackDescribeSchema.parse(args)
         const livePacks = getLiveEffectivePacks()
+        if (!parsed.packId && !parsed.actionId) {
+          // Compact index only when browsing all packs (avoids dumping ~130 full JSON schemas into chat history).
+          const byPack = new Map<MossBotToolPackId, string[]>()
+          for (const a of staticProjected.actions) {
+            const owner = resolveActionToolPack(a.packId, a.id)
+            if (!owner || !livePacks.has(owner) || effectivePackSet.has(owner)) continue
+            const list = byPack.get(owner) ?? []
+            list.push(a.id)
+            byPack.set(owner, list)
+          }
+          const hotMounted = [...byPack.entries()]
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([packId, actionIds]) => ({ packId, actionIds: actionIds.sort() }))
+          return JSON.stringify({
+            ok: true,
+            effectivePacks: [...livePacks],
+            lockedPacks: [...effectivePackSet],
+            hotMounted,
+          })
+        }
         if (parsed.packId && !livePacks.has(parsed.packId)) {
           return {
             content: JSON.stringify({
@@ -1260,12 +1280,43 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
             return { content: JSON.stringify({ ok: false, error: '操作未获批准', requiresApproval: true }), isError: true }
           }
         }
+        // Recheck live pack allowlist, feature flag, and permission mode AFTER approval wait.
+        assertNotAborted(ctx.signal)
+        const afterPerm = getPermissionMode()
+        if (perm === 'confirm' && (afterPerm === 'readonly' || afterPerm === 'plan')) {
+          return {
+            content: JSON.stringify({ ok: false, code: 'E_PERMISSION_CHANGED', error: '操作许可模式已变更，本次审批已失效' }),
+            isError: true,
+          }
+        }
+        if (!getLiveEffectivePacks().has(owner)) {
+          return {
+            content: JSON.stringify({
+              ok: false,
+              code: 'E_PACK_DISABLED',
+              packId: owner,
+              error: `工具集「${owner}」当前已停用，本次审批已失效`,
+            }),
+            isError: true,
+          }
+        }
+        if (livePack?.featureFlag && (getSettings() as unknown as Record<string, unknown>)[livePack.featureFlag] !== true) {
+          const hint = FEATURE_FLAG_HINTS[livePack.featureFlag]
+          return {
+            content: JSON.stringify({
+              ok: false,
+              code: 'E_FEATURE_OFF',
+              error: `功能「${hint?.name ?? livePack.title}」当前关闭，请提示用户在「${hint?.toggle ?? '设置 › 功能'}」开启`,
+            }),
+            isError: true,
+          }
+        }
         const result = await options.dispatcher.execute({
           callId: ctx.toolCallId,
           name: registered.id,
           arguments: callArgs,
-          mode: perm === 'plan' ? 'advanced' : 'auto',
-          readOnly: perm === 'readonly',
+          mode: afterPerm === 'plan' ? 'advanced' : 'auto',
+          readOnly: afterPerm === 'readonly',
           source: 'moss-bot',
           conversationId: options.threadId,
           allowed: new Set([registered.id]),
@@ -2861,7 +2912,8 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
       return {
         ...wrapped,
         execute: async (args: Record<string, unknown>, ctx: Parameters<OmpHostToolDef['execute']>[1]) => {
-          if (getDisabledPacks().has(ownerPack)) {
+          // Positive allowlist check so stale live slots keep enforcing removed packs even after another slot folds.
+          if (!getLiveEffectivePacks().has(ownerPack)) {
             return {
               content: JSON.stringify({
                 ok: false,
@@ -2896,7 +2948,8 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
             }
           }
           const toolPack = resolveActionToolPack(packId, actionId)
-          if (!isMaintenance && toolPack && toolPack !== 'core' && getDisabledPacks().has(toolPack)) {
+          // Positive allowlist check so stale live slots keep enforcing removed packs even after another slot folds.
+          if (!isMaintenance && toolPack && toolPack !== 'core' && !getLiveEffectivePacks().has(toolPack)) {
             return {
               content: JSON.stringify({
                 ok: false,

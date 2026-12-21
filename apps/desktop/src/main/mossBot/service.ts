@@ -23,7 +23,7 @@ import type { MainCapabilityDispatcher } from '../capabilities/dispatcher'
 import { codedError } from '../lib/codedError'
 import { getSettings } from '../services/settings'
 import { listBookmarks } from './bookmarkStore'
-import { deleteBoardFileIfExists, ensureBoardFile, listBoards, selectBoard, upsertStickyCard } from './boardStore'
+import { createExclusiveBoardFile, deleteBoardFileIfExists, ensureBoardFile, listBoards, selectBoard, upsertStickyCard } from './boardStore'
 import {
   buildStaticToolPackDirectory,
   resolveEffectiveToolPacks,
@@ -39,6 +39,8 @@ import {
   foldProjectToolPacks,
   getProjectManifest,
   initProjectManifest,
+  projectPrimaryBoardIdFor,
+  projectThreadIdFor,
   resolveProjectIdForBoard,
   selectProjectBoard,
   setProjectToolPacks,
@@ -713,15 +715,20 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
 
     const ownerProjectId = thread.studioProjectId
     let ownerManifest = ownerProjectId ? getProjectManifest(ownerProjectId) : null
-    // Auto-fold pending mid-project pack changes when cold-starting or respawning a project session.
+    // Auto-fold pending mid-project pack changes strictly on concierge cold-start/respawn when ALL project slots are idle.
     if (
       ownerProjectId &&
       ownerManifest &&
+      thread.role === 'concierge' &&
       !canReuse &&
       (ownerManifest.toolPacks.pending.add.length > 0 || ownerManifest.toolPacks.pending.remove.length > 0)
     ) {
-      ownerManifest = await foldProjectToolPacks(ownerProjectId)
-      pushMossBotEvent({ kind: 'project-updated', manifest: ownerManifest })
+      const { slots: projectSlots, busy } = projectSlotsAndIdleState(ownerProjectId, placeholderSlot)
+      if (!busy) {
+        await Promise.all(projectSlots.filter((s) => s !== placeholderSlot).map((s) => releaseSlot(s, '工具集已固化，正在重建缓存。')))
+        ownerManifest = await foldProjectToolPacks(ownerProjectId)
+        pushMossBotEvent({ kind: 'project-updated', manifest: ownerManifest })
+      }
     }
     const toolBundle = buildMossBotTools({
       dispatcher: boundDispatcher,
@@ -1165,7 +1172,11 @@ async function startTurn(
   updateMossBotThread(threadId, { status: 'running', lastError: undefined })
 
   slot.settled = false
-  const turnBoardId = opts?.boardId ?? listBoards().activeBoardId
+  let turnBoardId = opts?.boardId ?? listBoards().activeBoardId
+  if (thread.studioProjectId && resolveProjectIdForBoard(turnBoardId) !== thread.studioProjectId) {
+    // Keep project sessions strictly pinned to boards owned by their project manifest.
+    turnBoardId = getProjectManifest(thread.studioProjectId).activeBoardId
+  }
   slot.lastTurnBoardId = turnBoardId
   const timeout = createTurnTimeoutController(TURN_TIMEOUT_MS, () => {
     const active = slot.activeTurn
@@ -1191,7 +1202,8 @@ async function startTurn(
 
   try {
     const turnProjectId = thread.studioProjectId ?? resolveProjectIdForBoard(turnBoardId)
-    const turnManifest = turnProjectId ? getProjectManifest(turnProjectId) : null
+    // Lobby/unbound threads run full toolset by design; only emit `<tool_pack_delta>` for project-bound sessions.
+    const turnManifest = thread.studioProjectId ? getProjectManifest(thread.studioProjectId) : null
     const packDelta = turnManifest ? buildProjectToolPackDelta(turnManifest) : null
     // Drain all queued thinking-level updates regardless of earlier failures; bound retries per failed target.
     const failedThinkingTargets = new Set<MossBotThinkingLevel>()
@@ -1391,8 +1403,12 @@ export async function compactMossBotThread(
     if (pid) {
       const m = getProjectManifest(pid)
       if (m.toolPacks.pending.add.length > 0 || m.toolPacks.pending.remove.length > 0) {
-        const folded = await foldProjectToolPacks(pid, { headHash: slot.headHash })
-        pushMossBotEvent({ kind: 'project-updated', manifest: folded })
+        const { slots: projectSlots, busy } = projectSlotsAndIdleState(pid)
+        if (!busy) {
+          await Promise.all(projectSlots.filter((s) => s !== slot).map((s) => releaseSlot(s, '工具集已固化，正在重建缓存。')))
+          const folded = await foldProjectToolPacks(pid, { headHash: slot.headHash })
+          pushMossBotEvent({ kind: 'project-updated', manifest: folded })
+        }
       }
     }
     return { ok: true, message: '已完成上下文压缩', stats }
@@ -1438,12 +1454,23 @@ export function getMossBotProject(
   return { manifest, thread }
 }
 
+function projectSlotsAndIdleState(projectId: string, excludeSlot?: SessionSlot): { slots: SessionSlot[]; busy: boolean } {
+  const state = loadMossBotState()
+  const primaryThreadId = projectThreadIdFor(projectId)
+  const ids = new Set(state.threads.filter((t) => t.id === primaryThreadId || t.studioProjectId === projectId).map((t) => t.id))
+  ids.add(primaryThreadId)
+  const slots = [...sessions.values()].filter((s) => ids.has(s.threadId))
+  const busy = slots.some((s) => s !== excludeSlot && (s.activeTurn !== null || !s.client))
+  return { slots, busy }
+}
+
 export async function initMossBotProject(
   projectId: string,
   options: { title?: string; preset?: MossBotToolPackPreset; packs?: readonly MossBotToolPackId[] } = {},
 ): Promise<{ manifest: ReturnType<typeof getProjectManifest>; thread: MossBotThread }> {
+  // Ensure primary board JSON exists BEFORE publishing the first manifest.
+  await ensureBoardFile(projectPrimaryBoardIdFor(projectId), options.title || '主画板')
   const manifest = await initProjectManifest(projectId, options)
-  await ensureBoardFile(manifest.primaryBoardId, manifest.boards[0]?.title ?? (options.title || '主画板'))
   const thread = ensureProjectThread(manifest.projectId, manifest.session.threadId, manifest.session.ompSessionId, options.title)
   pushMossBotEvent({ kind: 'project-updated', manifest })
   return { manifest, thread }
@@ -1462,13 +1489,8 @@ export async function setMossBotProjectPacks(
 
 export async function foldMossBotProjectNow(projectId: string): Promise<{ manifest: ReturnType<typeof getProjectManifest> }> {
   const current = getProjectManifest(projectId)
-  const state = loadMossBotState()
-  const projectThreadIds = new Set(
-    state.threads.filter((t) => t.id === current.session.threadId || t.studioProjectId === current.projectId).map((t) => t.id),
-  )
-  projectThreadIds.add(current.session.threadId)
-  const affectedSlots = [...sessions.values()].filter((s) => projectThreadIds.has(s.threadId))
-  if (affectedSlots.some((s) => s.activeTurn !== null || !s.client)) {
+  const { slots: affectedSlots, busy } = projectSlotsAndIdleState(current.projectId)
+  if (busy) {
     throw codedError('E_MOSS_BOT_BUSY', '项目仍有进行中的对话或后台任务，请等待完成后再固化工具集')
   }
   const headHash = sessions.get(current.session.threadId)?.headHash
@@ -1489,18 +1511,17 @@ export async function addMossBotProjectBoard(
 }> {
   const preview = assertCanAddProjectBoard(projectId, projectTitle)
   await ensureBoardFile(preview.primaryBoardId, preview.boards[0]?.title ?? (projectTitle || '主画板'))
-  const boardId = `pb-${randomUUID().slice(0, 8)}`
-  // Create board file without activating globally, publish in manifest, and clean up if manifest commit fails.
-  await ensureBoardFile(boardId, title)
+  // Exclusively create a collision-free sheet file without activating globally; roll back ONLY this newly created file on failure.
+  const createdFile = await createExclusiveBoardFile('pb', title)
   let manifest: ReturnType<typeof getProjectManifest>
   try {
-    const added = await addProjectBoard(projectId, title, projectTitle, boardId)
+    const added = await addProjectBoard(projectId, title, projectTitle, createdFile.id)
     manifest = added.manifest
   } catch (error) {
-    deleteBoardFileIfExists(boardId)
+    deleteBoardFileIfExists(createdFile.id)
     throw error
   }
-  const created = await selectBoard(boardId, title)
+  const created = await selectBoard(createdFile.id, title)
   pushMossBotEvent({ kind: 'project-updated', manifest })
   pushMossBotEvent({ kind: 'board-updated', board: created.board, boards: created.boards, switchActive: true })
   return { manifest, board: created.board, boards: created.boards }
@@ -1514,9 +1535,10 @@ export async function selectMossBotProjectBoard(
   board: Awaited<ReturnType<typeof selectBoard>>['board']
   boards: Awaited<ReturnType<typeof selectBoard>>['boards']
 }> {
+  const preview = getProjectManifest(projectId)
+  await ensureBoardFile(preview.primaryBoardId, preview.boards[0]?.title ?? '主画板')
   const manifest = await selectProjectBoard(projectId, boardId)
   const entry = manifest.boards.find((b) => b.id === boardId)
-  await ensureBoardFile(manifest.primaryBoardId, manifest.boards[0]?.title ?? '主画板')
   const selected = await selectBoard(boardId, entry?.title)
   pushMossBotEvent({ kind: 'project-updated', manifest })
   pushMossBotEvent({ kind: 'board-updated', board: selected.board, boards: selected.boards, switchActive: true })

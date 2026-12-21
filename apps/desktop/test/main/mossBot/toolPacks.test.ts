@@ -359,5 +359,33 @@ describe('Moss Bot tool packs & cache-stable prefix head', () => {
     })
     expect(maint.tools.some((t) => t.name === 'moss_pack_describe')).toBe(false)
     expect(maint.tools.some((t) => t.name === 'moss_pack_invoke')).toBe(false)
+
+    // Positive allowlist guard: stale live worker slot still rejects removed `compute` after concierge folds pending.remove.
+    const workerEffective = new Set<'core' | 'studio' | 'compute'>(['core', 'studio', 'compute'])
+    const staleWorker = buildMossBotTools({
+      dispatcher,
+      threadId: 'th_worker_stale',
+      role: 'worker',
+      packs: ['core', 'studio', 'compute'],
+      getEffectivePacks: () => workerEffective,
+      getDisabledPacks: () => new Set(), // simulates post-fold empty pending.remove
+      getPermissionMode: () => 'auto',
+      runInRenderer: vi.fn(async () => ({ ok: true, content: '{}' })),
+      onBoardChanged: vi.fn(),
+      onMemoryChanged: vi.fn(),
+    })
+    workerEffective.delete('compute')
+    const staleCatalog = staleWorker.tools.find((t) => t.name === capabilityWireName('models.catalog.get'))!
+    const staleRes = (await staleCatalog.execute({ id: 'x' }, ctx())) as { content: string; isError?: boolean }
+    expect(staleRes.isError).toBe(true)
+    expect(JSON.parse(staleRes.content)).toMatchObject({ ok: false, code: 'E_PACK_DISABLED', packId: 'compute' })
+
+    // Compact `moss_pack_describe()` with no args returns only hot-mounted index, not all locked schemas.
+    const compactIdx = JSON.parse(String(await describeTool.execute({}, ctx()))) as {
+      ok: boolean
+      hotMounted: Array<{ packId: string; actionIds: string[] }>
+    }
+    expect(compactIdx.ok).toBe(true)
+    expect(compactIdx.hotMounted.map((h) => h.packId)).toEqual(['compute'])
   })
 })

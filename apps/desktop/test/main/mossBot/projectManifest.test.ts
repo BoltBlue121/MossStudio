@@ -87,6 +87,23 @@ describe('Moss Bot sidecar project manifest store', () => {
 
     // Ambiguous pack update (`custom` without explicit `packs`) is rejected cleanly.
     await expect(setProjectToolPacks('proj_clean_err', { preset: 'custom' })).rejects.toMatchObject({ code: 'E_INVALID_TOOL_PACKS' })
+
+    // Foreign primary board (`proj-other`) injected as a sheet entry is rejected as corrupt.
+    const foreign = JSON.stringify({
+      schemaVersion: 1,
+      projectId: 'proj_multi',
+      status: 'active',
+      createdAt: '2026-12-21T00:00:00.000Z',
+      updatedAt: '2026-12-21T00:00:00.000Z',
+      toolPacks: { preset: 'full', locked: ['core'], pending: { add: [], remove: [] }, revision: 1, boundRevision: 1, history: [] },
+      boards: [{ id: 'proj-other', title: 'Hijack', kind: 'sheet', createdAt: '2026-12-21T00:00:00.000Z' }],
+      primaryBoardId: 'proj-proj_multi',
+      activeBoardId: 'proj-other',
+      session: { threadId: projectThreadIdFor('proj_multi'), ompSessionId: '00000000-0000-4000-a000-000000000001' },
+      memory: { l2: 'memory/projects/proj_multi' },
+    })
+    writeFileSync(file, foreign, 'utf8')
+    expect(() => getProjectManifest('proj_multi')).toThrow(/结构无效/)
   })
 
   it('emits authoritative <board_sync> clear on cold resume when no board is active', () => {
