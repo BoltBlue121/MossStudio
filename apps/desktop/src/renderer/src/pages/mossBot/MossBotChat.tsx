@@ -382,7 +382,7 @@ export function MossBotChat({
                 className="truncate text-micro leading-tight text-ink-2"
                 title={ready ? `${runtime.activeToolCount} 项能力 · ${enabledSkillCount} 项已启用技能` : undefined}
               >
-                {isMaintenance ? '独立维护进程' : '自由共创伙伴'}
+                {isMaintenance ? '独立维护进程' : 'wish is all you need'}
               </span>
             </div>
             <div className="flex-1" />
