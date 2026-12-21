@@ -1285,7 +1285,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
               parsed.scope === 'profile'
                 ? '追加个人创作画像'
                 : `保存${targetScope.scope === 'project' ? '项目' : '全局'}主题记忆「${parsed.title?.trim() || '创作笔记'}」`,
-            argsPreview: JSON.stringify({ scope: parsed.scope, ...targetScope, title: parsed.title, slug: parsed.slug }),
+            argsPreview: JSON.stringify({ kind: parsed.scope, ...targetScope, title: parsed.title, slug: parsed.slug }),
           },
           ctx.signal,
         )
