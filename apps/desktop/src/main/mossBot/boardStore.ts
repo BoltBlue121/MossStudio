@@ -9,6 +9,7 @@ import { codedError } from '../lib/codedError'
 import { isNetworkPath, pathLinksToNetwork } from '../lib/localPath'
 import { paths } from '../lib/paths'
 import { readImageHeader } from '../services/imageHeaders'
+import { getProject } from '../services/projects'
 
 const DEFAULT_BOARD_ID = 'board-main'
 const MAX_BOARDS = 200
@@ -123,24 +124,113 @@ async function saveBoard(board: MossBotBoard): Promise<MossBotBoard> {
   return next
 }
 
+export interface BoardObstacle {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+const BOARD_UNIT = 0.25
+const CARD_HEADER = 28
+const CARD_FOOTER = 44
+const COLLISION_GAP = 24
+
+function rectsClash(
+  ax: number,
+  ay: number,
+  aw: number,
+  ah: number,
+  bx: number,
+  by: number,
+  bw: number,
+  bh: number,
+  gap = COLLISION_GAP,
+): boolean {
+  return ax < bx + bw + gap && ax + aw + gap > bx && ay < by + bh + gap && ay + ah + gap > by
+}
+
+function stickyObstacles(cards: readonly MossBotStickyCard[]): BoardObstacle[] {
+  return cards.map((c) => ({
+    x: c.x,
+    y: c.y,
+    w: c.expanded ? Math.max(c.w, 380) : c.w,
+    h: c.expanded ? Math.max(c.h, 440) : c.h,
+  }))
+}
+
+/** Read visible native canvas bounds for a project-scoped board so Bot stickies avoid native artwork. */
+export function projectCanvasObstacles(boardId: string): BoardObstacle[] {
+  if (!boardId.startsWith('proj-')) return []
+  const projectId = boardId.slice(5)
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(projectId)) return []
+  try {
+    const project = getProject(projectId)
+    if (!project) return []
+    const layoutIds = new Set(project.canvases.filter((c) => c.kind === 'layout').map((c) => c.id))
+    return project.canvases
+      .filter((c) => !(c.kind === 'result' && !c.pinned && c.sourceCanvasId && layoutIds.has(c.sourceCanvasId)))
+      .map((c) => ({
+        x: c.x,
+        y: c.y,
+        w: Math.round(c.width * BOARD_UNIT),
+        h: CARD_HEADER + Math.round(c.height * BOARD_UNIT) + CARD_FOOTER,
+      }))
+  } catch {
+    return []
+  }
+}
+
 /** Pick the first uncluttered grid slot on the infinite canvas for a new sticky card. */
-export function nextStickySpot(cards: readonly MossBotStickyCard[], w: number, h: number): { x: number; y: number } {
+export function nextStickySpot(
+  cards: readonly MossBotStickyCard[],
+  w: number,
+  h: number,
+  obstacles: readonly BoardObstacle[] = [],
+): { x: number; y: number } {
+  const all = [...stickyObstacles(cards), ...obstacles]
   const gap = 36
   const colW = 410
   const rowH = 260
+  const cols = obstacles.length > 0 ? 4 : 3
   for (let row = 0; row < 200; row += 1) {
-    for (let col = 0; col < 3; col += 1) {
+    for (let col = 0; col < cols; col += 1) {
       const x = 36 + col * (colW + gap)
       const y = 36 + row * (rowH + gap)
-      const overlaps = cards.some((c) => {
-        const cw = c.expanded ? Math.max(c.w, 380) : c.w
-        const ch = c.expanded ? Math.max(c.h, 440) : c.h
-        return x < c.x + cw + 16 && x + w + 16 > c.x && y < c.y + ch + 16 && y + h + 16 > c.y
-      })
-      if (!overlaps) return { x, y }
+      if (!all.some((r) => rectsClash(x, y, w, h, r.x, r.y, r.w, r.h, 16))) return { x, y }
     }
   }
   return { x: 36, y: 36 }
+}
+
+/** Nudge an explicit Bot-supplied coordinate to the nearest free spot when it collides with stickies or native cards. */
+export function findFreeSpotNear(
+  origin: { x: number; y: number },
+  cards: readonly MossBotStickyCard[],
+  w: number,
+  h: number,
+  obstacles: readonly BoardObstacle[] = [],
+): { x: number; y: number } {
+  const all = [...stickyObstacles(cards), ...obstacles]
+  const ox = Math.max(0, Math.round(origin.x))
+  const oy = Math.max(0, Math.round(origin.y))
+  if (!all.some((r) => rectsClash(ox, oy, w, h, r.x, r.y, r.w, r.h))) return { x: ox, y: oy }
+  const step = 60
+  for (let ring = 1; ring <= 40; ring += 1) {
+    const d = ring * step
+    const candidates: Array<{ x: number; y: number }> = []
+    for (let k = -ring; k <= ring; k += 1) {
+      candidates.push({ x: ox + d, y: oy + k * step })
+      candidates.push({ x: ox + k * step, y: oy + d })
+      candidates.push({ x: ox - d, y: oy + k * step })
+      candidates.push({ x: ox + k * step, y: oy - d })
+    }
+    for (const c of candidates) {
+      if (c.x < 0 || c.y < 0) continue
+      if (!all.some((r) => rectsClash(c.x, c.y, w, h, r.x, r.y, r.w, r.h))) return c
+    }
+  }
+  return nextStickySpot(cards, w, h, obstacles)
 }
 
 export function listBoards(): { activeBoardId: string; boards: MossBotBoardSummary[]; board: MossBotBoard } {
@@ -211,7 +301,7 @@ export function deleteBoard(boardId: string): Promise<{ activeBoardId: string; b
 export function upsertStickyCard(
   patch: Partial<MossBotStickyCard>,
   boardId?: string,
-  options?: { onlyIfExists?: boolean },
+  options?: { onlyIfExists?: boolean; avoidCollisions?: boolean },
 ): Promise<{ card: MossBotStickyCard | null; board: MossBotBoard; boards: MossBotBoardSummary[] }> {
   return withBoardLock(async () => {
     const index = readIndex()
@@ -260,10 +350,13 @@ export function upsertStickyCard(
       const size = DEFAULT_CARD_SIZE[kind]
       const w = typeof patch.w === 'number' ? Math.round(patch.w) : size.w
       const h = typeof patch.h === 'number' ? Math.round(patch.h) : size.h
+      const obstacles = projectCanvasObstacles(targetId)
       const spot =
         typeof patch.x === 'number' && typeof patch.y === 'number'
-          ? { x: Math.round(patch.x), y: Math.round(patch.y) }
-          : nextStickySpot(board.cards, w, h)
+          ? options?.avoidCollisions
+            ? findFreeSpotNear({ x: patch.x, y: patch.y }, board.cards, w, h, obstacles)
+            : { x: Math.round(patch.x), y: Math.round(patch.y) }
+          : nextStickySpot(board.cards, w, h, obstacles)
       const body = (patch.body ?? '').slice(0, 40_000)
       const fieldPreview = patch.fields
         ?.filter((f) => f.label.trim() && f.value.trim())

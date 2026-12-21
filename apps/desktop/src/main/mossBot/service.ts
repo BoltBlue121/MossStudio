@@ -369,6 +369,7 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
       threadId: thread.id,
       role: thread.role,
       boardId,
+      getBoardId: () => boardId ?? listBoards().activeBoardId,
       getPermissionMode: getMossBotPermissionMode,
       getSelfEditEnabled: getMossBotSelfEditEnabled,
       getSelfEditGeneration: getMossBotSelfEditGeneration,
@@ -417,7 +418,7 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
       skillDirectory: toolBundle.skillDirectory,
       permissionMode: getMossBotPermissionMode(),
       selfEditEnabled: getMossBotSelfEditEnabled(),
-      projectId: tryParseProjectIdFromBoardId(boardId),
+      projectId: tryParseProjectIdFromBoardId(boardId ?? listBoards().activeBoardId),
     }
     const rpcArgs = buildOmpRpcArgs({
       providerKey: dirs.providerKey,

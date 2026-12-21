@@ -77,7 +77,7 @@ import { useControlAdapters } from '../../lib/useControlAdapters'
 import { GalleryPicker } from './GalleryPicker'
 import { linksOf, removeLink, roleLabel, setControlAdapter, setLink, type CanvasLinkEntry, type LinkRole, type PickTarget } from './links'
 import { starterCanvas, type Recipe } from './recipes'
-import { BOARD_GAP, cardWidth } from './boardLayout'
+import { BOARD_GAP, cardWidth, type Rect } from './boardLayout'
 import {
   createStyleCanvas,
   generationCanvas,
@@ -204,7 +204,9 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
   const board = useRef<BoardHandle>(null)
   const shown = useIsShown(root)
   const notifyError = useCallback((message: string) => toast.push(message, 'error'), [toast])
-  const project = useStudioProject({ jobs, onError: notifyError, active: shown })
+  const stickyBoundsRef = useRef<readonly Rect[]>([])
+  const getStickyBounds = useCallback((): readonly Rect[] => stickyBoundsRef.current, [])
+  const project = useStudioProject({ jobs, onError: notifyError, active: shown, getExtraOccupied: getStickyBounds })
   const [edit, setEdit] = useState<{ path: string; session: number } | null>(null)
   const openEdit = useCallback((path: string) => setEdit({ path, session: project.sessionKey }), [project.sessionKey])
   useEffect(() => {
@@ -368,7 +370,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
     onCreateStyleFromSticky: (card) => {
       const styleField = card.fields?.find((f) => f.label.includes('画风'))?.value ?? ''
       const text = styleField.trim() || card.body.trim() || card.summary.trim()
-      const style = createStyleCanvas(project.canvasesRef.current)
+      const style = createStyleCanvas(project.canvasesRef.current, { extraOccupied: stickyBoundsRef.current })
       const filled = { ...style, title: card.title.trim() || style.title, prompt: text }
       project.setCanvases((previous) => [...previous, filled])
       project.select(filled.id)
@@ -381,7 +383,10 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
         toast.push('请先在画板选中一张有图的卡片，再新建放大节点', 'info')
         return
       }
-      const made = upscaleFromPicture(project.canvasesRef.current, target.id, { fallback: settingsFrom(target) })
+      const made = upscaleFromPicture(project.canvasesRef.current, target.id, {
+        fallback: settingsFrom(target),
+        extraOccupied: stickyBoundsRef.current,
+      })
       if (!made) {
         toast.push(`当前画面无法再放大（${card.title}）`, 'info')
         return
@@ -431,6 +436,15 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
     },
     project,
   })
+  stickyBoundsRef.current = botActive ? (botWorkspace?.extraFitBounds ?? []) : []
+  const clearStickySelection = botWorkspace?.onBoardBackgroundClick
+  const prevSelectedCanvasId = useRef(project.selectedCanvasId)
+  useEffect(() => {
+    if (project.selectedCanvasId && project.selectedCanvasId !== prevSelectedCanvasId.current) {
+      clearStickySelection?.()
+    }
+    prevSelectedCanvasId.current = project.selectedCanvasId
+  }, [project.selectedCanvasId, clearStickySelection])
   // A legacy Worker binding without a selected Worker cannot use this computer's capabilities.
   const boardFeatures = useEngineFeatures(worker && !workerHost ? null : { deviceUuid: selected?.deviceUuid, hostId: remoteHost?.id })
   const { adapters: controlAdapters, loaded: controlAdaptersLoaded } = useControlAdapters()
@@ -774,7 +788,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
       toast.push(problem, 'info')
       return
     }
-    const made = upscaleFromPicture(list, sourceId, { fallback: latestSettings(), at })
+    const made = upscaleFromPicture(list, sourceId, { fallback: latestSettings(), at, extraOccupied: stickyBoundsRef.current })
     if (!made) return
     project.setCanvases(made.canvases)
     project.select(made.created.id)
@@ -791,7 +805,11 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
     const near = canvasId ? list.find((canvas) => canvas.id === canvasId) : undefined
     const style = createStyleCanvas(
       list,
-      at ? { at } : near ? { at: { x: near.x - cardWidth(STYLE_CARD) - BOARD_GAP * 2, y: near.y } } : {},
+      at
+        ? { at, extraOccupied: stickyBoundsRef.current }
+        : near
+          ? { at: { x: near.x - cardWidth(STYLE_CARD) - BOARD_GAP * 2, y: near.y }, extraOccupied: stickyBoundsRef.current }
+          : { extraOccupied: stickyBoundsRef.current },
     )
     project.setCanvases((previous) => {
       const next = [...previous, style]
@@ -955,6 +973,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
     controlAdaptersLoaded,
     gpuInventory,
     jobs,
+    extraOccupied: getStickyBounds,
     remoteHosts: hosts,
     refreshRemoteHosts,
     selectRemoteHost,

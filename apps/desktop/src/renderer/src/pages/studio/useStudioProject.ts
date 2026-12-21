@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { JobRecord, ProjectCanvas, ProjectDocument, ProjectSummary } from '@shared/types'
 import { electronStudioClient, type StudioClient } from '../../lib/studioClient'
+import type { Rect } from './boardLayout'
 import { applyJobs, copyAsLayout, createLayoutCanvas, migrateCanvases, removeCanvasFrom, settingsFrom } from './canvases'
 import {
   applyStep,
@@ -213,8 +214,12 @@ export function useStudioProject(options: {
   /** False while the Studio page is hidden; keyboard shortcuts are ignored then. */
   active?: boolean
   client?: StudioClient
+  /** Returns extra occupied board rects (e.g. Bot sticky cards) so new native cards avoid them. */
+  getExtraOccupied?: () => readonly Rect[]
 }): StudioProject {
   const client = options.client ?? electronStudioClient
+  const getExtraOccupiedRef = useRef(options.getExtraOccupied)
+  getExtraOccupiedRef.current = options.getExtraOccupied
   const onErrorRef = useRef(options.onError)
   onErrorRef.current = options.onError
 
@@ -633,7 +638,10 @@ export function useStudioProject(options: {
       // A picture card or a 风格 has no generation settings; carry over the latest canvas's instead.
       const generates = (canvas: ProjectCanvas | undefined): boolean => canvas?.kind === 'layout' || canvas?.kind === 'result'
       const current = generates(selectedCanvas) ? selectedCanvas : [...list].reverse().find(generates)
-      const canvas = source ? copyAsLayout(source, list) : createLayoutCanvas(list, settingsFrom(current))
+      const occupied = getExtraOccupiedRef.current?.() ?? []
+      const canvas = source
+        ? copyAsLayout(source, list, undefined, occupied)
+        : createLayoutCanvas(list, settingsFrom(current), undefined, occupied)
       editCanvases([...list, canvas])
       select(canvas.id)
       return canvas

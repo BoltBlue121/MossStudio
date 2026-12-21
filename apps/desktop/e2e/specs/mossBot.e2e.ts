@@ -228,6 +228,26 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     await ideaCard.waitFor()
     await promptCard.waitFor()
 
+    // Unified z-order: no parent stacking context traps stickies above native cards!
+    const layerDisplay = await page.locator('[data-sticky-layer]').evaluate((el) => getComputedStyle(el).display)
+    expect(layerDisplay).toBe('contents')
+    const nativeZ = await nativeCard.evaluate((el) => Number(getComputedStyle(el).zIndex))
+    const unselectedStickyZ = await ideaCard.evaluate((el) => Number(getComputedStyle(el).zIndex))
+    expect(unselectedStickyZ).toBeLessThan(nativeZ)
+    // Verify hit-testing when overlapping: selected native card paints ABOVE unselected sticky card.
+    const overlapCheck = await page.evaluate(() => {
+      const native = document.querySelector('article[data-canvas-card="canvas-poster"]') as HTMLElement
+      const sticky = document.querySelector('article[data-sticky-card="sticky-idea"]') as HTMLElement
+      const prevTransform = sticky.style.transform
+      sticky.style.transform = `translate3d(${native.style.left}, ${native.style.top}, 0)`
+      const rect = native.getBoundingClientRect()
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+      const hitNative = Boolean(hit && native.contains(hit))
+      sticky.style.transform = prevTransform
+      return { hitNative }
+    })
+    expect(overlapCheck.hitNative).toBe(true)
+
     // Selected native card toolbar includes "发给 Bot" quick action.
     await page.locator('[data-card-send-to-bot]').click()
     await expect.poll(() => page.getByLabel('发给 Moss Bot 的消息').inputValue()).toContain('海报主画面')

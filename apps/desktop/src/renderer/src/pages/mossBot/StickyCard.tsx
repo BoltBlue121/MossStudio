@@ -53,6 +53,8 @@ export interface StickyLiveSummary {
 export interface StickyCardProps {
   card: MossBotStickyCard
   selected: boolean
+  dragging?: boolean
+  visible?: boolean
   linkingFrom: boolean
   recentlyUpdated?: boolean
   /** Reactive summary rendered strictly on Bot management index cards (never persisted to board JSON). */
@@ -76,6 +78,8 @@ export interface StickyCardProps {
 export function StickyCard({
   card,
   selected,
+  dragging = false,
+  visible = true,
   linkingFrom,
   recentlyUpdated = false,
   liveSummary,
@@ -121,17 +125,26 @@ export function StickyCard({
       data-sticky-expanded={card.expanded ? 'true' : 'false'}
       data-sticky-index={isIndexCard ? managementPanel : undefined}
       data-sticky-pulse={recentlyUpdated ? 'true' : undefined}
+      aria-hidden={!visible || undefined}
+      inert={!visible}
       onPointerDown={(event) => {
         event.stopPropagation()
         onSelect()
       }}
       style={{ transform: `translate3d(${card.x}px, ${card.y}px, 0)`, width: `${w}px`, minHeight: `${minHeightPx}px` }}
       className={cn(
-        'studio-sticky-note group absolute left-0 top-0 flex flex-col bg-surface transition-shadow',
+        'studio-sticky-note studio-bot-world group absolute left-0 top-0 flex flex-col bg-surface transition-[opacity,box-shadow]',
         isIndexCard ? 'rounded-l-sm rounded-r-xl pl-2' : 'rounded-xl',
-        selected ? 'z-30 shadow-float ring-2 ring-accent' : card.expanded ? 'z-20 shadow-float' : 'z-10',
-        (linkingFrom || recentlyUpdated) && 'ring-2 ring-accent',
-        recentlyUpdated && 'studio-bot-pulse',
+        dragging
+          ? 'z-[17] shadow-float ring-2 ring-accent'
+          : selected || linkingFrom
+            ? 'z-[14] shadow-float ring-2 ring-accent'
+            : card.expanded
+              ? 'z-[2] shadow-float'
+              : 'z-[2]',
+        !visible && 'pointer-events-none opacity-0',
+        visible && 'opacity-100',
+        recentlyUpdated && 'ring-2 ring-accent studio-bot-pulse',
       )}
     >
       {/* Distinct physical silhouette: side bookmark ribbon for Bot index cards vs top washi-tape for paper stickies */}

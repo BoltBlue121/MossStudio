@@ -1,6 +1,6 @@
 import type { CanvasAdapter, CanvasImageLink, ProjectCanvas, ProjectLayer } from '@shared/types'
 import { normalizeCanvasAdapters } from '@shared/adapters'
-import { nextFreeSpot } from './boardLayout'
+import { nextFreeSpot, type Rect } from './boardLayout'
 import { createLayoutCanvas, resizeCanvas, settingsFrom, type CanvasSettings } from './canvases'
 import { MIN_DIMENSION, DIMENSION_STEP, nextNodeTitle } from './defaults'
 import { linkSourceCanvas, setLink } from './links'
@@ -253,9 +253,9 @@ export function styleLoraNote(own: ProjectCanvas, canvases: readonly ProjectCanv
 /** A new, empty 风格 node in the first free spot (or at `at`). */
 export function createStyleCanvas(
   existing: readonly ProjectCanvas[],
-  options: { at?: { x: number; y: number }; id?: string } = {},
+  options: { at?: { x: number; y: number }; id?: string; extraOccupied?: readonly Rect[] } = {},
 ): ProjectCanvas {
-  const spot = options.at ?? nextFreeSpot(boardCanvases(existing), STYLE_CARD)
+  const spot = options.at ?? nextFreeSpot(boardCanvases(existing), STYLE_CARD, 4, options.extraOccupied)
   return {
     id: options.id ?? crypto.randomUUID(),
     kind: 'style',
@@ -286,7 +286,7 @@ export function createStyleCanvas(
 export function upscaleFromPicture(
   canvases: readonly ProjectCanvas[],
   sourceId: string,
-  options: { fallback: CanvasSettings; at?: { x: number; y: number }; id?: string },
+  options: { fallback: CanvasSettings; at?: { x: number; y: number }; id?: string; extraOccupied?: readonly Rect[] },
 ): { canvases: ProjectCanvas[]; created: ProjectCanvas } | null {
   const source = canvases.find((canvas) => canvas.id === sourceId)
   if (!source || !givesPicture(source, canvases)) return null
@@ -317,7 +317,9 @@ export function upscaleFromPicture(
     inputs: { ...created.inputs, init: { ...created.inputs!.init!, strength: UPSCALE_DETAIL_DEFAULT, resize: 'stretch' } },
   }
   created = withUpscaleSize(created, pinned)
-  const spot = options.at ? { x: Math.round(options.at.x), y: Math.round(options.at.y) } : spotBeside(source, created, pinned)
+  const spot = options.at
+    ? { x: Math.round(options.at.x), y: Math.round(options.at.y) }
+    : spotBeside(source, created, pinned, options.extraOccupied)
   created = { ...created, x: spot.x, y: spot.y }
   return { canvases: [...pinned, created], created }
 }

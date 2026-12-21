@@ -361,9 +361,17 @@ export function BotBoardWorld({
       data-visible={stickiesVisible ? 'true' : 'false'}
       aria-hidden={!stickiesVisible || undefined}
       inert={!stickiesVisible}
-      className={stickiesVisible ? 'studio-bot-world scale-100 opacity-100' : 'studio-bot-world pointer-events-none scale-[0.96] opacity-0'}
+      className="contents"
     >
-      <svg className="pointer-events-none absolute left-0 top-0 z-0 overflow-visible" width={1} height={1} aria-hidden="true">
+      <svg
+        className={cn(
+          'studio-bot-world pointer-events-none absolute left-0 top-0 z-0 overflow-visible',
+          stickiesVisible ? 'opacity-100' : 'opacity-0',
+        )}
+        width={1}
+        height={1}
+        aria-hidden="true"
+      >
         {board.links.map((link) => {
           const from = endpointRect(link.fromId)
           const to = endpointRect(link.toId)
@@ -398,6 +406,8 @@ export function BotBoardWorld({
             key={card.id}
             card={card}
             selected={selectedCardId === card.id}
+            dragging={dragState?.cardId === card.id}
+            visible={stickiesVisible}
             linkingFrom={linkingFromId === card.id}
             recentlyUpdated={recentlyUpdatedIds?.has(card.id)}
             liveSummary={panel ? liveSummaries?.[panel] : undefined}

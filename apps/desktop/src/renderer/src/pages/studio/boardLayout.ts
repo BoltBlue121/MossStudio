@@ -49,9 +49,18 @@ export function overlaps(a: Rect, b: Rect): boolean {
   return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
 }
 
-/** First grid slot, reading left to right, where a card of this size fits. */
-export function nextFreeSpot(canvases: readonly Placed[], size: Sized, columns = 4): { x: number; y: number } {
-  const taken = canvases.map(cardRect)
+function padRect(rect: Rect, pad: number): Rect {
+  return { x: rect.x - pad, y: rect.y - pad, w: rect.w + pad * 2, h: rect.h + pad * 2 }
+}
+
+/** First grid slot, reading left to right, where a card of this size fits clear of other cards and extra obstacles. */
+export function nextFreeSpot(
+  canvases: readonly Placed[],
+  size: Sized,
+  columns = 4,
+  extraOccupied: readonly Rect[] = [],
+): { x: number; y: number } {
+  const taken = [...canvases.map(cardRect), ...extraOccupied.map((rect) => padRect(rect, BOARD_GAP / 2))]
   const w = cardWidth(size)
   const h = cardHeight(size)
   const slotW = cardWidth({ width: 1024, height: 1024 }) + BOARD_GAP
@@ -66,8 +75,8 @@ export function nextFreeSpot(canvases: readonly Placed[], size: Sized, columns =
 }
 
 /** A re-run lands directly under its source, shifted down while that spot is taken. */
-export function resultSpot(source: Placed, canvases: readonly Placed[]): { x: number; y: number } {
-  const taken = canvases.map(cardRect)
+export function resultSpot(source: Placed, canvases: readonly Placed[], extraOccupied: readonly Rect[] = []): { x: number; y: number } {
+  const taken = [...canvases.map(cardRect), ...extraOccupied.map((rect) => padRect(rect, BOARD_GAP / 2))]
   const w = cardWidth(source)
   const h = cardHeight(source)
   let y = source.y + h + BOARD_GAP

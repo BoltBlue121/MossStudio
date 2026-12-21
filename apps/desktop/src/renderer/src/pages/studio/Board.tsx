@@ -1150,6 +1150,7 @@ export function Board(props: BoardProps): React.JSX.Element {
       return
     }
     if (card) {
+      props.onBoardBackgroundClick?.()
       if (card.id !== props.selectedCanvasId) props.onSelectCanvas(card.id)
       const { run, item, film } = shownOf(card)
       setContextMenu({ at, label: `${card.title} 操作`, entries: [...editEntries(face.editPath), ...cardMenu(card, run, item, film)] })
@@ -1374,6 +1375,7 @@ export function Board(props: BoardProps): React.JSX.Element {
                 return
               }
               setGroup([])
+              props.onBoardBackgroundClick?.()
               if (canvas.id !== props.selectedCanvasId) props.onSelectCanvas(canvas.id)
             },
             selectRegion: (id: string | null) => props.onSelectRegion(id),
@@ -1517,7 +1519,7 @@ export function Board(props: BoardProps): React.JSX.Element {
         {selected && selected.kind === 'layout' && !selected.upscale && !mask.hidden && !connect.draft && !multi ? (
           // A 画面's tools sit on the selected card, above its title.
           <div
-            className="absolute left-0 top-0 z-[7] origin-top-left"
+            className="absolute left-0 top-0 z-[18] origin-top-left"
             style={{
               // Where the card is drawn, which leads the project while it is dragged.
               transform: `translate(${selectedDrawn!.x}px, ${selectedDrawn!.y}px) scale(${1 / Math.max(0.01, view.zoom)}) translate(0, calc(-100% - 6px))`,
@@ -1565,7 +1567,7 @@ export function Board(props: BoardProps): React.JSX.Element {
           <div
             role="status"
             data-wire-refused
-            className="pointer-events-none absolute left-0 top-0 z-[7] origin-top-left whitespace-nowrap rounded-full bg-raised px-2.5 py-1 text-caption text-ink shadow-float"
+            className="pointer-events-none absolute left-0 top-0 z-[18] origin-top-left whitespace-nowrap rounded-full bg-raised px-2.5 py-1 text-caption text-ink shadow-float"
             style={{
               transform: `translate(${connect.draft.to.x}px, ${connect.draft.to.y}px) scale(${1 / Math.max(0.01, view.zoom)}) translate(12px, 12px)`,
             }}
@@ -1594,7 +1596,7 @@ export function Board(props: BoardProps): React.JSX.Element {
           <div
             aria-hidden="true"
             data-run-drag
-            className="pointer-events-none absolute left-0 top-0 z-[8] size-16 origin-top-left overflow-hidden rounded-md bg-well-strong shadow-float"
+            className="pointer-events-none absolute left-0 top-0 z-[18] size-16 origin-top-left overflow-hidden rounded-md bg-well-strong shadow-float"
             style={{
               transform: `translate(${dragged.at.x}px, ${dragged.at.y}px) scale(${1 / Math.max(0.01, view.zoom)}) translate(-50%, -50%)`,
             }}
@@ -1615,7 +1617,7 @@ export function Board(props: BoardProps): React.JSX.Element {
           }}
           aria-hidden="true"
           data-select-box
-          className="pointer-events-none absolute left-0 top-0 z-[8] rounded-[4px] bg-accent-soft"
+          className="pointer-events-none absolute left-0 top-0 z-[18] rounded-[4px] bg-accent-soft"
         />
       ) : null}
       {minimapOn ? (

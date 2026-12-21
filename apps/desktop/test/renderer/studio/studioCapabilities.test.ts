@@ -5,6 +5,8 @@ import type { Catalog, ManagedHost, ProjectCanvas, Settings } from '@shared/type
 import { runExternalToolCall, legacyToolName, registerStudioTools, type StudioToolApi } from '@renderer/lib/agentTools'
 import { createRendererCapabilityHost } from '@renderer/lib/capabilities'
 import { LOCAL_HOST_ID, registerStudioCapabilities, type StudioCapabilityDeps } from '@renderer/pages/studio/studioCapabilities'
+import { nextFreeSpot, overlaps, resultSpot, cardRect } from '@renderer/pages/studio/boardLayout'
+import { spotBeside } from '@renderer/pages/studio/runs'
 import { catalogWithRemoteInventory, deriveReadiness, isBundleInRemoteInventory, resolveBundle } from '@renderer/pages/studio/readiness'
 import { externalFocusMessage, externalFocusOf } from '@renderer/pages/studio/useStudioProject'
 import { canvas } from './fixtures'
@@ -384,5 +386,30 @@ describe('pure-SSH remote catalog readiness', () => {
     )!
     expect(resolveBundle(manualOverlaid, 'moss-sft-int4', null).installed).toBe(true)
     expect(isBundleInRemoteInventory(choice.bundle, { root: '/root/.mossstudio/models', files: 0, models: [], adapters: [] })).toBe(false)
+  })
+
+  it('keeps new native cards, re-runs, and beside spots clear of extraOccupied sticky obstacles', () => {
+    const sticky = { x: 0, y: 0, w: 300, h: 300 }
+    const free = nextFreeSpot([], { width: 1024, height: 1024 }, 4, [sticky])
+    expect(overlaps({ x: free.x, y: free.y, w: 256, h: 328 }, sticky)).toBe(false)
+
+    const source = { x: 0, y: 0, width: 1024, height: 1024 }
+    const belowSticky = { x: 0, y: 368, w: 256, h: 328 }
+    const res = resultSpot(source, [source], [belowSticky])
+    expect(overlaps({ x: res.x, y: res.y, w: 256, h: 328 }, belowSticky)).toBe(false)
+
+    const besideSticky = { x: 336, y: 0, w: 256, h: 328 }
+    const beside = spotBeside(source, { width: 1024, height: 1024 }, [], [besideSticky])
+    expect(overlaps({ x: beside.x, y: beside.y, w: 256, h: 328 }, besideSticky)).toBe(false)
+
+    const host = createRendererCapabilityHost()
+    const live = deps([], null)
+    live.extraOccupied = () => [sticky]
+    registerStudioCapabilities(() => live, host)
+    return host.execute({ id: 'c-occ', name: 'studio.cards.create', arguments: JSON.stringify({ title: '避开便签' }) }).then((result) => {
+      expect(result.ok).toBe(true)
+      const created = live.state.canvases.at(-1)!
+      expect(overlaps(cardRect(created), sticky)).toBe(false)
+    })
   })
 })

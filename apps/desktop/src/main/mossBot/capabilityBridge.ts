@@ -473,6 +473,8 @@ export interface MossBotToolBridgeOptions {
   role: 'concierge' | 'worker' | 'maintenance'
   /** Stable board captured at turn/dispatch start so background mutations never land on the wrong board. */
   boardId?: string
+  /** Optional dynamic getter so active project board switches update L2 memory scope without restarting OMP. */
+  getBoardId?: () => string | undefined
   /** Dynamic getter so tightening permission mode takes effect immediately on the next tool call. */
   getPermissionMode?: () => MossBotPermissionMode
   /** Dynamic getters for ephemeral session-scoped Edit Mode (never persisted or model-mutable). */
@@ -587,14 +589,16 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
   const policySignature = `${[...allowed].sort().join(',')}|wh:${settings.workerHostsEnabled === true ? 1 : 0}|pm:${getPermissionMode()}|se:${getSelfEditEnabled() ? 1 : 0}|sk:${enabledSkillSig}`
   const capabilityDirectory = buildCapabilityDirectory(options.dispatcher, settings)
   const skillDirectory = buildSkillDirectoryPrompt(options.dispatcher)
-  const activeProjectId = tryParseProjectIdFromBoardId(options.boardId)
+  const getActiveBoardId = (): string | undefined => options.getBoardId?.() ?? options.boardId ?? listBoards().activeBoardId
+  const getActiveProjectId = (): string | undefined => tryParseProjectIdFromBoardId(getActiveBoardId())
   const resolveToolProjectScope = (
     requested?: 'global' | 'project',
   ): { scope: 'global' | 'project'; projectId?: string } | { error: string } => {
     const scope = requested ?? 'global'
     if (scope === 'project') {
-      if (!activeProjectId) return { error: '当前画板未绑定具体项目，无法读写项目级记忆' }
-      return { scope: 'project', projectId: activeProjectId }
+      const projectId = getActiveProjectId()
+      if (!projectId) return { error: '当前画板未绑定具体项目，无法读写项目级记忆' }
+      return { scope: 'project', projectId }
     }
     return { scope: 'global' }
   }
@@ -971,7 +975,8 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
       loadMode: 'essential',
       execute: async (args, ctx) => {
         assertNotAborted(ctx.signal)
-        const parsed = schemas.mossBotCardUpsert.parse({ card: args, ...(options.boardId ? { boardId: options.boardId } : {}) })
+        const currentBoardId = getActiveBoardId()
+        const parsed = schemas.mossBotCardUpsert.parse({ card: args, ...(currentBoardId ? { boardId: currentBoardId } : {}) })
         const blocked = await guardNativeWrite(
           {
             actionId: 'moss_bot.sticky.upsert',
@@ -984,7 +989,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
         )
         if (blocked) return blocked
         assertNotAborted(ctx.signal)
-        const res = await upsertStickyCard(parsed.card as Partial<MossBotStickyCard>, parsed.boardId)
+        const res = await upsertStickyCard(parsed.card as Partial<MossBotStickyCard>, parsed.boardId, { avoidCollisions: true })
         options.onBoardChanged(res.board, res.boards)
         if (res.card) options.onStickyLinked?.(res.card)
         return JSON.stringify({
@@ -1007,6 +1012,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
       execute: async (args, ctx) => {
         assertNotAborted(ctx.signal)
         const { cardId } = nativeStickyDeleteSchema.parse(args)
+        const currentBoardId = getActiveBoardId()
         const existing = listBoards().board.cards.find((c) => c.id === cardId)
         const blocked = await guardNativeWrite(
           {
@@ -1014,13 +1020,13 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
             packId: 'moss_bot.board',
             title: '移除画板便利贴',
             summary: existing ? `移除便利贴「${existing.title}」及其连线` : `移除便利贴 ${cardId}`,
-            argsPreview: JSON.stringify({ cardId, boardId: options.boardId }),
+            argsPreview: JSON.stringify({ cardId, boardId: currentBoardId }),
             alwaysApprove: true,
           },
           ctx.signal,
         )
         if (blocked) return blocked
-        const res = await deleteStickyCard(cardId, options.boardId)
+        const res = await deleteStickyCard(cardId, currentBoardId)
         options.onBoardChanged(res.board, res.boards)
         return JSON.stringify({ ok: true, deleted: cardId })
       },
@@ -1054,7 +1060,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
           ctx.signal,
         )
         if (blocked) return blocked
-        const res = await toggleStickyLink(fromId, toId, label, options.boardId)
+        const res = await toggleStickyLink(fromId, toId, label, getActiveBoardId())
         options.onBoardChanged(res.board, res.boards)
         return JSON.stringify({ ok: true, connected: res.connected })
       },
@@ -1315,7 +1321,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
         const parsed = nativeMemoryRecallSchema.parse(args)
         return JSON.stringify({
           matches: recallMemory(parsed.query, {
-            projectId: activeProjectId,
+            projectId: getActiveProjectId(),
             scope: parsed.scope,
             includeArchived: parsed.includeArchived,
           }),
@@ -1348,7 +1354,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
             zoomMemory({
               target: parsed.target,
               scope: targetScope.scope,
-              projectId: parsed.target === 'tree' || parsed.target === 'summary' ? activeProjectId : targetScope.projectId,
+              projectId: parsed.target === 'tree' || parsed.target === 'summary' ? getActiveProjectId() : targetScope.projectId,
               slug: parsed.slug,
               id: parsed.id,
             }),
@@ -1366,6 +1372,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
       loadMode: 'essential',
       execute: (_args, ctx) => {
         assertNotAborted(ctx.signal)
+        const activeProjectId = getActiveProjectId()
         const overview = getMemoryOverview(activeProjectId)
         return JSON.stringify({
           scope: 'all',

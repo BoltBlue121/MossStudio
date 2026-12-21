@@ -18,8 +18,10 @@ import {
   createBoard,
   deleteBoard,
   deleteStickyCard,
+  findFreeSpotNear,
   importMossBotImage,
   listBoards,
+  nextStickySpot,
   selectBoard,
   toggleStickyLink,
   upsertStickyCard,
@@ -78,6 +80,7 @@ import {
   resolveMossBotModelDetailed,
 } from '@main/mossBot/modelBridge'
 import { saveProvider } from '@main/services/ai'
+import { saveProject } from '@main/services/projects'
 import { updateSettings } from '@main/services/settings'
 import { saveTrainingHost } from '@main/services/trainingHosts'
 import { useTempDataRoot } from '../../helpers/tempDir'
@@ -1537,5 +1540,94 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     expect(resolveRemoteBundleTier('reference', { components: { dit: 'dit-unknown', textEncoder: 'te-int8', vae: 'v' } }, int4Models)).toBe(
       'high',
     )
+  })
+
+  it('avoids native project canvases on sticky placement and resolves L2 project memory dynamically', async () => {
+    const proj = saveProject({
+      id: 'proj_crosslayer',
+      name: 'Cross Layer',
+      canvases: [
+        {
+          id: 'c-native-1',
+          kind: 'layout',
+          title: '画面 1',
+          x: 36,
+          y: 36,
+          width: 1024,
+          height: 1024,
+          prompt: 'test',
+          negative: '',
+          seed: 1,
+          steps: 8,
+          cfg: 1,
+          summary: { caption: '', meta: [], canvas: 'single' },
+          layers: [],
+          adapters: [],
+        },
+      ],
+      selectedCanvasId: 'c-native-1',
+    })
+    const obstacle = { x: 36, y: 36, w: 256, h: 328 }
+    const nextSpot = nextStickySpot([], 290, 165, [obstacle])
+    expect(nextSpot.x > obstacle.x + obstacle.w || nextSpot.y > obstacle.y + obstacle.h).toBe(true)
+
+    const nudged = findFreeSpotNear({ x: 40, y: 40 }, [], 290, 165, [obstacle])
+    const clashesObstacle =
+      nudged.x < obstacle.x + obstacle.w && nudged.x + 290 > obstacle.x && nudged.y < obstacle.y + obstacle.h && nudged.y + 165 > obstacle.y
+    expect(clashesObstacle).toBe(false)
+
+    await selectBoard(`proj-${proj.id}`, 'Cross Layer')
+    const { card: autoPlaced } = await upsertStickyCard({ kind: 'task', title: '自动任务卡' }, `proj-${proj.id}`)
+    expect(autoPlaced).not.toBeNull()
+    const autoClashes =
+      autoPlaced!.x < obstacle.x + obstacle.w &&
+      autoPlaced!.x + autoPlaced!.w > obstacle.x &&
+      autoPlaced!.y < obstacle.y + obstacle.h &&
+      autoPlaced!.y + autoPlaced!.h > obstacle.y
+    expect(autoClashes).toBe(false)
+
+    // `avoidCollisions: true` nudges Bot-supplied overlapping coords, while omitting it keeps exact UI drag coords.
+    const { card: botPlaced } = await upsertStickyCard({ kind: 'note', title: 'Bot 便签', x: 40, y: 40 }, `proj-${proj.id}`, {
+      avoidCollisions: true,
+    })
+    expect(botPlaced!.x !== 40 || botPlaced!.y !== 40).toBe(true)
+    const { card: dragged } = await upsertStickyCard({ id: botPlaced!.id, x: 40, y: 40 }, `proj-${proj.id}`)
+    expect(dragged!.x).toBe(40)
+    expect(dragged!.y).toBe(40)
+
+    // Dynamic L2 project memory: tools built with `boardId: undefined` (th_main) follow activeBoardId switches.
+    const dispatcher = createBuiltinMainDispatcher()
+    const tools = buildMossBotTools({
+      dispatcher,
+      threadId: 'th_main',
+      role: 'concierge',
+      getPermissionMode: () => 'auto',
+      runInRenderer: vi.fn(async () => ({ ok: true, content: '{}' })),
+      onBoardChanged: vi.fn(),
+      onMemoryChanged: vi.fn(),
+    })
+    const ctx = () => ({ toolCallId: 'l2-1', signal: new AbortController().signal, sendUpdate: () => undefined })
+    const rememberTool = tools.tools.find((t) => t.name === 'moss_bot_memory_remember')!
+    const listMemTool = tools.tools.find((t) => t.name === 'moss_bot_memory_list')!
+
+    const savedProj = JSON.parse(
+      String(await rememberTool.execute({ scope: 'topic', memoryScope: 'project', title: '项目色板', content: '霓虹蓝与暖橙' }, ctx())),
+    ) as { ok: boolean; scope: string; projectId: string }
+    expect(savedProj).toMatchObject({ ok: true, scope: 'project', projectId: proj.id })
+
+    const invProj = JSON.parse(String(await listMemTool.execute({}, ctx()))) as {
+      activeProjectId: string
+      projectTopics?: Array<{ title: string }>
+    }
+    expect(invProj.activeProjectId).toBe(proj.id)
+    expect(invProj.projectTopics?.some((t) => t.title === '项目色板')).toBe(true)
+
+    await selectBoard('proj-proj_other', 'Other')
+    const invOther = JSON.parse(String(await listMemTool.execute({}, ctx()))) as {
+      activeProjectId: string
+      projectTopics?: Array<{ title: string }>
+    }
+    expect(invOther.activeProjectId).toBe('proj_other')
+    expect(invOther.projectTopics?.some((t) => t.title === '项目色板')).toBe(false)
   })
 })

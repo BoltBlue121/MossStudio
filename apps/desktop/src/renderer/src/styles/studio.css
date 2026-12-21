@@ -87,16 +87,13 @@
   transition: opacity 380ms var(--bot-ease);
 }
 
-/* Bot sticky-card layer gentle bloom & cross-fade (staggered 80ms on enter). */
+/* Bot sticky-card fade without creating a parent stacking context trap above native cards. */
 .studio-bot-world {
-  transform-origin: center center;
-  transition:
-    opacity 320ms var(--bot-ease),
-    transform 320ms var(--bot-ease),
-    scale 320ms var(--bot-ease);
+  transition: opacity 280ms var(--bot-ease);
 }
 
-.studio-bot-world[data-visible='true'] {
+.studio-bot-world[data-visible='true'],
+[data-sticky-layer][data-visible='true'] .studio-bot-world {
   transition-delay: 80ms;
 }
 
