@@ -63,7 +63,11 @@ export function GlobalApprovalOverlay({
   const onResolve = useCallback(
     async (id: string, decision: 'approve' | 'reject') => {
       const target = pending.find((item) => item.id === id)
-      const channel = target?.source === 'moss-bot' ? Ipc.mossBotResolveApproval : Ipc.agentHubResolveApproval
+      if (!target || !allowed(target)) {
+        setPending((current) => current.filter((item) => item.id !== id))
+        return
+      }
+      const channel = target.source === 'moss-bot' ? Ipc.mossBotResolveApproval : Ipc.agentHubResolveApproval
       setResolving((current) => new Set(current).add(id))
       try {
         const applied = await call<boolean>(channel, { id, decision })
@@ -79,10 +83,12 @@ export function GlobalApprovalOverlay({
         })
       }
     },
-    [pending, toast],
+    [allowed, pending, toast],
   )
 
-  const visible = pending.filter((item) => (item.source === 'moss-bot' ? !inlineScopes['moss-bot'] : !inlineScopes.external))
+  const visible = pending.filter(
+    (item) => allowed(item) && (item.source === 'moss-bot' ? !inlineScopes['moss-bot'] : !inlineScopes.external),
+  )
   if (!visible.length) return null
   return (
     <div

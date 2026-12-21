@@ -269,7 +269,7 @@ export function createMainCapabilityDispatcher(options: MainCapabilityDispatcher
       }
     }
 
-    if (request.signal?.aborted) {
+    if (source === 'moss-bot' && request.signal?.aborted) {
       return record(descriptor, fail('操作已取消'))
     }
     if (descriptor.target === 'renderer') {

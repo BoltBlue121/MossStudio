@@ -16,14 +16,9 @@ export function createCapabilityApprovalQueue(options: {
   const listPending = (source?: PendingCapabilityApproval['source']): PendingCapabilityApproval[] =>
     [...pending.values()].filter(({ info }) => !source || info.source === source).map(({ info }) => ({ ...info }))
   const broadcast = () => options.emit(Events.capabilityApproval, { pending: listPending() })
-  const resolve = (
-    id: string,
-    decision: 'approve' | 'reject',
-    allowedSources?: readonly PendingCapabilityApproval['source'][],
-  ): boolean => {
+  const resolve = (id: string, decision: 'approve' | 'reject', allowedSources: readonly PendingCapabilityApproval['source'][]): boolean => {
     const item = pending.get(id)
-    if (!item) return false
-    if (allowedSources && !allowedSources.includes(item.info.source)) return false
+    if (!item || !allowedSources.includes(item.info.source)) return false
     pending.delete(id)
     clearTimeout(item.timer)
     item.release()
@@ -41,9 +36,9 @@ export function createCapabilityApprovalQueue(options: {
       if (waiting >= MAX_PENDING_PER_SOURCE) return Promise.resolve(false)
       const id = randomUUID()
       return new Promise<boolean>((settle) => {
-        const timer = setTimeout(() => resolve(id, 'reject'), options.timeoutMs ?? APPROVAL_WAIT_MS)
+        const timer = setTimeout(() => resolve(id, 'reject', [info.source]), options.timeoutMs ?? APPROVAL_WAIT_MS)
         timer.unref?.()
-        const abort = (): void => void resolve(id, 'reject')
+        const abort = (): void => void resolve(id, 'reject', [info.source])
         signal?.addEventListener('abort', abort, { once: true })
         pending.set(id, {
           info: { ...info, id, createdAt: new Date().toISOString() },
