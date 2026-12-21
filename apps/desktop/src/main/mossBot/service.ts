@@ -18,6 +18,7 @@ import { agentPicturePath } from '../capabilities/agentPaths'
 import type { MainCapabilityDispatcher } from '../capabilities/dispatcher'
 import { codedError } from '../lib/codedError'
 import { getSettings } from '../services/settings'
+import { listBookmarks } from './bookmarkStore'
 import { listBoards, upsertStickyCard } from './boardStore'
 import { buildMossBotTools } from './capabilityBridge'
 import { getMemoryOverview } from './memoryStore'
@@ -164,6 +165,7 @@ export async function getMossBotState(): Promise<MossBotState> {
     templates: listStickyTemplates(),
     skills: listMossBotSkills(boundDispatcher),
     memory,
+    bookmarks: listBookmarks(),
   }
 }
 
@@ -325,6 +327,7 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
       onMemoryChanged: (memory) => pushMossBotEvent({ kind: 'memory-updated', memory }),
       onTemplatesChanged: (templates) => pushMossBotEvent({ kind: 'templates-updated', templates }),
       onSkillsChanged: (skills) => pushMossBotEvent({ kind: 'skills-updated', skills }),
+      onBookmarksChanged: (bookmarks) => pushMossBotEvent({ kind: 'bookmarks-updated', bookmarks }),
       onStickyLinked: (card) => {
         const slot = sessions.get(thread.id)
         slot?.activeTurn?.refs.push({ kind: 'sticky', id: card.id, title: card.title, subtitle: card.summary })

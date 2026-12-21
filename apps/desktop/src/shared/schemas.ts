@@ -1384,6 +1384,37 @@ export const schemas = {
     })
     .strict(),
 
+  mossBotBookmarksSetBuiltins: z
+    .object({
+      visibleBuiltins: z.array(z.enum(['host', 'model', 'memory', 'skills', 'templates', 'console'])).max(6),
+    })
+    .strict(),
+
+  mossBotBookmarkUpsert: z
+    .object({
+      id: z
+        .string()
+        .regex(/^bmk-[a-z0-9-]{1,32}$/, '书签编号无效')
+        .optional(),
+      kind: z.enum(['reminder', 'status', 'note', 'pinned-sticky']),
+      title: z.string().trim().min(1).max(24),
+      detail: z.string().max(1000).default(''),
+      tone: z.enum(['surface', 'accent', 'ok', 'warn', 'danger']).default('accent'),
+      dueHint: z.string().trim().max(16).optional(),
+      stickyId: z.string().trim().min(1).max(80).optional(),
+      boardId: z.string().trim().min(1).max(80).optional(),
+    })
+    .strict()
+    .refine((value) => value.kind !== 'pinned-sticky' || Boolean(value.stickyId && value.boardId), {
+      message: '钉选便利贴需要指定便利贴与画板编号',
+    }),
+
+  mossBotBookmarkRemove: z
+    .object({
+      id: z.string().regex(/^bmk-[a-z0-9-]{1,32}$/, '书签编号无效'),
+    })
+    .strict(),
+
   mossBotResolveApproval: z
     .object({
       id: z.string().min(1).max(120),

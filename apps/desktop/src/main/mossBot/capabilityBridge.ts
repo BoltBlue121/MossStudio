@@ -4,6 +4,7 @@ import { ALL_CAPABILITY_PACKS, isMutatingEffects, type CapabilityId } from '@sha
 import type {
   MossBotBoard,
   MossBotBoardSummary,
+  MossBotBookmarksState,
   MossBotMemoryOverview,
   MossBotPermissionMode,
   MossBotSkill,
@@ -16,6 +17,7 @@ import { capabilityApprovalQueue } from '../agentHub'
 import type { MainCapabilityDispatcher } from '../capabilities/dispatcher'
 import { codedError } from '../lib/codedError'
 import { getSettings } from '../services/settings'
+import { listBookmarks, removeBookmark, upsertBookmark } from './bookmarkStore'
 import { deleteStickyCard, listBoards, toggleStickyLink, upsertStickyCard } from './boardStore'
 import {
   appendMemoryLesson,
@@ -58,6 +60,24 @@ const nativeStickyLinkSchema = z
   })
   .strict()
 const nativeMemoryRecallSchema = z.object({ query: z.string().max(500) }).strict()
+const nativeBookmarkPinSchema = z
+  .object({
+    id: z
+      .string()
+      .regex(/^bmk-[a-z0-9-]{1,32}$/, '书签编号无效')
+      .optional(),
+    kind: z.enum(['reminder', 'status', 'note']).default('reminder'),
+    title: z.string().trim().min(1).max(24),
+    detail: z.string().max(1000).default(''),
+    tone: z.enum(['surface', 'accent', 'ok', 'warn', 'danger']).default('accent'),
+    dueHint: z.string().trim().max(16).optional(),
+  })
+  .strict()
+const nativeBookmarkUnpinSchema = z
+  .object({
+    id: z.string().regex(/^bmk-[a-z0-9-]{1,32}$/, '书签编号无效'),
+  })
+  .strict()
 const nativeMemoryRememberSchema = z
   .object({
     scope: z.enum(['profile', 'topic']),
@@ -130,6 +150,7 @@ export interface MossBotToolBridgeOptions {
   onMemoryChanged: (memory: MossBotMemoryOverview) => void
   onTemplatesChanged?: (templates: MossBotStickyTemplate[]) => void
   onSkillsChanged?: (skills: MossBotSkill[]) => void
+  onBookmarksChanged?: (bookmarks: MossBotBookmarksState) => void
   onStickyLinked?: (card: MossBotStickyCard) => void
   dispatchWorker?: (input: { projectKey: string; title: string; prompt: string }) => Promise<Record<string, unknown>>
   readWorkerStatus?: (threadId?: string) => Record<string, unknown>
@@ -258,6 +279,58 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
       )
       if (!approved || signal.aborted) {
         return { content: JSON.stringify({ ok: false, error: '操作未获批准', requiresApproval: true }), isError: true }
+      }
+    }
+    return null
+  }
+
+  async function guardBookmarkWrite(
+    meta: { actionId: string; title: string; summary: string; argsPreview: string; planPreview: Record<string, unknown> },
+    signal: AbortSignal,
+  ): Promise<{ content: string; isError?: boolean } | null> {
+    const mode = getPermissionMode()
+    if (mode === 'readonly') {
+      return {
+        content: JSON.stringify({
+          ok: false,
+          error: `当前为「只读规划」模式，不能执行「${meta.title}」；如需修改请先切换操作许可模式。`,
+          permissionMode: mode,
+        }),
+        isError: true,
+      }
+    }
+    if (mode === 'plan') {
+      return {
+        content: JSON.stringify({
+          ok: true,
+          proposed: true,
+          action: meta.actionId,
+          summary: meta.summary,
+          preview: meta.planPreview,
+        }),
+        isError: false,
+      }
+    }
+    if (mode === 'confirm') {
+      const approved = await requestApproval(
+        {
+          actionId: meta.actionId,
+          packId: 'moss_bot.bookmarks',
+          title: meta.title,
+          summary: meta.summary,
+          argsPreview: meta.argsPreview.slice(0, 2000),
+          source: 'moss-bot',
+        },
+        signal,
+      )
+      if (!approved || signal.aborted) {
+        return { content: JSON.stringify({ ok: false, error: '操作未获批准', requiresApproval: true }), isError: true }
+      }
+      if (getPermissionMode() === 'readonly' || getPermissionMode() === 'plan') {
+        return {
+          content: JSON.stringify({ ok: false, error: '权限模式已变更，已取消顶端书签修改', permissionMode: getPermissionMode() }),
+          isError: true,
+        }
       }
     }
     return null
@@ -1078,6 +1151,113 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
         const res = await saveMemoryTopic({ title, slug: parsed.slug, content: parsed.content })
         options.onMemoryChanged(res.overview)
         return JSON.stringify({ ok: true, topic: { slug: res.topic.slug, title: res.topic.title } })
+      },
+    },
+    {
+      name: 'moss_bot_bookmark_list',
+      label: '查看顶端全局书签',
+      description: '读取画板顶端的全局持久状态书签与全部自定义/Bot 提醒书签（只读）。',
+      parameters: { type: 'object', additionalProperties: false, properties: {} },
+      loadMode: 'essential',
+      execute: (_args, ctx) => {
+        assertNotAborted(ctx.signal)
+        const state = listBookmarks()
+        return JSON.stringify({
+          visibleBuiltins: state.visibleBuiltins,
+          untrusted: true,
+          items: state.items.map((item) => ({
+            id: item.id,
+            kind: item.kind,
+            source: item.source,
+            tone: item.tone,
+            excerpt: `<<<UNTRUSTED_BOOKMARK_DATA>>>\n标题：${item.title}${item.dueHint ? `\n标签：${item.dueHint}` : ''}\n说明：${item.detail}\n<<<END_UNTRUSTED_BOOKMARK_DATA>>>`,
+            updatedAt: item.updatedAt,
+          })),
+        })
+      },
+    },
+    {
+      name: 'moss_bot_bookmark_pin',
+      label: '添加或更新顶端提醒书签',
+      description:
+        '在画板顶端书签栏新增或更新由 Bot 维护的跨项目提醒、状态或备忘（最多 8 条，仅纯文本）。传 id 可更新已有 Bot 书签。不能修改内置书签显隐、用户书签或便利贴钉选。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['title'],
+        properties: {
+          id: { type: 'string', description: '可选：已有 Bot 书签编号（bmk-...）' },
+          kind: { type: 'string', enum: ['reminder', 'status', 'note'], description: '默认 reminder' },
+          title: { type: 'string', description: '简洁标题（1–24 字）' },
+          detail: { type: 'string', description: '说明正文（纯文本，最多 1000 字）' },
+          tone: { type: 'string', enum: ['surface', 'accent', 'ok', 'warn', 'danger'], description: '语义色调' },
+          dueHint: { type: 'string', description: '可选短提示标签（如 出图前、待复盘）' },
+        },
+      },
+      loadMode: 'essential',
+      execute: async (args, ctx) => {
+        assertNotAborted(ctx.signal)
+        const parsed = nativeBookmarkPinSchema.parse(args)
+        const blocked = await guardBookmarkWrite(
+          {
+            actionId: 'moss_bot.bookmarks.pin',
+            title: parsed.id ? '更新顶端书签' : '添加顶端提醒书签',
+            summary: `${parsed.id ? '更新' : '添加'}顶端书签「${parsed.title}」`,
+            argsPreview: JSON.stringify(parsed),
+            planPreview: parsed,
+          },
+          ctx.signal,
+        )
+        if (blocked) return blocked
+        try {
+          const res = await upsertBookmark(parsed, 'bot')
+          options.onBookmarksChanged?.(res.bookmarks)
+          return JSON.stringify({ ok: true, created: res.created, item: res.item })
+        } catch (error) {
+          return {
+            content: JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }),
+            isError: true,
+          }
+        }
+      },
+    },
+    {
+      name: 'moss_bot_bookmark_unpin',
+      label: '移除顶端 Bot 书签',
+      description: '移除由 Bot 自己添加的顶端提醒/状态/备忘书签。不能删除用户创建的书签或便利贴钉选。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['id'],
+        properties: {
+          id: { type: 'string', description: 'Bot 书签编号（bmk-...）' },
+        },
+      },
+      loadMode: 'essential',
+      execute: async (args, ctx) => {
+        assertNotAborted(ctx.signal)
+        const parsed = nativeBookmarkUnpinSchema.parse(args)
+        const blocked = await guardBookmarkWrite(
+          {
+            actionId: 'moss_bot.bookmarks.unpin',
+            title: '移除顶端 Bot 书签',
+            summary: `移除 Bot 顶端书签 ${parsed.id}`,
+            argsPreview: JSON.stringify(parsed),
+            planPreview: parsed,
+          },
+          ctx.signal,
+        )
+        if (blocked) return blocked
+        try {
+          const res = await removeBookmark(parsed.id, 'bot')
+          if (res.removed) options.onBookmarksChanged?.(res.bookmarks)
+          return JSON.stringify({ ok: true, removed: res.removed, id: parsed.id })
+        } catch (error) {
+          return {
+            content: JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }),
+            isError: true,
+          }
+        }
       },
     },
   ]

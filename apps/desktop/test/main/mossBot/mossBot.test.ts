@@ -1,9 +1,16 @@
-import { writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { createCapabilityApprovalQueue } from '@main/agentHub/approvalQueue'
 import { createBuiltinMainDispatcher } from '@main/capabilities'
 import { paths } from '@main/lib/paths'
+import {
+  listBookmarks,
+  removeBookmark,
+  sanitizeBookmarkText,
+  setVisibleBookmarkBuiltins,
+  upsertBookmark,
+} from '@main/mossBot/bookmarkStore'
 import {
   createBoard,
   deleteBoard,
@@ -794,5 +801,127 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     expect(((await templateDeleteTool.execute({ id: customTpl.template.id }, ctx())) as { isError?: boolean }).isError).toBeFalsy()
     expect(listStickyTemplates().some((t) => t.id === customTpl.template.id)).toBe(false)
     setMossBotSelfEditState(false)
+  })
+
+  it('persists global bookmarks with caps, dedupe, sanitization, corrupt-file preservation, and Bot permission matrix', async () => {
+    // Default ENOENT returns default builtins without writing until mutated.
+    expect(listBookmarks().visibleBuiltins).toEqual(['host', 'memory', 'skills', 'templates', 'console'])
+    expect(listBookmarks().items).toEqual([])
+
+    // Control & bidi override characters are stripped cleanly.
+    expect(sanitizeBookmarkText('提醒\u202E\u0007导出\n定稿', 24, false)).toBe('提醒导出 定稿')
+    expect(sanitizeBookmarkText('第一行\u202E\n第二行\u0000', 100, true)).toBe('第一行\n第二行')
+
+    // User pins a sticky twice -> deduped cleanly in place.
+    const pin1 = await upsertBookmark(
+      { kind: 'pinned-sticky', title: '角色设定', stickyId: 's-1', boardId: 'proj-p1', tone: 'accent' },
+      'user',
+    )
+    const pin2 = await upsertBookmark(
+      { kind: 'pinned-sticky', title: '角色设定（改）', stickyId: 's-1', boardId: 'proj-p1', tone: 'ok' },
+      'user',
+    )
+    expect(pin1.created).toBe(true)
+    expect(pin2.created).toBe(false)
+    expect(pin2.item.id).toBe(pin1.item.id)
+    expect(listBookmarks().items).toHaveLength(1)
+
+    // Visible builtins update cleanly & dedupe.
+    const updatedBuiltins = await setVisibleBookmarkBuiltins(['host', 'model', 'host', 'console'])
+    expect(updatedBuiltins.visibleBuiltins).toEqual(['host', 'model', 'console'])
+
+    // Ownership isolation: Bot cannot create pinned-sticky, update user bookmark, or delete user bookmark.
+    await expect(
+      upsertBookmark({ kind: 'pinned-sticky', title: '越权', stickyId: 's-2', boardId: 'proj-p1' }, 'bot'),
+    ).rejects.toMatchObject({ code: 'BOOKMARK_FORBIDDEN' })
+    await expect(upsertBookmark({ id: pin1.item.id, kind: 'note', title: '篡改用户书签' }, 'bot')).rejects.toMatchObject({
+      code: 'BOOKMARK_FORBIDDEN',
+    })
+    await expect(removeBookmark(pin1.item.id, 'bot')).rejects.toMatchObject({ code: 'BOOKMARK_FORBIDDEN' })
+
+    // Concurrent creates serialize cleanly and enforce Bot cap (8) without evicting.
+    await Promise.all(
+      Array.from({ length: 8 }, (_, idx) =>
+        upsertBookmark({ kind: 'reminder', title: `Bot 提醒 ${idx + 1}`, detail: '内容', tone: 'warn' }, 'bot'),
+      ),
+    )
+    expect(listBookmarks().items.filter((i) => i.source === 'bot')).toHaveLength(8)
+    await expect(upsertBookmark({ kind: 'reminder', title: '第 9 条', tone: 'warn' }, 'bot')).rejects.toMatchObject({
+      code: 'BOOKMARK_BOT_LIMIT',
+    })
+    // Updating an existing Bot bookmark at cap is still allowed.
+    const firstBot = listBookmarks().items.find((i) => i.source === 'bot')!
+    const updAtCap = await upsertBookmark({ id: firstBot.id, kind: 'reminder', title: 'Bot 提醒 1（更新）' }, 'bot')
+    expect(updAtCap.created).toBe(false)
+
+    // User cap (16 total): we already have 1 user + 8 bot = 9 -> add 7 more user bookmarks, then 17th fails.
+    for (let i = 0; i < 7; i += 1) {
+      await upsertBookmark({ kind: 'note', title: `用户备忘 ${i + 1}` }, 'user')
+    }
+    expect(listBookmarks().items).toHaveLength(16)
+    await expect(upsertBookmark({ kind: 'note', title: '超限备忘' }, 'user')).rejects.toMatchObject({ code: 'BOOKMARK_LIMIT' })
+
+    // Free one Bot slot to test native tool permission matrix.
+    await removeBookmark(firstBot.id, 'bot')
+
+    const dispatcher = createBuiltinMainDispatcher({ settings: { externalAgentsEnabled: false } })
+    let mode: MossBotPermissionMode = 'readonly'
+    let approvals = 0
+    const bundle = buildMossBotTools({
+      dispatcher,
+      threadId: 'th_main',
+      role: 'concierge',
+      getPermissionMode: () => mode,
+      requestApproval: async () => {
+        approvals += 1
+        return true
+      },
+      runInRenderer: async () => ({ callId: 'c1', ok: true, content: '{}' }),
+      onBoardChanged: () => undefined,
+      onMemoryChanged: () => undefined,
+    })
+    const listTool = bundle.tools.find((t) => t.name === 'moss_bot_bookmark_list')!
+    const pinTool = bundle.tools.find((t) => t.name === 'moss_bot_bookmark_pin')!
+    const unpinTool = bundle.tools.find((t) => t.name === 'moss_bot_bookmark_unpin')!
+    const ctx = () => ({ signal: new AbortController().signal, callId: 't1' })
+
+    // `list` always works and wraps untrusted text neutrally.
+    const listed = JSON.parse(String(await listTool.execute({}, ctx()))) as {
+      untrusted: boolean
+      items: Array<{ excerpt: string }>
+    }
+    expect(listed.untrusted).toBe(true)
+    expect(listed.items[0]!.excerpt).toContain('<<<UNTRUSTED_BOOKMARK_DATA>>>')
+
+    // `readonly` denies pin/unpin.
+    mode = 'readonly'
+    expect(((await pinTool.execute({ title: '只读阻止' }, ctx())) as { isError?: boolean }).isError).toBe(true)
+
+    // `plan` returns dry-run proposal without mutating store.
+    mode = 'plan'
+    const planRaw = (await pinTool.execute({ title: '方案预览' }, ctx())) as { content: string; isError?: boolean }
+    const planRes = JSON.parse(planRaw.content) as { proposed?: boolean }
+    expect(planRes.proposed).toBe(true)
+    expect(listBookmarks().items.some((i) => i.title === '方案预览')).toBe(false)
+
+    // `confirm` asks approval card before mutating.
+    mode = 'confirm'
+    const beforeApprovals = approvals
+    const confirmRaw = String(await pinTool.execute({ title: '确认提醒', dueHint: '出图前' }, ctx()))
+    expect(approvals).toBe(beforeApprovals + 1)
+    const confirmed = JSON.parse(confirmRaw) as { ok: boolean; item: { id: string; source: string } }
+    expect(confirmed.ok).toBe(true)
+    expect(confirmed.item.source).toBe('bot')
+
+    // `auto` unpins own Bot bookmark cleanly and refuses user bookmark.
+    mode = 'auto'
+    expect(((await unpinTool.execute({ id: pin1.item.id }, ctx())) as { isError?: boolean }).isError).toBe(true)
+    expect(JSON.parse(String(await unpinTool.execute({ id: confirmed.item.id }, ctx())))).toMatchObject({ ok: true, removed: true })
+
+    // Corrupt file on disk is NEVER silently overwritten by subsequent mutations.
+    const corrupt = '{invalid-json'
+    writeFileSync(paths.mossBotBookmarks(), corrupt, 'utf8')
+    await expect(upsertBookmark({ kind: 'note', title: '不应覆盖' }, 'user')).rejects.toMatchObject({ code: 'BOOKMARKS_CORRUPT' })
+    expect(readFileSync(paths.mossBotBookmarks(), 'utf8')).toBe(corrupt)
   })
 })

@@ -111,6 +111,7 @@ export const paths = {
   mossBotBoards: () => join(root(), 'moss-bot', 'boards'),
   mossBotAssets: () => join(root(), 'moss-bot', 'assets'),
   mossBotTemplates: () => join(root(), 'moss-bot', 'templates.json'),
+  mossBotBookmarks: () => join(root(), 'moss-bot', 'bookmarks.json'),
   mossBotState: () => join(root(), 'moss-bot', 'state.json'),
   trainerRoot: (custom?: string | null) => (custom ? resolve(custom) : join(root(), 'trainer')),
   trainerGit: () => join(root(), 'trainer', 'git'),

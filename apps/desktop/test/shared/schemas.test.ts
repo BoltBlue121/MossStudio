@@ -1430,6 +1430,37 @@ const cases = {
     rejects: { 'bad id': { id: 'invalid' }, extra: { id: 'les-abcd1234', all: true } },
   },
 
+  mossBotBookmarksSetBuiltins: {
+    valid: { visibleBuiltins: ['host', 'memory', 'console'] },
+    accepts: { empty: { visibleBuiltins: [] }, all: { visibleBuiltins: ['host', 'model', 'memory', 'skills', 'templates', 'console'] } },
+    rejects: {
+      unknown: { visibleBuiltins: ['bogus'] },
+      tooMany: { visibleBuiltins: ['host', 'model', 'memory', 'skills', 'templates', 'console', 'host'] },
+      extra: { visibleBuiltins: ['host'], extra: true },
+    },
+  },
+
+  mossBotBookmarkUpsert: {
+    valid: { kind: 'reminder', title: '导出 2× 定稿', detail: '确认肤色与边缘', tone: 'warn', dueHint: '出图前' },
+    accepts: {
+      minimal: { kind: 'note', title: '风格备注' },
+      update: { id: 'bmk-abcd1234', kind: 'status', title: '当前机器', detail: 'RTX 4090', tone: 'ok' },
+      pinned: { kind: 'pinned-sticky', title: '角色卡', stickyId: 'sticky-1', boardId: 'proj-p1', tone: 'accent' },
+    },
+    rejects: {
+      blankTitle: { kind: 'reminder', title: '   ' },
+      titleTooLong: { kind: 'reminder', title: 'x'.repeat(25) },
+      pinnedMissingRef: { kind: 'pinned-sticky', title: '缺少引用' },
+      badId: { id: 'bad-id', kind: 'note', title: '备注' },
+      extra: { kind: 'note', title: '备注', source: 'user' },
+    },
+  },
+
+  mossBotBookmarkRemove: {
+    valid: { id: 'bmk-abcd1234' },
+    rejects: { 'bad id': { id: 'invalid' }, extra: { id: 'bmk-abcd1234', force: true } },
+  },
+
   mossBotResolveApproval: {
     valid: { id: 'a1', decision: 'approve' },
     accepts: { reject: { id: 'a1', decision: 'reject' } },
@@ -1497,6 +1528,9 @@ const STRICT = new Set<keyof Schemas>([
   'mossBotMemoryLessonAdd',
   'mossBotMemoryLessonUpdate',
   'mossBotMemoryLessonDelete',
+  'mossBotBookmarksSetBuiltins',
+  'mossBotBookmarkUpsert',
+  'mossBotBookmarkRemove',
   'mossBotResolveApproval',
   'mossBotEventsSince',
 ])

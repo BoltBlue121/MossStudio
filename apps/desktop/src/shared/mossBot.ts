@@ -58,6 +58,34 @@ export type MossBotStickyTemplateCategory = 'studio' | 'bot' | 'custom'
 export type MossBotManagementPanel = 'memory' | 'skills' | 'templates' | 'console'
 export type MossBotFeatureFlag = 'externalImageEditEnabled' | 'gbcEnabled' | 'trainingEnabled' | 'remoteHostsEnabled'
 
+export type MossBotBookmarkBuiltinId = 'host' | 'model' | 'memory' | 'skills' | 'templates' | 'console'
+export type MossBotBookmarkKind = 'reminder' | 'status' | 'note' | 'pinned-sticky'
+export type MossBotBookmarkSource = 'bot' | 'user'
+
+export const DEFAULT_VISIBLE_BOOKMARK_BUILTINS: readonly MossBotBookmarkBuiltinId[] = ['host', 'memory', 'skills', 'templates', 'console']
+
+export const MAX_BOOKMARK_ITEMS = 16
+export const MAX_BOT_BOOKMARK_ITEMS = 8
+
+export interface MossBotBookmarkItem {
+  id: string
+  kind: MossBotBookmarkKind
+  title: string
+  detail: string
+  tone: MossBotStickyTone
+  source: MossBotBookmarkSource
+  dueHint?: string
+  stickyId?: string
+  boardId?: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface MossBotBookmarksState {
+  visibleBuiltins: MossBotBookmarkBuiltinId[]
+  items: MossBotBookmarkItem[]
+}
+
 export interface MossBotStickyTemplate {
   id: string
   name: string
@@ -240,6 +268,7 @@ export interface MossBotState {
   templates: MossBotStickyTemplate[]
   skills: MossBotSkill[]
   memory: MossBotMemoryOverview
+  bookmarks?: MossBotBookmarksState
 }
 
 export type MossBotEventPayload =
@@ -254,6 +283,7 @@ export type MossBotEventPayload =
   | { kind: 'permission-updated'; permissionMode: MossBotPermissionMode }
   | { kind: 'self-edit-updated'; selfEditEnabled: boolean }
   | { kind: 'memory-updated'; memory: MossBotMemoryOverview }
+  | { kind: 'bookmarks-updated'; bookmarks: MossBotBookmarksState }
   | { kind: 'runtime-updated'; runtime: MossBotRuntimeInfo }
   | { kind: 'error'; threadId?: string; message: string }
 

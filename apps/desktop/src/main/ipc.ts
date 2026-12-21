@@ -34,6 +34,7 @@ import {
   invalidateMossBotSessions,
   listMossBotEventsSince,
   mossBotBoards,
+  mossBotBookmarks,
   mossBotMemory,
   mossBotSkills,
   mossBotTemplates,
@@ -485,6 +486,12 @@ export function registerIpc(): void {
   handleMossBot(Ipc.mossBotMemoryLessonAdd, schemas.mossBotMemoryLessonAdd, (input) => mossBotMemory.addLesson(input))
   handleMossBot(Ipc.mossBotMemoryLessonUpdate, schemas.mossBotMemoryLessonUpdate, (input) => mossBotMemory.updateLesson(input))
   handleMossBot(Ipc.mossBotMemoryLessonDelete, schemas.mossBotMemoryLessonDelete, ({ id }) => mossBotMemory.forgetLesson(id))
+  handleMossBot(Ipc.mossBotBookmarksGet, null, () => mossBotBookmarks.list())
+  handleMossBot(Ipc.mossBotBookmarksSetBuiltins, schemas.mossBotBookmarksSetBuiltins, ({ visibleBuiltins }) =>
+    mossBotBookmarks.setVisibleBuiltins(visibleBuiltins),
+  )
+  handleMossBot(Ipc.mossBotBookmarkUpsert, schemas.mossBotBookmarkUpsert, (input) => mossBotBookmarks.upsert(input, 'user'))
+  handleMossBot(Ipc.mossBotBookmarkRemove, schemas.mossBotBookmarkRemove, ({ id }) => mossBotBookmarks.remove(id, 'user'))
   handleMossBot(Ipc.mossBotApprovals, null, () => capabilityApprovalQueue.listPending('moss-bot'))
   handleMossBot(Ipc.mossBotResolveApproval, schemas.mossBotResolveApproval, ({ id, decision }) =>
     capabilityApprovalQueue.resolve(id, decision, ['moss-bot']),
