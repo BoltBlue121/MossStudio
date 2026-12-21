@@ -240,6 +240,18 @@ describe('remote.hosts.select', () => {
     expect(off.selected).toEqual(['local'])
   })
 
+  it('refreshes remoteHosts once when a newly saved host is not yet in the cached list', async () => {
+    const { live, selected, run } = setup()
+    const freshHost = { id: 'colab-l4', name: 'Colab L4', kind: 'ssh' } as unknown as ManagedHost
+    const refresh = vi.fn(async () => [sshHost, freshHost])
+    live.refreshRemoteHosts = refresh
+    expect(await run({ hostId: 'colab-l4' })).toMatchObject({ ok: true, body: { ok: true, hostId: 'colab-l4' } })
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(selected).toEqual(['colab-l4'])
+    expect(await run({ hostId: 'still-missing' })).toEqual({ ok: false, body: { error: '没有这个远程主机：still-missing' } })
+    expect(refresh).toHaveBeenCalledTimes(2)
+  })
+
   it('registers nothing for remote hosts when the registry has no such pack', () => {
     const host = createRendererCapabilityHost(createCapabilityRegistry(withoutRemote))
     const dispose = registerStudioCapabilities(() => deps([], null), host)

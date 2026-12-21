@@ -1,6 +1,8 @@
+import { nativeTheme } from 'electron'
 import { z } from 'zod'
 import type { AiToolCall, AiToolResult } from '@shared/ai'
 import { ALL_CAPABILITY_PACKS, isMutatingEffects, type CapabilityId } from '@shared/capabilities'
+import { Events } from '@shared/channels'
 import type {
   MossBotBoard,
   MossBotBoardSummary,
@@ -16,6 +18,8 @@ import type { Settings } from '@shared/types'
 import { capabilityApprovalQueue } from '../agentHub'
 import type { MainCapabilityDispatcher } from '../capabilities/dispatcher'
 import { codedError } from '../lib/codedError'
+import { emit } from '../lib/events'
+import { invalidateCatalog } from '../services/models'
 import { getSettings, updateSettings } from '../services/settings'
 import { getTrainingHost, saveTrainingHost } from '../services/trainingHosts'
 import { listBookmarks, removeBookmark, sanitizeBookmarkText, upsertBookmark } from './bookmarkStore'
@@ -1695,7 +1699,10 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
         if (isMaintenance && (!getSelfEditEnabled() || getSelfEditGeneration() !== capturedGen)) {
           return { content: JSON.stringify({ ok: false, error: '维护模式已退出或会话已变更，已取消配置修改' }), isError: true }
         }
+        const before = getSettings()
         const updated = updateSettings(patch)
+        if (before.theme !== updated.theme) nativeTheme.themeSource = updated.theme
+        emit(Events.settingsChanged, updated)
         return JSON.stringify({ ok: true, settings: readSafeMaintenanceSettings(updated) })
       },
     },
@@ -1778,6 +1785,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
             isError: true,
           }
         }
+        invalidateCatalog()
         const saved = saveTrainingHost({
           id: parsed.id,
           name: parsed.name,
@@ -1796,6 +1804,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
           instanceRoot: parsed.instanceRoot,
           modelsRoot: parsed.modelsRoot,
         })
+        emit(Events.hostsChanged, { id: saved.id })
         return JSON.stringify({
           ok: true,
           host: {

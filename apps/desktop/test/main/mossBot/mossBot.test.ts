@@ -3,7 +3,9 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { createCapabilityApprovalQueue } from '@main/agentHub/approvalQueue'
 import { createBuiltinMainDispatcher } from '@main/capabilities'
+import { onEmit } from '@main/lib/events'
 import { paths } from '@main/lib/paths'
+import { Events } from '@shared/channels'
 import {
   listBookmarks,
   removeBookmark,
@@ -981,28 +983,38 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
 
     creativeMode = 'auto'
     creativeApproveImpl = async () => true
-    const mainHostSaved = JSON.parse(
-      String(
-        await mainRemoteHostSave.execute(
-          {
-            name: 'Normal Mode GPU',
-            sshCommand: 'ssh -p 2244 root@normal.example.com',
-            identityFile: 'C:/Users/demo/.ssh/private_key_name',
-          },
-          ctx(),
+    const emittedEvents: Array<{ channel: string; payload: unknown }> = []
+    const stopEmit = onEmit((channel, payload) => emittedEvents.push({ channel, payload }))
+    try {
+      const mainHostSaved = JSON.parse(
+        String(
+          await mainRemoteHostSave.execute(
+            {
+              name: 'Normal Mode GPU',
+              sshCommand: 'ssh -p 2244 root@normal.example.com',
+              identityFile: 'C:/Users/demo/.ssh/private_key_name',
+            },
+            ctx(),
+          ),
         ),
-      ),
-    ) as { ok: boolean; host: { name: string; target: string } }
-    expect(mainHostSaved.ok).toBe(true)
-    expect(mainHostSaved.host.target).toBe('root@normal.example.com:2244')
-    expect(JSON.stringify(mainHostSaved)).not.toContain('private_key_name')
+      ) as { ok: boolean; host: { id: string; name: string; target: string } }
+      expect(mainHostSaved.ok).toBe(true)
+      expect(mainHostSaved.host.target).toBe('root@normal.example.com:2244')
+      expect(JSON.stringify(mainHostSaved)).not.toContain('private_key_name')
+      expect(emittedEvents).toContainEqual({ channel: Events.hostsChanged, payload: { id: mainHostSaved.host.id } })
 
-    const mainSettingsRes = JSON.parse(String(await mainSettingsUpdate.execute({ workerHostsEnabled: false }, ctx()))) as {
-      ok: boolean
-      settings: { workerHostsEnabled: boolean }
+      const mainSettingsRes = JSON.parse(
+        String(await mainSettingsUpdate.execute({ workerHostsEnabled: false, theme: 'light' }, ctx())),
+      ) as {
+        ok: boolean
+        settings: { workerHostsEnabled: boolean; theme: string }
+      }
+      expect(mainSettingsRes).toMatchObject({ ok: true, settings: { workerHostsEnabled: false, theme: 'light' } })
+      expect(creativeApprovals.at(-1)).toBe('moss_bot.ops.studio_settings')
+      expect(emittedEvents.some((e) => e.channel === Events.settingsChanged)).toBe(true)
+    } finally {
+      stopEmit()
     }
-    expect(mainSettingsRes).toMatchObject({ ok: true, settings: { workerHostsEnabled: false } })
-    expect(creativeApprovals.at(-1)).toBe('moss_bot.ops.studio_settings')
 
     // Exiting Maintenance Mode clears `moss_bot.self_edit.*` approvals without cancelling normal `moss_bot.ops.*` approvals.
     const queue = createCapabilityApprovalQueue({ emit: vi.fn() })

@@ -518,6 +518,13 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
     return onEvent<GpuInventorySnapshot>(Events.gpuInventory, setGpuInventory)
   }, [])
 
+  const refreshRemoteHosts = useCallback(async (): Promise<ManagedHost[]> => {
+    const list = await call<ManagedHost[]>(Ipc.hostsList)
+    const ssh = list.filter((host) => host.kind === 'ssh')
+    setHosts(ssh)
+    return ssh
+  }, [])
+
   // SSH machines only matter when the 远程主机 feature is on.
   useEffect(() => {
     if (!remoteEnabled) return
@@ -897,6 +904,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
     gpuInventory,
     jobs,
     remoteHosts: hosts,
+    refreshRemoteHosts,
     selectRemoteHost,
     problems: () => {
       const { project: p } = live.current

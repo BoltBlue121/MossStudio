@@ -99,6 +99,8 @@ export interface StudioCapabilityDeps {
   problems: () => string[]
   /** The SSH hosts 运行位置 offers (loaded while the 远程主机 feature is on). */
   remoteHosts?: readonly ManagedHost[]
+  /** Reload SSH hosts on demand when a just-saved host is not in the cached list yet. */
+  refreshRemoteHosts?: () => Promise<readonly ManagedHost[]>
   /** Switch 运行位置: `local` for this computer, else a host id from `remoteHosts`. */
   selectRemoteHost?: (hostId: string) => void
 }
@@ -644,14 +646,19 @@ export function registerStudioCapabilities(
   if (host.registry.getAction(REMOTE_HOSTS_SELECT)?.descriptor.packId === REMOTE_HOSTS_PACK) {
     disposers.push(
       host.registerPackHandlers(REMOTE_HOSTS_PACK, {
-        [REMOTE_HOSTS_SELECT]: (args) => {
+        [REMOTE_HOSTS_SELECT]: async (args) => {
           const deps = getDeps()
           const hostId = typeof args.hostId === 'string' ? args.hostId.trim() : ''
           if (!hostId) throw new CapabilityFailure(`请提供 hostId：「${LOCAL_HOST_ID}」表示本机，或远程主机的 id`)
           if (!deps.selectRemoteHost) throw new CapabilityFailure('当前环境不支持切换运行位置')
           if (hostId !== LOCAL_HOST_ID) {
             if (deps.settings?.remoteHostsEnabled !== true) throw new CapabilityFailure('远程主机功能还没打开，请先在设置里开启')
-            if (!deps.remoteHosts?.some((item) => item.id === hostId)) {
+            let found = deps.remoteHosts?.some((item) => item.id === hostId) === true
+            if (!found && deps.refreshRemoteHosts) {
+              const refreshed = await deps.refreshRemoteHosts()
+              found = refreshed.some((item) => item.id === hostId)
+            }
+            if (!found) {
               throw new CapabilityFailure(`没有这个远程主机：${hostId}`)
             }
           }
