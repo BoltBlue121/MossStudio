@@ -309,11 +309,11 @@ function isDeepSeekModel(baseUrl: string, model: string): boolean {
  * initial `thinkingLevel`) so live `set_thinking_level` hot-switches `off -> high` safely.
  */
 export function modelSupportsReasoning(kind: AiProviderKind, baseUrl: string, model: string): boolean {
-  if (isDeepSeekModel(baseUrl, model)) return true
-  if (kind === 'anthropic' || kind === 'gemini') return true
   if (/qwen3/i.test(model)) {
     return /thinking/i.test(model) || !NON_REASONING_VARIANT_RE.test(model)
   }
+  if (isDeepSeekModel(baseUrl, model)) return true
+  if (kind === 'anthropic' || kind === 'gemini') return true
   return REASONING_MODEL_RE.test(model)
 }
 

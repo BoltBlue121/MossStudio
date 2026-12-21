@@ -226,6 +226,7 @@ interface ActiveTurn {
   refs: MossBotCardRef[]
   timeout: TurnTimeoutController
   finished: boolean
+  stopRequested?: boolean
   onFinish?: (msg: MossBotMessage, status: 'completed' | 'aborted' | 'error') => void
 }
 
@@ -242,8 +243,37 @@ interface SessionSlot {
   lastTurnBoardId?: string
   lastMemoryRevision: number
   lastMemoryProjectId?: string
-  effectiveThinkingLevel?: MossBotThinkingLevel
+  effectiveThinkingLevel?: string
+  thinkingSyncSeq?: number
   activeTurn: ActiveTurn | null
+}
+
+/**
+ * Single centralized thinking-level sync path used by startup reconciliation,
+ * pre-send retry, and live settings updates so `effectiveThinkingLevel` never
+ * goes stale after a failed hot-switch or out-of-order concurrent change.
+ */
+async function applySlotThinkingLevel(slot: SessionSlot, target: MossBotThinkingLevel): Promise<boolean> {
+  const client = slot.client
+  const seq = (slot.thinkingSyncSeq ?? 0) + 1
+  slot.thinkingSyncSeq = seq
+  if (!client?.alive) {
+    slot.effectiveThinkingLevel = undefined
+    return false
+  }
+  try {
+    await client.setThinkingLevel(target)
+    if (slot.client === client && slot.thinkingSyncSeq === seq) {
+      slot.effectiveThinkingLevel = target
+    }
+    return true
+  } catch (error) {
+    if (slot.client === client && slot.thinkingSyncSeq === seq) {
+      slot.effectiveThinkingLevel = undefined
+    }
+    console.warn(`[moss-bot] failed to sync thinking level (${target}) on ${slot.threadId}`, error)
+    return false
+  }
 }
 
 /**
@@ -720,6 +750,7 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
         }
       },
       onThinkingLevelChanged: (level) => {
+        placeholderSlot.effectiveThinkingLevel = level
         const prev = statsByThread.get(thread.id)
         if (prev) {
           const next = { ...prev, effectiveThinkingLevel: level, updatedAt: new Date().toISOString() }
@@ -746,15 +777,9 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const latestThinking = getMossBotThinkingLevel()
       if (latestThinking === appliedThinking) break
-      try {
-        await client.setThinkingLevel(latestThinking)
-        appliedThinking = latestThinking
-        placeholderSlot.effectiveThinkingLevel = latestThinking
-      } catch (error) {
-        console.warn(`[moss-bot] failed to reconcile thinking level after startup on ${thread.id}`, error)
-        placeholderSlot.effectiveThinkingLevel = undefined
-        break
-      }
+      const ok = await applySlotThinkingLevel(placeholderSlot, latestThinking)
+      if (!ok) break
+      appliedThinking = latestThinking
       if (lifecycleGen !== gen || getSettings().mossBotEnabled !== true || sessions.get(thread.id) !== placeholderSlot) {
         await releaseSlot(placeholderSlot)
         throw codedError('E_FEATURE_OFF', 'Moss Bot 已关闭或已重置')
@@ -1014,12 +1039,23 @@ async function startTurn(
     const curMemRev = getMemoryRevision()
     const desiredThinking = getMossBotThinkingLevel()
     if (slot.effectiveThinkingLevel !== desiredThinking) {
-      try {
-        await slot.client.setThinkingLevel(desiredThinking)
-        slot.effectiveThinkingLevel = desiredThinking
-      } catch (error) {
-        console.warn(`[moss-bot] failed to retry thinking level sync on ${threadId}`, error)
-      }
+      await applySlotThinkingLevel(slot, desiredThinking)
+    }
+    // Revalidate ownership, active-turn identity, and stop requests after awaiting thinking-level sync.
+    if (turn.finished || slot.activeTurn !== turn) {
+      return { messageId: assistantId, threadId }
+    }
+    if (turn.stopRequested) {
+      finishTurn(slot, { status: 'aborted', errorMessage: '已停止本次回复。', settled: true })
+      return { messageId: assistantId, threadId }
+    }
+    if (lifecycleGen !== startGen || getSettings().mossBotEnabled !== true || sessions.get(threadId) !== slot || !slot.client?.alive) {
+      finishTurn(slot, { status: 'aborted', errorMessage: '已停止本次回复。', settled: true })
+      throw codedError('E_OMP_CLOSED', 'Moss Bot 引擎状态已变更，请重试')
+    }
+    if (thread.role === 'maintenance' && (!getMossBotSelfEditEnabled() || getMossBotSelfEditGeneration() !== startSelfEditGen)) {
+      finishTurn(slot, { status: 'aborted', errorMessage: '维护模式已关闭，已取消本次发送。', settled: true })
+      throw codedError('E_MAINTENANCE_OFF', '维护模式已关闭，请重新开启后再发送维护指令')
     }
     let ompPrompt = buildOmpPromptWithContext(input.message, input.contextRefs)
     const memoryChanged = slot.lastMemoryRevision !== curMemRev || slot.lastMemoryProjectId !== turnProjectId
@@ -1055,6 +1091,7 @@ export async function stopMossBotThread(threadId?: string): Promise<boolean> {
         return
       }
       const targetTurn = slot.activeTurn
+      if (targetTurn) targetTurn.stopRequested = true
       await slot.client.abort()
       if (!targetTurn) return
       setTimeout(() => {
@@ -1141,12 +1178,13 @@ export async function setMossBotThinkingLevel(level: MossBotThinkingLevel): Prom
   // Live hot-switch across all warm OMP processes without restarting so prompt cache stays 100% intact.
   await Promise.all(
     [...sessions.values()].map(async (slot) => {
-      if (!slot.client?.alive) return
-      try {
-        await slot.client.setThinkingLevel(next)
+      if (!slot.client?.alive) {
+        slot.effectiveThinkingLevel = undefined
+        return
+      }
+      const ok = await applySlotThinkingLevel(slot, next)
+      if (ok && slot.client?.alive) {
         await refreshMossBotStats(slot.threadId)
-      } catch (error) {
-        console.warn(`[moss-bot] failed to hot-switch thinking level on ${slot.threadId}`, error)
       }
     }),
   )

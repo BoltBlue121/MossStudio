@@ -1896,6 +1896,30 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     ).toContain('reasoning: false')
     expect(
       renderOmpModelsYml(
+        {
+          kind: 'anthropic',
+          name: 'Qwen Instruct GW',
+          baseUrl: 'https://gw.example.com',
+          model: 'Qwen3-30B-A3B-Instruct-2507',
+          noImageInput: false,
+        },
+        'off',
+      ),
+    ).toContain('reasoning: false')
+    expect(
+      renderOmpModelsYml(
+        {
+          kind: 'anthropic',
+          name: 'Qwen Thinking GW',
+          baseUrl: 'https://gw.example.com',
+          model: 'Qwen3-30B-A3B-Thinking-2507',
+          noImageInput: false,
+        },
+        'off',
+      ),
+    ).toContain('reasoning: true')
+    expect(
+      renderOmpModelsYml(
         { kind: 'openai', name: 'Gateway Claude', baseUrl: 'https://gw.example.com/v1', model: 'claude-sonnet-4-5', noImageInput: false },
         'off',
       ),
@@ -1971,9 +1995,14 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     expect(buildMemorySyncBlock('proj_sync')).toContain('<memory_sync>')
     expect(buildMemorySyncBlock('proj_sync')).toContain('雨夜灯塔短片项目')
 
-    // ASCII word-boundary matching prevents `cat` from matching `education`.
+    // ASCII word-boundary matching prevents `cat` from matching `education` and `red cat` from matching `tired category`.
     await appendMemoryLesson({ summary: 'education guide for layouts', tags: ['education'] })
+    await appendMemoryLesson({ summary: 'tired category color palette', tags: ['tired category'] })
     expect(recallMemory('cat')).toEqual([])
+    expect(recallMemory('red cat')).toEqual([])
+    // Compound ASCII tag still matches cleanly on token boundaries.
+    await appendMemoryLesson({ summary: 'portrait of a red cat on roof', tags: ['red cat'] })
+    expect(recallMemory('red cat').some((m) => m.excerpt.includes('portrait of a red cat'))).toBe(true)
 
     // All-stopword CJK trigrams (`帮我画`, `画一张`) never satisfy threshold.
     expect(recallMemory('帮我画一张')).toEqual([])
@@ -1995,12 +2024,13 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     expect(xmlBlock).toContain('&lt;/memory_sync&gt;')
     expect(xmlBlock.match(/<\/memory_sync>/g)).toHaveLength(1)
 
-    // `onHitsPersisted` notifies live UI observers with updated hitCount after async hit persistence.
+    // `onHitsPersisted` notifies live UI observers with updated hitCount and absorbs async rejections cleanly.
     let persistedHitCount = 0
     recallMemory('雨夜霓虹', {
       trackHits: true,
-      onHitsPersisted: (overview) => {
+      onHitsPersisted: async (overview) => {
         persistedHitCount = overview.lessons?.find((l) => l.id === neonLesson.id)?.hitCount ?? 0
+        throw new Error('async observer boom')
       },
     })
     await vi.waitFor(() => {

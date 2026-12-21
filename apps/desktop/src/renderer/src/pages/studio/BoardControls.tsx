@@ -54,7 +54,7 @@ export function InputAdder({
     <div
       data-board-ui
       data-input-adder={canvasId}
-      className="absolute left-0 top-0 z-[6] origin-top-left"
+      className="absolute left-0 top-0 z-[13] origin-top-left"
       style={at(point, zoom)}
       onPointerEnter={() => onHoverChange(true)}
       onPointerLeave={() => onHoverChange(false)}

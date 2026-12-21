@@ -614,12 +614,15 @@ function escapeTokenRegex(term: string): string {
   return term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-const ASCII_TERM_RE = /^[a-z0-9_-]+$/
+const ASCII_START_RE = /^[a-z0-9_-]/
+const ASCII_END_RE = /[a-z0-9_-]$/
 
 function haystackMatchesTerm(haystack: string, term: string): boolean {
   if (!term) return false
-  if (ASCII_TERM_RE.test(term)) {
-    const re = new RegExp(`(?<![a-z0-9_-])${escapeTokenRegex(term)}(?![a-z0-9_-])`)
+  const leftBound = ASCII_START_RE.test(term) ? '(?<![a-z0-9_-])' : ''
+  const rightBound = ASCII_END_RE.test(term) ? '(?![a-z0-9_-])' : ''
+  if (leftBound || rightBound) {
+    const re = new RegExp(`${leftBound}${escapeTokenRegex(term)}${rightBound}`)
     return re.test(haystack)
   }
   return haystack.includes(term)
@@ -713,7 +716,7 @@ export interface RecallMemoryOptions {
   /** When true, increment `hitCount` on recalled lessons asynchronously. */
   trackHits?: boolean
   /** Optional callback fired after `hitCount` persistence succeeds so open UI panels refresh live. */
-  onHitsPersisted?: (overview: MossBotMemoryOverview) => void
+  onHitsPersisted?: (overview: MossBotMemoryOverview) => void | Promise<void>
 }
 
 export function recallMemory(
@@ -886,11 +889,13 @@ export function recallMemory(
         .then((changed) => {
           if (changed && opts.onHitsPersisted) {
             try {
-              opts.onHitsPersisted(getMemoryOverview(safeProject))
+              return opts.onHitsPersisted(getMemoryOverview(safeProject))
             } catch {
               // Isolate observer errors so hit persistence stays silent.
+              return undefined
             }
           }
+          return undefined
         })
         .catch(() => undefined)
     }
