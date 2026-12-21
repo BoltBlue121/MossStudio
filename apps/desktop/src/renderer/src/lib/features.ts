@@ -55,7 +55,7 @@ export const FEATURES: FeatureInfo[] = [
   {
     key: 'mossBotEnabled',
     label: 'Moss Bot',
-    description: '独立的对话与无限便利贴画板创作模式，由内置隔离内核驱动并可调用全部功能。',
+    description: '独立的对话与无限便利贴画板创作模式，能直接整理画板、调用生图与全部工作台功能。',
   },
   { key: 'externalImageEditEnabled', label: '外接重绘', description: '通过自己选择的图像服务重绘图片。' },
   {

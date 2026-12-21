@@ -77,6 +77,15 @@ describe('omp manifest and resolution', () => {
     expect(resolveOmpPlatformKey('linux', 'arm64', '')).toBe('linux-musl-arm64')
   })
 
+  it('ships THIRD-PARTY-NOTICES.md at repo root with oh-my-pi MIT license and all copyright lines', () => {
+    const notices = readFileSync(new URL('../../../../../THIRD-PARTY-NOTICES.md', import.meta.url), 'utf8')
+    expect(notices).toContain('oh-my-pi')
+    expect(notices).toContain('MIT License')
+    expect(notices).toContain('Copyright (c) 2025 Mario Zechner')
+    expect(notices).toContain('Copyright (c) 2025-2026 Can Bölük')
+    expect(notices).toContain('Copyright (c) 2026 Stencil Labs, Inc.')
+  })
+
   it('resolves omp launch strictly in priority order custom > managed (SHA-verified) > bundled > system', async () => {
     const root = makeTemp('omp-prio-')
     const bin = ompBinaryName()

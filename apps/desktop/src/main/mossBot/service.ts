@@ -491,7 +491,7 @@ export async function getMossBotRuntimeInfo(): Promise<MossBotRuntimeInfo> {
     ? boundDispatcher.list({ profile: 'atomic', source: 'moss-bot', excludePacks: ['studio.ask'] }).actions.length
     : 0
   let error: string | undefined
-  if (!omp.found) error = '未检测到可用的 omp 命令，请先安装 omp 或在 设置 › 功能 › Moss Bot 中指定有效路径'
+  if (!omp.found) error = 'Moss Bot 尚未就绪，请点击「准备 Moss Bot」完成初始化'
   else if (missingDedicatedId) error = '所选的 Moss Bot 专属模型已被移除，请在 设置 › 语言模型 中重新选择'
   else if (secretError) error = `无法读取模型凭证，请检查系统钥匙串或在 设置 › 语言模型 中重新保存密钥（${secretError}）`
   else if (!resolved) error = '尚未连接语言模型，请先在 设置 › 语言模型 中添加模型'
@@ -702,7 +702,7 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
     const omp = await probeOmpBinary(settings.mossBotOmpPath)
     cachedOmpVersion = omp.version
     if (!omp.found || !omp.launch) {
-      throw codedError('E_OMP_MISSING', '未检测到可用的 omp 命令，请先安装 omp 或在 设置 › 功能 › Moss Bot 中指定有效路径')
+      throw codedError('E_OMP_MISSING', 'Moss Bot 尚未就绪，请点击「准备 Moss Bot」完成初始化')
     }
     const { resolved, missingDedicatedId, secretError } = resolveMossBotModelDetailed(settings)
     if (missingDedicatedId) {

@@ -336,18 +336,17 @@ describe('tool windows', () => {
     const page = await app.open({ scenario: 'mossBot', route: '/moss-bot', defer: true })
     await page.evaluate(() => {
       window.__mock.state.mossBot.ompFound = false
-      window.__mock.state.mossBot.nextInstallError = '当前环境未检测到内置内核'
+      window.__mock.state.mossBot.nextInstallError = '当前网络不可用，请重试'
     })
     await app.start()
     await expect.poll(() => page.locator('[data-moss-bot-onboarding]').isVisible()).toBe(true)
     await expect.poll(() => page.getByRole('img', { name: 'Moss Bot 插画' }).isVisible()).toBe(true)
-    const install = page.getByRole('button', { name: '重试准备内核' })
-    const connect = page.getByRole('button', { name: '高级设置' })
-    await expect.poll(() => install.isVisible()).toBe(true)
-    await expect.poll(() => connect.isVisible()).toBe(true)
+    const retry = page.getByRole('button', { name: '重试准备' })
+    await expect.poll(() => retry.isVisible()).toBe(true)
+    expect(await page.getByRole('button', { name: '高级设置' }).count()).toBe(0)
     await app.screenshot('moss-bot-welcome')
-    await connect.click()
-    await expect.poll(() => hash(page)).toBe('#/settings/features')
+    await retry.click()
+    await page.locator('[data-moss-bot-header]').waitFor()
   })
 
   it('opens 助手 and 解析 from the right 工具条 instead of the title bar, also from another page', async () => {

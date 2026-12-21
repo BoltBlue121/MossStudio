@@ -419,7 +419,7 @@ function runtimeFor(state: MockBackendState): MossBotRuntimeInfo {
   const custom = state.settings.mossBotProviderId ? state.aiProviders.find((p) => p.id === state.settings.mossBotProviderId) : undefined
   const provider = custom ?? languageProvider(state.aiProviders, state.settings.languageProviderId)
   let error: string | undefined
-  if (!mb.ompFound) error = '未检测到 omp 命令，请先安装 omp 或在 设置 › 功能 › Moss Bot 中指定路径'
+  if (!mb.ompFound) error = 'Moss Bot 尚未就绪，请点击「准备 Moss Bot」完成初始化'
   else if (!provider) error = '尚未连接语言模型，请先在 设置 › 语言模型 中添加模型'
   return {
     ompFound: mb.ompFound,
