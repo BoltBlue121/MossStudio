@@ -268,8 +268,8 @@ describe('collab panel helpers', () => {
   })
 
   it('lists every built-in pack and turns pack ticks into a custom profile starting from what the mode showed', () => {
-    // 14 MossStudio packs, the shared remote.hosts pack and the two opt-in guide packs; image.edit only when switched on.
-    expect(listPackRows()).toHaveLength(17)
+    expect(listPackRows()).toHaveLength(18)
+    expect(COMPACT_PACKS).toContain('bot.agent')
     expect(listPackRows(true).map((row) => row.id)).toContain('image.edit')
     expect(listPackRows().map((row) => row.id)).not.toContain('image.edit')
     expect(listPackRows().map((row) => row.id)).toContain('remote.hosts')
@@ -290,7 +290,7 @@ describe('collab panel helpers', () => {
     expect(next.mode).toBe('custom')
     expect(next.packs).not.toContain('studio.ask')
     expect(next.packs).toHaveLength(COMPACT_PACKS.length - 1)
-    expect(togglePack({ mode: 'atomic', packs: [] }, 'training.jobs').packs).toHaveLength(14)
+    expect(togglePack({ mode: 'atomic', packs: [] }, 'training.jobs').packs).toHaveLength(15)
     expect(toolProfileLine({ mode: 'custom', packs: ['studio.ask'] })).toBe('Tools allowed: studio.ask')
     expect(toolProfileLine({ mode: 'moss-standard', packs: [] })).toContain('skill.moss.standard')
     expect(toolProfileLine({ mode: 'moss-standard', packs: [] })).not.toContain('skill.moss.layout')

@@ -159,7 +159,8 @@ export async function forwardJsonRpcLine(line, env = process.env, fetchImpl = fe
   const send = async (target) => {
     status = undefined
     // Only the health probe needs to be quick; a busy MossStudio may take a while to list its tools.
-    const timeout = AbortSignal.timeout(isList || method === 'initialize' || method === 'ping' ? 30_000 : 300_000)
+    const delegation = method === 'tools/call' && ['bot__agent__run', 'bot.agent.run'].includes(params?.name)
+    const timeout = AbortSignal.timeout(isList || method === 'initialize' || method === 'ping' ? 30_000 : delegation ? 510_000 : 300_000)
     const response = await fetchImpl(target.url, {
       method: 'POST',
       headers: {

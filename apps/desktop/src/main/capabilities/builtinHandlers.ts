@@ -87,6 +87,7 @@ function typed<Id extends keyof AppArgsMap>(
 export function capabilityFlags(settings: Settings, source?: CapabilityCallSource): Record<string, boolean> {
   const imageEditCallerOn = source === 'moss-bot' ? settings.mossBotEnabled === true : settings.externalAgentsEnabled === true
   return {
+    mossBotDelegateEnabled: source !== 'moss-bot' && settings.mossBotEnabled === true && settings.externalAgentsEnabled === true,
     externalImageEditEnabled: imageEditCallerOn && settings.externalImageEditEnabled === true,
     gbcEnabled: settings.gbcEnabled === true,
     trainingEnabled: settings.trainingEnabled === true,
@@ -120,8 +121,19 @@ async function remoteWorkerProfile(hostId: string) {
   return connectWorkerHost(host)
 }
 
+function delegate(action: 'bot.agent.status' | 'bot.agent.run' | 'bot.agent.cancel'): MainCapabilityHandler {
+  return async (args, context) => {
+    if (context.source === 'moss-bot') throw codedError('E_BOT_RECURSION', 'Moss Bot 不能委派自己')
+    const { handleDelegation } = await import('../mossBot/protocolDelegate')
+    return handleDelegation(action, args, context.signal)
+  }
+}
+
 export function createBuiltinMainHandlers(): Record<string, MainCapabilityHandler> {
   return {
+    'bot.agent.status': delegate('bot.agent.status'),
+    'bot.agent.run': delegate('bot.agent.run'),
+    'bot.agent.cancel': delegate('bot.agent.cancel'),
     'image.edit.run': ({ destination: _destination, sourceStamp, ...args }, { signal, source }) =>
       runImageEdit(schemas.imageEditRun.parse(args), { sourceStamp: String(sourceStamp), signal, source }),
     // ---- remote.hosts ----

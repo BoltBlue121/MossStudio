@@ -18,6 +18,16 @@ const env = { MOSSSTUDIO_MCP_URL: 'http://127.0.0.1:4321/mcp', MOSSSTUDIO_MCP_TO
 const reply = (body) => ({ status: 200, text: async () => JSON.stringify(body) })
 
 describe('tools/mcp stdio bridge', () => {
+  it('allows the maximum delegated turn deadline without extending ordinary calls', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout')
+    for (const name of ['bot__agent__run', 'bot.agent.run', 'bot__agent__status']) {
+      await forwardJsonRpcLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name } }), env, async () =>
+        reply({ jsonrpc: '2.0', id: 1, result: {} }),
+      )
+      expect(timeout).toHaveBeenLastCalledWith(name.endsWith('run') ? 510_000 : 300_000)
+    }
+  })
+
   it('forwards with a bounded signal and reports a failed request as a JSON-RPC error', async () => {
     const controller = new AbortController()
     let requestSignal

@@ -70,8 +70,7 @@ export const TOOL_PACK_PRESETS: Readonly<
   },
 }
 
-/** Capability packs excluded from every Moss Bot session (handled strictly by UI ask cards). */
-export const EXCLUDED_CAPABILITY_PACKS: readonly CapabilityId[] = ['studio.ask']
+export const EXCLUDED_CAPABILITY_PACKS: readonly CapabilityId[] = ['studio.ask', 'bot.agent']
 
 /** Pack-level default mapping from MossStudio capability pack IDs to Moss Bot tool packs. */
 export const CAPABILITY_PACK_TO_TOOL_PACK: Readonly<Record<string, MossBotToolPackId>> = {

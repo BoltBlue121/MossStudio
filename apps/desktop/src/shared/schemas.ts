@@ -493,7 +493,7 @@ export const schemas = {
   agentHubResolveApproval: z.object({ id: z.string().min(1).max(128), decision: z.enum(['approve', 'reject']) }).strict(),
   capabilitiesList: z
     .object({
-      profile: z.enum(['compact', 'moss-standard', 'moss-layout', 'atomic', 'proposal-only', 'custom']).optional(),
+      profile: z.enum(['compact', 'moss-standard', 'moss-layout', 'atomic', 'full', 'proposal-only', 'custom']).optional(),
       surface: z.enum(['/studio', '/manga', '/library', '/models', '/training']).optional(),
       enabledPacks: z.array(z.string().min(1).max(120)).max(64).optional(),
       headlessOnly: z.boolean().optional(),
@@ -528,7 +528,7 @@ export const schemas = {
     .optional(),
 
   mcpSetProfile: z.object({
-    profile: z.enum(['compact', 'moss-standard', 'moss-layout', 'atomic', 'proposal-only', 'custom']),
+    profile: z.enum(['compact', 'moss-standard', 'moss-layout', 'atomic', 'full', 'proposal-only', 'custom']),
     enabledPacks: z.array(z.string().min(1).max(120)).max(64).optional(),
   }),
   settingsUpdate: z

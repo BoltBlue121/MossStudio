@@ -1,6 +1,6 @@
 {
   "name": "mossstudio",
-  "version": "2.0.2",
+  "version": "2.1.0",
   "private": true,
   "packageManager": "pnpm@9.14.2",
   "scripts": {

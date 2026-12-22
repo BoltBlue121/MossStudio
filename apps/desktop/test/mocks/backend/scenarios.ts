@@ -426,7 +426,7 @@ export function scenario(name: ScenarioName = 'ready', patch: Partial<MockBacken
     },
     /** 外部 Agent on: Codex connected with one conversation, Codex registered, Claude Code without its CLI, one request waiting. */
     externalAgents: () => ({
-      settings: settingsFixture({ onboardingState: 'completed', externalAgentsEnabled: true }),
+      settings: settingsFixture({ onboardingState: 'completed', externalAgentsEnabled: true, mossBotEnabled: true }),
       agents: agentsStateFixture({
         backends: [
           { id: 'dsh-desktop', label: 'DSH Desktop', kind: 'dsh-desktop', available: false, connected: false },

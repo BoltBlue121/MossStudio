@@ -170,6 +170,20 @@ describe('外部 Agent on', () => {
     await expect.poll(() => overlay.count()).toBe(0)
   })
 
+  it.each(['light', 'dark'] as const)('shows the three delegated actions in the compact profile (%s)', async (theme) => {
+    const page = await app.open({ scenario: 'externalAgents', theme, route: '/studio', defer: true })
+    await seedLoraBoard(page, { workerHost: false })
+    await app.start()
+    await openCollab(page)
+    await page.locator('[data-tool-packs]').click()
+    const dialog = page.getByRole('dialog', { name: '工具集' })
+    const delegation = dialog.getByRole('checkbox', { name: /Moss Bot 创作委派/ })
+    await expect.poll(() => delegation.isChecked()).toBe(true)
+    expect(await delegation.textContent()).toContain('3 项动作')
+    await delegation.scrollIntoViewIfNeeded()
+    await app.screenshot(`moss-bot-delegate-${theme}`)
+  })
+
   it('the 工具集 popover keeps both guides off until a preset or a tick turns them on', async () => {
     const page = await openStudio(app, 'externalAgents')
     await openCollab(page)
@@ -184,6 +198,7 @@ describe('外部 Agent on', () => {
 
     const profileSelect = dialog.getByLabel('协同工具集')
     await profileSelect.selectOption('moss-standard')
+    await expect.poll(() => dialog.getByRole('checkbox', { name: /Moss Bot 创作委派/ }).isChecked()).toBe(false)
     await expect.poll(() => app.calls('mcp:set-profile').then((calls) => calls.at(-1))).toEqual({ profile: 'moss-standard' })
     await expect.poll(() => dialog.getByRole('checkbox', { name: /描述写法指南/ }).isChecked()).toBe(true)
     await expect.poll(() => dialog.getByRole('checkbox', { name: /分区构图指南/ }).isChecked()).toBe(false)

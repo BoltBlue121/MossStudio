@@ -18,6 +18,7 @@ import {
 import { createBuiltinMainDispatcher, listCapabilityAudit, type MainCapabilityDispatcher } from '../capabilities'
 import { app } from 'electron'
 import { paths } from '../lib/paths'
+import { getSettings } from '../services/settings'
 import { attachCapabilityApproval } from '../agentHub'
 
 /**
@@ -95,6 +96,7 @@ export interface McpServerInstance {
   readonly port: number
   readonly discoveryPath: string
   getState(includeToken?: boolean): McpServerState
+  refreshDiscovery(): void
   setProfile(profile: ToolProfileId, enabledPacks?: readonly CapabilityId[]): McpServerState
   stop(): Promise<void>
 }
@@ -265,6 +267,7 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
     return projected.skill.markdown.replace('# MossStudio Active Workbench Skill\n\n', `# MossStudio Active Workbench Skill\n\n${mcpNote}`)
   }
 
+  const appInfo = () => ({ appVersion: app?.getVersion?.() || '2.1.0', mossBotEnabled: getSettings().mossBotEnabled === true })
   const writeDiscovery = (url: string): void => {
     try {
       mkdirSync(dirname(discoveryPath), { recursive: true })
@@ -272,6 +275,7 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
       const payload = JSON.stringify(
         {
           protocol: 'mcp',
+          ...appInfo(),
           protocolVersion: MCP_PROTOCOL_VERSION,
           transport: 'streamable-http',
           url,
@@ -326,7 +330,7 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
           },
           serverInfo: {
             name: 'mossstudio',
-            version: app?.getVersion?.() || '2.0.1',
+            version: appInfo().appVersion,
           },
           instructions: [
             `MossStudio MCP server active (profile=${profile}, tools=${projected.actions.length}).`,
@@ -606,6 +610,7 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
         sendJson(res, 200, {
           ok: true,
           protocol: 'mcp',
+          ...appInfo(),
           protocolVersion: MCP_PROTOCOL_VERSION,
           profile,
           toolCount: projected.actions.length,
@@ -702,6 +707,9 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
     port: address.port,
     discoveryPath,
     getState,
+    refreshDiscovery() {
+      if (!stopped) writeDiscovery(url)
+    },
     setProfile(nextProfile: ToolProfileId, nextPacks?: readonly CapabilityId[]): McpServerState {
       profile = nextProfile
       enabledPacks = nextPacks
@@ -738,7 +746,8 @@ export async function stopMcpServer(): Promise<void> {
   if (!activeServer) return
   const current = activeServer
   activeServer = null
-  await current.stop()
+  const { stopDelegations } = await import('../mossBot/protocolDelegate')
+  await Promise.all([current.stop(), stopDelegations()])
 }
 
 export function getActiveMcpServer(): McpServerInstance | null {

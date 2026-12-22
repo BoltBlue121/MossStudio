@@ -978,8 +978,14 @@ export function registerIpc(): void {
       stopBackend()
       await startBackend()
     }
+    if (before.mossBotEnabled && !settings.mossBotEnabled) {
+      const { stopDelegations } = await import('./mossBot/protocolDelegate')
+      await stopDelegations()
+    }
     if (externalAgentsOn(before) !== externalAgentsOn(settings)) {
       await syncExternalAgents(settings).catch((error: unknown) => console.warn('[mcp]', error))
+    } else if (before.mossBotEnabled !== settings.mossBotEnabled) {
+      getActiveMcpServer()?.refreshDiscovery()
     }
     if (before.mossBotEnabled && !settings.mossBotEnabled) {
       await stopMossBot().catch((error: unknown) => console.warn('[moss-bot]', error))

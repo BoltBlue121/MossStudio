@@ -469,7 +469,12 @@ function defaultHandlers(): Map<string, Handler> {
   }
   h.set(
     Ipc.mcpInfo,
-    external((payload) => ({ ...mcpState, token: p<{ includeToken?: boolean }>(payload).includeToken ? 'fixture-token' : null })),
+    external((payload, { state }) => ({
+      ...mcpState,
+      toolCount: mcpState.toolCount + (state.settings.mossBotEnabled ? 3 : 0),
+      packCount: mcpState.packCount + (state.settings.mossBotEnabled ? 1 : 0),
+      token: p<{ includeToken?: boolean }>(payload).includeToken ? 'fixture-token' : null,
+    })),
   )
   h.set(
     Ipc.mcpSetProfile,

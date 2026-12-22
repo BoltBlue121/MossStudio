@@ -18,7 +18,7 @@ import type { CapabilityRegistry, SynthesizedSkill } from './registry'
  * different agents and safety postures without duplicating tool definitions.
  */
 
-export type ToolProfileId = 'compact' | 'moss-standard' | 'moss-layout' | 'atomic' | 'proposal-only' | 'custom'
+export type ToolProfileId = 'compact' | 'moss-standard' | 'moss-layout' | 'atomic' | 'full' | 'proposal-only' | 'custom'
 
 export interface ToolProfileOptions {
   profile: ToolProfileId
@@ -41,6 +41,7 @@ export interface ProjectedToolset {
 }
 
 export const COMPACT_PROFILE_PACKS: readonly CapabilityId[] = [
+  'bot.agent',
   'studio.board.read',
   'studio.ask',
   'studio.board.cards',

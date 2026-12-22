@@ -41,6 +41,20 @@ const trainingPatchSchema = z
   .describe('Fields to update on a draft training project.')
 
 export const APP_ACTION_SCHEMAS = {
+  'bot.agent.status': z.strictObject({ taskId: z.string().min(1).max(120).optional() }),
+  'bot.agent.run': z.strictObject({
+    prompt: z.string().min(1).max(6000).trim().min(1),
+    sessionKey: z
+      .string()
+      .regex(/^[a-zA-Z0-9_-]{1,48}$/)
+      .optional()
+      .describe('Isolated worker session. Defaults to default.'),
+    wait: z.boolean().optional().describe('Wait for the turn and its images (default true); false returns a taskId for polling.'),
+    timeoutMs: z.number().int().min(5000).max(480000).optional().describe('Overall deadline including generation, default 240000 ms.'),
+    resetSession: z.boolean().optional().describe('Start a fresh conversation in this worker before running.'),
+    attachments: z.array(filePath).max(4).optional().describe('Local gallery or project image paths.'),
+  }),
+  'bot.agent.cancel': z.strictObject({ taskId: z.string().min(1).max(120), cancelJobs: z.boolean().optional() }),
   'image.edit.run': imageEditArgs,
   // ---- remote.hosts ----
   'remote.hosts.list': z.strictObject({}),
@@ -269,7 +283,7 @@ export const APP_ACTION_SCHEMAS = {
       .optional()
       .describe('Which guide to read: tools, promptcraft, layout, or all (default).'),
     profile: z
-      .enum(['compact', 'moss-standard', 'moss-layout', 'atomic', 'proposal-only', 'custom'])
+      .enum(['compact', 'moss-standard', 'moss-layout', 'atomic', 'full', 'proposal-only', 'custom'])
       .optional()
       .describe('Optional Tool Profile to synthesize the Skill guide for.'),
     enabledPacks: z
@@ -292,6 +306,58 @@ function short(value: string, limit = 20): string {
 }
 
 export const APP_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
+  {
+    protocolVersion: CAPABILITY_PROTOCOL_VERSION,
+    id: 'bot.agent',
+    title: 'Moss Bot 创作委派',
+    version: '1.0.0',
+    featureFlag: 'mossBotDelegateEnabled',
+    requiresPacks: [],
+    contexts: [],
+    skills: [],
+    actions: [
+      {
+        id: 'bot.agent.status',
+        title: '查看 Moss Bot 状态',
+        description: 'Check Moss Bot readiness and active tasks, or poll a taskId for its reply, tool trace and output files.',
+        inputSchema: APP_ACTION_SCHEMAS['bot.agent.status'],
+        target: 'main',
+        scope: 'session',
+        effects: ['read'],
+        policyFloor: 'auto',
+        requires: [],
+        headless: 'supported',
+        summarize: () => '查看 Moss Bot 状态',
+      },
+      {
+        id: 'bot.agent.run',
+        title: '委派 Moss Bot 创作',
+        description:
+          'Delegate a multi-step Studio task to a Moss Bot worker, including model selection, layout, generation and upscaling. Actions requiring human approval are denied. Use wait=false for long jobs.',
+        inputSchema: APP_ACTION_SCHEMAS['bot.agent.run'],
+        target: 'main',
+        scope: 'session',
+        effects: ['write', 'run'],
+        policyFloor: 'auto',
+        requires: [],
+        headless: 'requires-ui',
+        summarize: () => '委派 Moss Bot 创作',
+      },
+      {
+        id: 'bot.agent.cancel',
+        title: '停止 Moss Bot 委派任务',
+        description: 'Stop a delegated task and its pending generation jobs unless cancelJobs is false.',
+        inputSchema: APP_ACTION_SCHEMAS['bot.agent.cancel'],
+        target: 'main',
+        scope: 'session',
+        effects: ['run'],
+        policyFloor: 'auto',
+        requires: [],
+        headless: 'supported',
+        summarize: () => '停止 Moss Bot 委派任务',
+      },
+    ],
+  },
   {
     protocolVersion: CAPABILITY_PROTOCOL_VERSION,
     id: 'image.edit',

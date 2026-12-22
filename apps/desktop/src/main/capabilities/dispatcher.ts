@@ -18,6 +18,7 @@ import {
   type ToolProfileId,
 } from '@shared/capabilities'
 import { recordCapabilityAudit } from './audit'
+import { errorCode } from '../lib/codedError'
 
 /**
  * Main-process capability dispatcher, used by external Agents over MCP (the
@@ -49,6 +50,7 @@ export interface DispatchRequest {
   allowed?: ReadonlySet<string>
   /** Only actions that change nothing and need no approval. */
   readOnly?: boolean
+  unattended?: boolean
   /** Aborted when the caller went away: a pending approval is dropped and nothing runs. */
   signal?: AbortSignal
   runInRenderer?: (call: AiToolCall, mode: AgentMode, conversationId?: string) => Promise<AiToolResult>
@@ -219,6 +221,9 @@ export function createMainCapabilityDispatcher(options: MainCapabilityDispatcher
       return record(descriptor, fail(`操作「${descriptor.title}」需要你在界面中手动完成`))
     }
     const mutating = isMutatingEffects(descriptor.effects)
+    if (request.unattended && descriptor.policyFloor === 'approval') {
+      return record(descriptor, fail('无人值守任务不能执行需要确认的操作', { code: 'E_UNATTENDED_APPROVAL', requiresApproval: true }))
+    }
     if (request.readOnly && (mutating || descriptor.policyFloor !== 'auto')) {
       return record(descriptor, fail(`这里只能读取，不能执行「${descriptor.title}」`))
     }
@@ -290,7 +295,8 @@ export function createMainCapabilityDispatcher(options: MainCapabilityDispatcher
       const data = await handler(args, { callId, action: descriptor, source, conversationId, signal })
       return record(descriptor, mutating ? serializeResult(data, { summary }) : serializeResult(data))
     } catch (error) {
-      return record(descriptor, fail(error instanceof Error ? error.message : String(error)))
+      const code = errorCode(error)
+      return record(descriptor, fail(error instanceof Error ? error.message : String(error), code ? { code } : undefined))
     }
   }
 

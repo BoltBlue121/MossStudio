@@ -3,6 +3,7 @@ import { Boxes, ChevronDown, Copy, Plug } from 'lucide-react'
 import {
   ALL_CAPABILITY_PACKS,
   BUILTIN_CAPABILITY_REGISTRY,
+  COMPACT_PROFILE_PACKS,
   MOSS_LAYOUT_PROFILE_PACKS,
   MOSS_STANDARD_PROFILE_PACKS,
   projectCapabilities,
@@ -23,6 +24,7 @@ export const PROFILE_LABELS: Record<ToolProfileId, string> = {
   'moss-standard': '普通绘画预设',
   'moss-layout': '分区构图预设',
   atomic: '原子全工具',
+  full: '原子全工具',
   'proposal-only': '仅提案确认',
   custom: '自定义包',
 }
@@ -30,19 +32,7 @@ export const PROFILE_LABELS: Record<ToolProfileId, string> = {
 export const PROFILE_ORDER: readonly ToolProfileId[] = ['compact', 'moss-standard', 'moss-layout', 'atomic', 'proposal-only', 'custom']
 
 /** The packs the 精简 profile exposes: the board, models, pictures and the runtime, without GBC, comics or training. */
-export const COMPACT_PACKS: readonly CapabilityId[] = [
-  'studio.board.read',
-  'studio.ask',
-  'studio.board.cards',
-  'studio.board.regions',
-  'studio.board.sampling',
-  'studio.board.wires',
-  'studio.board.runs',
-  'studio.projects',
-  'models.catalog',
-  'library.assets',
-  'system.runtime',
-]
+export const COMPACT_PACKS: readonly CapabilityId[] = COMPACT_PROFILE_PACKS.filter((id) => id !== 'remote.hosts')
 
 export const MOSS_STANDARD_PACKS: readonly CapabilityId[] = MOSS_STANDARD_PROFILE_PACKS.filter((id) => id !== 'remote.hosts')
 export const MOSS_LAYOUT_PACKS: readonly CapabilityId[] = MOSS_LAYOUT_PROFILE_PACKS.filter((id) => id !== 'remote.hosts')
@@ -156,6 +146,7 @@ export function useToolFlags() {
     remoteHostsEnabled: s?.remoteHostsEnabled === true,
     workerHostsEnabled: s?.remoteHostsEnabled === true && s.workerHostsEnabled === true,
     externalImageEditEnabled: s?.externalAgentsEnabled === true && s.externalImageEditEnabled === true,
+    mossBotDelegateEnabled: s?.externalAgentsEnabled === true && s.mossBotEnabled === true,
   }
 }
 /** The tool Skill matching a profile, built from the same registry the MCP server serves. */
@@ -199,8 +190,8 @@ export function CollabToolbar({
   const toast = useToast()
   const flags = useToolFlags(),
     imageEdit = flags.externalImageEditEnabled
-  const rows = listPackRows(imageEdit)
-  const ticked = new Set(effectivePacks(profile, imageEdit))
+  const rows = listPackRows(imageEdit).filter((row) => flags.mossBotDelegateEnabled || row.id !== 'bot.agent')
+  const ticked = new Set(effectivePacks(profile, imageEdit).filter((id) => flags.mossBotDelegateEnabled || id !== 'bot.agent'))
 
   return (
     <Popover

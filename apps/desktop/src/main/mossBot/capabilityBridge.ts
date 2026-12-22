@@ -110,6 +110,8 @@ export const DEDUP_READ_TOOLS = new Set<string>([
   'system__jobs__list',
 ])
 
+const UNATTENDED_NATIVE_WRITES = new Set(['moss_pack_invoke', 'moss_bot_sticky_upsert', 'moss_bot_sticky_delete', 'moss_bot_sticky_link'])
+
 const READ_ONLY_NATIVE_TOOLS = new Set<string>([
   'moss_bot_board_inspect',
   'moss_bot_bookmark_list',
@@ -590,6 +592,7 @@ export function capabilityWireName(id: string): string {
 
 export interface MossBotToolBridgeOptions {
   dispatcher: MainCapabilityDispatcher
+  unattended?: boolean
   threadId: string
   role: 'concierge' | 'worker' | 'maintenance'
   /** Stable board captured at turn/dispatch start so background mutations never land on the wrong board. */
@@ -2871,6 +2874,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
   }
 
   const scopedNativeTools = nativeTools.filter((tool) => {
+    if (options.unattended && !READ_ONLY_NATIVE_TOOLS.has(tool.name) && !UNATTENDED_NATIVE_WRITES.has(tool.name)) return false
     if (isMaintenance) {
       if (tool.name === 'moss_pack_describe' || tool.name === 'moss_pack_invoke') return false
       return !CREATIVE_ONLY_NATIVE_NAMES.has(tool.name)
