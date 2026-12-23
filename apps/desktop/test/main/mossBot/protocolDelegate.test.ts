@@ -3,6 +3,7 @@ import { mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createBuiltinMainDispatcher, createBuiltinMainHandlers } from '@main/capabilities'
+import { flushCapabilityAudit } from '@main/capabilities/audit'
 import { paths } from '@main/lib/paths'
 import { createMcpServer } from '@main/mcp/server'
 import * as model from '@main/mossBot/modelBridge'
@@ -99,6 +100,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await stopDelegations()
   await stopMossBot()
+  await flushCapabilityAudit()
   vi.restoreAllMocks()
   vi.unstubAllEnvs()
   vi.clearAllMocks()
