@@ -6,8 +6,12 @@ it('counts distinct MCP tools by canonical prefix for each built-in preset', () 
   const dispatcher = createMainCapabilityDispatcher({
     mainHandlers: {},
     readFlags: () => ({
-      mossBotDelegateEnabled: true, externalImageEditEnabled: true, gbcEnabled: true,
-      trainingEnabled: true, remoteHostsEnabled: true, workerHostsEnabled: true,
+      mossBotDelegateEnabled: true,
+      externalImageEditEnabled: true,
+      gbcEnabled: true,
+      trainingEnabled: true,
+      remoteHostsEnabled: true,
+      workerHostsEnabled: true,
     }),
   })
   const profiles = ['compact', 'moss-standard', 'moss-layout', 'atomic', 'full', 'proposal-only', 'bot-only'] as const

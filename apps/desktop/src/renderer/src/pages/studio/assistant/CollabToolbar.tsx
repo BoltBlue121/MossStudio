@@ -30,7 +30,15 @@ export const PROFILE_LABELS: Record<ToolProfileId, string> = {
   custom: '自定义包',
 }
 
-export const PROFILE_ORDER: readonly ToolProfileId[] = ['bot-only', 'compact', 'moss-standard', 'moss-layout', 'atomic', 'proposal-only', 'custom']
+export const PROFILE_ORDER: readonly ToolProfileId[] = [
+  'bot-only',
+  'compact',
+  'moss-standard',
+  'moss-layout',
+  'atomic',
+  'proposal-only',
+  'custom',
+]
 
 /** The packs the 精简 profile exposes: the board, models, pictures and the runtime, without GBC, comics or training. */
 export const COMPACT_PACKS: readonly CapabilityId[] = COMPACT_PROFILE_PACKS.filter((id) => id !== 'remote.hosts')

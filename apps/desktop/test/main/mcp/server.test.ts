@@ -5,8 +5,16 @@ import { request as httpRequest } from 'node:http'
 import { describe, expect, it, vi } from 'vitest'
 import { createBuiltinMainDispatcher, createBuiltinMainHandlers, createMainCapabilityDispatcher } from '../../../src/main/capabilities'
 import { sha256Text } from '@shared/capabilities'
-import { MCP_PROTOCOL_VERSION, bodyLimitFor, bodyTooLarge, structuredToolError, createMcpServer, getActiveMcpServer, startMcpServer, stopMcpServer } from '../../../src/main/mcp/server'
-
+import {
+  MCP_PROTOCOL_VERSION,
+  bodyLimitFor,
+  bodyTooLarge,
+  structuredToolError,
+  createMcpServer,
+  getActiveMcpServer,
+  startMcpServer,
+  stopMcpServer,
+} from '../../../src/main/mcp/server'
 
 describe('MCP request body limits', () => {
   it('allows 8 MiB only for bot.agent.run and returns a structured oversize error', () => {
@@ -15,11 +23,20 @@ describe('MCP request body limits', () => {
     expect(bodyLimitFor({ method: 'ping' })).toBe(4 * 1024 * 1024)
     expect(bodyLimitFor({ method: 'tools/call', params: { name: 'bot__agent__run' } })).toBe(8 * 1024 * 1024)
     expect(bodyLimitFor({ method: 'ping', params: { name: 'bot.agent.run' } })).toBe(4 * 1024 * 1024)
-    expect(bodyTooLarge(8 * 1024 * 1024)).toMatchObject({ code: 'E_BODY_TOO_LARGE', retryable: false, message: expect.stringContaining('8 MiB') })
+    expect(bodyTooLarge(8 * 1024 * 1024)).toMatchObject({
+      code: 'E_BODY_TOO_LARGE',
+      retryable: false,
+      message: expect.stringContaining('8 MiB'),
+    })
     const error = bodyTooLarge(4 * 1024 * 1024)
     expect(error).toMatchObject({ code: 'E_BODY_TOO_LARGE', message: expect.any(String), retryable: false, suggestion: expect.any(String) })
     for (const code of ['E_FEATURE_OFF', 'E_MOSS_BOT_BUSY', 'E_UNATTENDED_APPROVAL', 'E_TIMEOUT', 'E_BODY_TOO_LARGE', 'E_AGENT_PATH']) {
-      expect(structuredToolError(code, 'failure')).toMatchObject({ code, message: 'failure', retryable: expect.any(Boolean), suggestion: expect.any(String) })
+      expect(structuredToolError(code, 'failure')).toMatchObject({
+        code,
+        message: 'failure',
+        retryable: expect.any(Boolean),
+        suggestion: expect.any(String),
+      })
     }
   })
 })
@@ -166,7 +183,10 @@ describe('MCP server: who may connect and what they may call', () => {
       const taskId = 'delegated'
       const call = async (name: string, task: object, ok = true) => {
         execute.mockResolvedValueOnce({ ok, content: JSON.stringify({ taskId, ...task }) })
-        const response = await rpc(server, 'tools/call', { name, arguments: name.endsWith('run') ? { prompt: 'draw', wait: false } : { taskId } })
+        const response = await rpc(server, 'tools/call', {
+          name,
+          arguments: name.endsWith('run') ? { prompt: 'draw', wait: false } : { taskId },
+        })
         return JSON.parse(response.result.content![0].text)
       }
       const next = { tool: 'bot__agent__status', args: { taskId }, pollAfterMs: 2000 }
@@ -177,8 +197,17 @@ describe('MCP server: who may connect and what they may call', () => {
       expect(completed).toMatchObject({ outputs: ['picture'], hints: [expect.stringContaining('outputs')] })
       expect(completed).not.toHaveProperty('next')
       const error = 'E_TIMEOUT: deadline'
-      expect(await call(next.tool, { status: 'error', error })).toMatchObject({ error, code: 'E_TIMEOUT', retryable: true, suggestion: expect.any(String) })
-      expect(await call(next.tool, { code: 'E_FEATURE_OFF', error: 'disabled' }, false)).toMatchObject({ message: 'disabled', retryable: false, suggestion: expect.stringContaining('Enable') })
+      expect(await call(next.tool, { status: 'error', error })).toMatchObject({
+        error,
+        code: 'E_TIMEOUT',
+        retryable: true,
+        suggestion: expect.any(String),
+      })
+      expect(await call(next.tool, { code: 'E_FEATURE_OFF', error: 'disabled' }, false)).toMatchObject({
+        message: 'disabled',
+        retryable: false,
+        suggestion: expect.stringContaining('Enable'),
+      })
     })
   })
 
@@ -187,7 +216,11 @@ describe('MCP server: who may connect and what they may call', () => {
       const oversized = { jsonrpc: '2.0', id: 1, method: 'ping', padding: 'x'.repeat(4 * 1024 * 1024 + 1) }
       const response = await post(server.url, oversized, auth(server))
       expect(response.status).toBe(413)
-      expect(JSON.parse(response.body).error.data).toMatchObject({ code: 'E_BODY_TOO_LARGE', retryable: false, suggestion: expect.any(String) })
+      expect(JSON.parse(response.body).error.data).toMatchObject({
+        code: 'E_BODY_TOO_LARGE',
+        retryable: false,
+        suggestion: expect.any(String),
+      })
     })
   })
   it('answers initialize with a protocol version it speaks', async () => {

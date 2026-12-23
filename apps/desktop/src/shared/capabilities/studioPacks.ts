@@ -151,7 +151,9 @@ export const STUDIO_ACTION_SCHEMAS = {
   'studio.wires.connect': z.strictObject({
     sourceCanvasId: z.string().trim().min(1).max(80).describe('Source canvas id (a picture, result, layout with picture, or style card).'),
     targetCanvasId: optionalCanvasId,
-    role: z.enum(['init', 'control', 'reference', 'style']).describe('init for redraw, reference for conditioning, control for adapters, style for style cards. Never for understanding only.'),
+    role: z
+      .enum(['init', 'control', 'reference', 'style'])
+      .describe('init for redraw, reference for conditioning, control for adapters, style for style cards. Never for understanding only.'),
     kind: z
       .string()
       .trim()
@@ -836,7 +838,8 @@ export const STUDIO_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
       {
         id: 'studio.wires.configure_init',
         title: '调整起始图参数',
-        description: 'Precondition: an init wire must already connect to an editable layout. Set redraw strength (0-1) or resize. Next: diagnose the board, then call studio__runs__generate. Not for reference wires.',
+        description:
+          'Precondition: an init wire must already connect to an editable layout. Set redraw strength (0-1) or resize. Next: diagnose the board, then call studio__runs__generate. Not for reference wires.',
         inputSchema: STUDIO_ACTION_SCHEMAS['studio.wires.configure_init'],
         target: 'renderer',
         scope: 'project',
@@ -851,7 +854,8 @@ export const STUDIO_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
       {
         id: 'studio.wires.configure_control',
         title: '调整控制图参数',
-        description: 'Precondition: connect a supported control image first. Select its adapter and tune weight or strength/start/end. Next: diagnose the board before studio__runs__generate.',
+        description:
+          'Precondition: connect a supported control image first. Select its adapter and tune weight or strength/start/end. Next: diagnose the board before studio__runs__generate.',
         inputSchema: STUDIO_ACTION_SCHEMAS['studio.wires.configure_control'],
         target: 'renderer',
         scope: 'project',
@@ -865,7 +869,8 @@ export const STUDIO_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
       {
         id: 'studio.wires.configure_references',
         title: '调整参考图尺寸',
-        description: 'Precondition: a reference wire must already connect to an editable layout. Set maxEdge (16-2048 px) or null. Next: diagnose the board, then call studio__runs__generate. Not for init wires.',
+        description:
+          'Precondition: a reference wire must already connect to an editable layout. Set maxEdge (16-2048 px) or null. Next: diagnose the board, then call studio__runs__generate. Not for init wires.',
         inputSchema: STUDIO_ACTION_SCHEMAS['studio.wires.configure_references'],
         target: 'renderer',
         scope: 'project',

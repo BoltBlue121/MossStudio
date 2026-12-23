@@ -108,7 +108,9 @@ export function projectCapabilities(registry: CapabilityRegistry, options: ToolP
     headlessOnly: options.headlessOnly,
     ...(options.profile === 'proposal-only' ? { excludeEffects: MUTATING_EFFECTS } : {}),
   })
-  const actions = listed.filter(action => !options.excludePacks?.includes(action.packId) && (options.profile !== 'bot-only' || BOT_ACTIONS.has(action.id)))
+  const actions = listed.filter(
+    (action) => !options.excludePacks?.includes(action.packId) && (options.profile !== 'bot-only' || BOT_ACTIONS.has(action.id)),
+  )
   const tools = registry.toToolDefinitions(actions, { nameStyle: options.nameStyle ?? 'canonical' })
   const skill = registry.synthesizeSkill({
     actions,

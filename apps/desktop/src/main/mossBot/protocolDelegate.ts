@@ -47,7 +47,13 @@ const tasks = new Map<string, Task>()
 const active = new Map<string, (cancelJobs: boolean) => Promise<Task>>()
 const now = () => new Date().toISOString()
 const summary = ({ taskId, sessionKey, threadId, status, intent_images_used, intent_image_count, vision_mode }: Task) => ({
-  taskId, sessionKey, threadId, status, intent_images_used, intent_image_count, vision_mode,
+  taskId,
+  sessionKey,
+  threadId,
+  status,
+  intent_images_used,
+  intent_image_count,
+  vision_mode,
 })
 const terminal = (job: JobRecord) => ['succeeded', 'failed', 'canceled'].includes(job.state)
 const MAX_REFERENCE_BYTES = 4 * 1024 * 1024
@@ -59,7 +65,6 @@ export function delegationVision() {
   if (provider && !provider.noImageInput && provider.kind !== 'ollama') return { mode: 'native' as const, known: true }
   return { mode: 'none' as const, known: !!provider }
 }
-
 
 async function materializeImages(images: NonNullable<AppActionArgs<'bot.agent.run'>['referenceImages']> = []) {
   if (!images.length) return []
@@ -227,14 +232,20 @@ function run(input: AppActionArgs<'bot.agent.run'>, caller?: AbortSignal) {
       jobs = trackJobs(before, signal)
       const { intentImages = [], referenceImages = [], attachments = [], intentCaptions } = input
       if (intentImages.length + referenceImages.length + attachments.length > 4) throw codedError('E_AGENT_PATH', '最多提交 4 张图片')
-      if (intentCaptions && intentCaptions.length !== intentImages.length) throw codedError('E_AGENT_CAPTIONS', 'intentCaptions 必须与 intentImages 一一对应')
+      if (intentCaptions && intentCaptions.length !== intentImages.length)
+        throw codedError('E_AGENT_CAPTIONS', 'intentCaptions 必须与 intentImages 一一对应')
       staged = await materializeImages([...intentImages, ...referenceImages])
       signal.throwIfAborted()
       const { message, status } = await runProtocolTurn(
         { threadId, message: input.prompt, attachments: [...attachments, ...staged] },
         {
-          signal, timeoutMs, resetSession: input.resetSession, onToolResult: jobs.onToolResult,
-          intentCount: intentImages.length, referenceCount: referenceImages.length, intentCaptions,
+          signal,
+          timeoutMs,
+          resetSession: input.resetSession,
+          onToolResult: jobs.onToolResult,
+          intentCount: intentImages.length,
+          referenceCount: referenceImages.length,
+          intentCaptions,
           onVision(mode) {
             task.vision_mode = mode
             task.intent_images_used = mode === 'native'
@@ -309,7 +320,16 @@ export async function handleDelegation(
   const safe = (value: string | null) => (value === null ? null : redactMossBotSecrets(value))
   const vision = delegationVision()
   return {
-    capabilities: { botAgentProtocolVersion: 1, visionMode: vision.mode, visionKnown: vision.known, intentImages: true, referenceImages: true, intentCaptions: true, refModes: ['auto', 'init', 'reference'], limits: { maxImages: 4, maxImageBytes: MAX_REFERENCE_BYTES, maxTotalBytes: MAX_REFERENCE_TOTAL_BYTES, maxCaptionChars: 1200 } },
+    capabilities: {
+      botAgentProtocolVersion: 1,
+      visionMode: vision.mode,
+      visionKnown: vision.known,
+      intentImages: true,
+      referenceImages: true,
+      intentCaptions: true,
+      refModes: ['auto', 'init', 'reference'],
+      limits: { maxImages: 4, maxImageBytes: MAX_REFERENCE_BYTES, maxTotalBytes: MAX_REFERENCE_TOTAL_BYTES, maxCaptionChars: 1200 },
+    },
     appVersion: app?.getVersion?.() || '2.1.0',
     enabled,
     ready: ompFound && !!model && activeToolCount > 0 && !error,

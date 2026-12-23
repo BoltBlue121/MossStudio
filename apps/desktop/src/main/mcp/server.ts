@@ -224,19 +224,20 @@ function resolveStdioBridgePath(): string {
 
 export function structuredToolError(code: string, message: string) {
   const retryable = code === 'E_MOSS_BOT_BUSY' || code === 'E_TIMEOUT'
-  const suggestion = code === 'E_FEATURE_OFF'
-    ? 'Enable Moss Bot and external agents, then check bot__agent__status.'
-    : code === 'E_MOSS_BOT_BUSY'
-      ? 'Poll bot__agent__status and retry after the active task finishes.'
-      : code === 'E_UNATTENDED_APPROVAL'
-        ? 'Use an unattended-safe tool or complete the approval in the desktop app.'
-        : code === 'E_TIMEOUT'
-          ? 'Check bot__agent__status and active jobs before starting another task.'
-          : code === 'E_BODY_TOO_LARGE'
-            ? 'Reduce the request size and retry.'
-            : code === 'E_AGENT_PATH'
-              ? 'Use an accessible local image in a supported format.'
-              : 'Check the error details, arguments and available tools before retrying.'
+  const suggestion =
+    code === 'E_FEATURE_OFF'
+      ? 'Enable Moss Bot and external agents, then check bot__agent__status.'
+      : code === 'E_MOSS_BOT_BUSY'
+        ? 'Poll bot__agent__status and retry after the active task finishes.'
+        : code === 'E_UNATTENDED_APPROVAL'
+          ? 'Use an unattended-safe tool or complete the approval in the desktop app.'
+          : code === 'E_TIMEOUT'
+            ? 'Check bot__agent__status and active jobs before starting another task.'
+            : code === 'E_BODY_TOO_LARGE'
+              ? 'Reduce the request size and retry.'
+              : code === 'E_AGENT_PATH'
+                ? 'Use an accessible local image in a supported format.'
+                : 'Check the error details, arguments and available tools before retrying.'
   return { code, message, retryable, suggestion }
 }
 
@@ -795,8 +796,9 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
         body = await readJsonBody(req)
       } catch (error) {
         const tooLarge = error instanceof Error && 'code' in error && error.code === 'E_BODY_TOO_LARGE'
-        if (tooLarge) sendJson(res, 413, rpcError(null, -32600, error.message, structuredToolError(error.code, error.message)))
-        else sendJson(res, 400, rpcError(null, -32700, 'Invalid JSON'))
+        if (tooLarge && error instanceof Error) {
+          sendJson(res, 413, rpcError(null, -32600, error.message, structuredToolError('E_BODY_TOO_LARGE', error.message)))
+        } else sendJson(res, 400, rpcError(null, -32700, 'Invalid JSON'))
         return
       }
 

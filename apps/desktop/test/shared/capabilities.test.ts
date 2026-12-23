@@ -21,13 +21,22 @@ import {
 } from '@shared/capabilities'
 import { AGENT_TOOL_NAMES } from '@shared/agent/registry'
 
-
 describe('MCP tool workflow descriptions', () => {
   it('documents Bot image intent, conditions and follow-up steps', () => {
     const run = BUILTIN_CAPABILITY_REGISTRY.getAction('bot.agent.run')!.descriptor
     const status = BUILTIN_CAPABILITY_REGISTRY.getAction('bot.agent.status')!.descriptor
     const cancel = BUILTIN_CAPABILITY_REGISTRY.getAction('bot.agent.cancel')!.descriptor
-    for (const keyword of ['When to use', 'Do NOT use', 'Preconditions', 'Next step', 'See also', 'Limits', 'intentImages', 'referenceImages', 'intentCaptions']) {
+    for (const keyword of [
+      'When to use',
+      'Do NOT use',
+      'Preconditions',
+      'Next step',
+      'See also',
+      'Limits',
+      'intentImages',
+      'referenceImages',
+      'intentCaptions',
+    ]) {
       expect(run.description).toContain(keyword)
     }
     expect(status.description).toContain('Next step')
