@@ -45,7 +45,8 @@ const MAX_BODY_BYTES = 8 * 1024 * 1024
 const MAX_STANDARD_BODY_BYTES = 4 * 1024 * 1024
 export function bodyLimitFor(body: unknown): number {
   const request = body as { method?: unknown; params?: { name?: unknown } } | null
-  return request?.method === 'tools/call' && ['bot.agent.run', 'bot__agent__run'].includes(String(request.params?.name))
+  const name = request?.params?.name
+  return request?.method === 'tools/call' && (name === 'bot.agent.run' || name === 'bot__agent__run')
     ? MAX_BODY_BYTES
     : MAX_STANDARD_BODY_BYTES
 }
@@ -183,7 +184,8 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   const text = Buffer.concat(chunks).toString('utf8').trim()
   if (!text) return {}
   const body = JSON.parse(text)
-  if (size > bodyLimitFor(body)) throw bodyTooLarge(bodyLimitFor(body))
+  const limit = bodyLimitFor(body)
+  if (size > limit) throw bodyTooLarge(limit)
   return body
 }
 
@@ -220,6 +222,24 @@ function resolveStdioBridgePath(): string {
   return bundledStdioBridgeSource() ?? stablePath
 }
 
+export function structuredToolError(code: string, message: string) {
+  const retryable = code === 'E_MOSS_BOT_BUSY' || code === 'E_TIMEOUT'
+  const suggestion = code === 'E_FEATURE_OFF'
+    ? 'Enable Moss Bot and external agents, then check bot__agent__status.'
+    : code === 'E_MOSS_BOT_BUSY'
+      ? 'Poll bot__agent__status and retry after the active task finishes.'
+      : code === 'E_UNATTENDED_APPROVAL'
+        ? 'Use an unattended-safe tool or complete the approval in the desktop app.'
+        : code === 'E_TIMEOUT'
+          ? 'Check bot__agent__status and active jobs before starting another task.'
+          : code === 'E_BODY_TOO_LARGE'
+            ? 'Reduce the request size and retry.'
+            : code === 'E_AGENT_PATH'
+              ? 'Use an accessible local image in a supported format.'
+              : 'Check the error details, arguments and available tools before retrying.'
+  return { code, message, retryable, suggestion }
+}
+
 function handoff(
   actionId: string,
   result: AiToolResult,
@@ -253,19 +273,16 @@ function handoff(
   if (!result.ok || value.status === 'error') {
     const message = String(value.error ?? value.message ?? 'Tool failed')
     const code = value.code ?? message.match(/^E_[A-Z_]+/)?.[0] ?? 'E_TOOL_FAILED'
-    const retryable = code === 'E_MOSS_BOT_BUSY' || code === 'E_TIMEOUT'
-    Object.assign(value, {
-      code,
-      message,
-      retryable,
-      suggestion: retryable
-        ? 'Check status and active jobs before retrying.'
-        : 'Check arguments, available tools and permissions before retrying.',
-    })
+    const failure = structuredToolError(String(code), message)
+    Object.assign(value, failure)
+    hints.push(failure.suggestion)
   } else if (actionId.startsWith('bot.agent.')) {
-    if (value.status === 'running') value.next = { tool: 'bot__agent__status', args: { taskId: value.taskId }, pollAfterMs: 2000 }
-    else if (value.status === 'completed') hints.push('Inspect outputs and toolsUsed; completion alone does not imply a generated image.')
-    else if (value.status === 'aborted') hints.push('Stop polling. Check retained jobs if cancelJobs was false.')
+    if (value.status === 'running') {
+      value.next = { tool: 'bot__agent__status', args: { taskId: value.taskId }, pollAfterMs: 2000 }
+      hints.push('Poll the delegation again after pollAfterMs.')
+    } else if (value.status === 'completed') {
+      hints.push('Read outputs and toolsUsed; completion alone does not imply a generated image.')
+    } else if (value.status === 'aborted') hints.push('Stop polling. Check retained jobs if cancelJobs was false.')
     else if (value.ready && allowed.has('bot.agent.run')) hints.push('bot__agent__run')
     else hints.push('Check engine, model and profile before delegating.')
   }
@@ -778,12 +795,8 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
         body = await readJsonBody(req)
       } catch (error) {
         const tooLarge = error instanceof Error && 'code' in error && error.code === 'E_BODY_TOO_LARGE'
-        const payload = tooLarge
-          ? { code: 'E_BODY_TOO_LARGE', message: error.message, retryable: false, suggestion: 'Reduce the request size and retry.' }
-          : 'Invalid JSON'
-        sendJson(res, tooLarge ? 413 : 400, tooLarge
-          ? rpcError(null, -32600, error.message, payload)
-          : rpcError(null, -32700, 'Invalid JSON'))
+        if (tooLarge) sendJson(res, 413, rpcError(null, -32600, error.message, structuredToolError(error.code, error.message)))
+        else sendJson(res, 400, rpcError(null, -32700, 'Invalid JSON'))
         return
       }
 
