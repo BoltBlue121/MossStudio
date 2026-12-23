@@ -43,6 +43,20 @@ export const MCP_PROTOCOL_VERSION = '2025-03-26'
 export const MCP_SUPPORTED_VERSIONS: readonly string[] = ['2024-11-05', MCP_PROTOCOL_VERSION, '2025-06-18']
 const MAX_BODY_BYTES = 8 * 1024 * 1024
 const MAX_STANDARD_BODY_BYTES = 4 * 1024 * 1024
+export function bodyLimitFor(body: unknown): number {
+  const request = body as { method?: unknown; params?: { name?: unknown } } | null
+  return request?.method === 'tools/call' && ['bot.agent.run', 'bot__agent__run'].includes(String(request.params?.name))
+    ? MAX_BODY_BYTES
+    : MAX_STANDARD_BODY_BYTES
+}
+
+export function bodyTooLarge(limit: number): Error & { code: string; retryable: false; suggestion: string } {
+  return Object.assign(new Error(`Request body exceeds the ${limit / 1024 / 1024} MiB limit.`), {
+    code: 'E_BODY_TOO_LARGE',
+    retryable: false as const,
+    suggestion: 'Reduce the request size and retry.',
+  })
+}
 
 /** Packs no MCP client is offered, whatever its profile. */
 export const MCP_EXCLUDED_PACKS: readonly CapabilityId[] = ['studio.ask']
@@ -163,17 +177,13 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
     size += buf.length
-    if (size > MAX_BODY_BYTES) throw Object.assign(new Error('Request body exceeds the 8 MiB limit.'), { code: 'E_BODY_TOO_LARGE' })
+    if (size > MAX_BODY_BYTES) throw bodyTooLarge(MAX_BODY_BYTES)
     chunks.push(buf)
   }
   const text = Buffer.concat(chunks).toString('utf8').trim()
   if (!text) return {}
   const body = JSON.parse(text)
-  if (
-    size > MAX_STANDARD_BODY_BYTES &&
-    (body?.method !== 'tools/call' || !['bot.agent.run', 'bot__agent__run'].includes(body.params?.name))
-  )
-    throw Object.assign(new Error('Request body exceeds the 4 MiB limit for this endpoint.'), { code: 'E_BODY_TOO_LARGE' })
+  if (size > bodyLimitFor(body)) throw bodyTooLarge(bodyLimitFor(body))
   return body
 }
 
@@ -767,8 +777,13 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
       try {
         body = await readJsonBody(req)
       } catch (error) {
-        const tooLarge = error instanceof Error && error.message.startsWith('BODY_TOO_LARGE')
-        sendJson(res, tooLarge ? 413 : 400, rpcError(null, tooLarge ? -32600 : -32700, tooLarge ? error.message : 'Invalid JSON'))
+        const tooLarge = error instanceof Error && 'code' in error && error.code === 'E_BODY_TOO_LARGE'
+        const payload = tooLarge
+          ? { code: 'E_BODY_TOO_LARGE', message: error.message, retryable: false, suggestion: 'Reduce the request size and retry.' }
+          : 'Invalid JSON'
+        sendJson(res, tooLarge ? 413 : 400, tooLarge
+          ? rpcError(null, -32600, error.message, payload)
+          : rpcError(null, -32700, 'Invalid JSON'))
         return
       }
 

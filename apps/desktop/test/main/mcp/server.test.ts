@@ -5,8 +5,18 @@ import { request as httpRequest } from 'node:http'
 import { describe, expect, it, vi } from 'vitest'
 import { createBuiltinMainDispatcher, createBuiltinMainHandlers, createMainCapabilityDispatcher } from '../../../src/main/capabilities'
 import { sha256Text } from '@shared/capabilities'
-import { MCP_PROTOCOL_VERSION, createMcpServer, getActiveMcpServer, startMcpServer, stopMcpServer } from '../../../src/main/mcp/server'
+import { MCP_PROTOCOL_VERSION, bodyLimitFor, bodyTooLarge, createMcpServer, getActiveMcpServer, startMcpServer, stopMcpServer } from '../../../src/main/mcp/server'
 
+
+describe('MCP request body limits', () => {
+  it('allows 8 MiB only for bot.agent.run and returns a structured oversize error', () => {
+    expect(bodyLimitFor({ method: 'tools/call', params: { name: 'bot.agent.run' } })).toBe(8 * 1024 * 1024)
+    expect(bodyLimitFor({ method: 'tools/call', params: { name: 'studio.runs.generate' } })).toBe(4 * 1024 * 1024)
+    expect(bodyLimitFor({ method: 'ping' })).toBe(4 * 1024 * 1024)
+    const error = bodyTooLarge(4 * 1024 * 1024)
+    expect(error).toMatchObject({ code: 'E_BODY_TOO_LARGE', message: expect.any(String), retryable: false, suggestion: expect.any(String) })
+  })
+})
 it('never accepts client approval or reuses client ids, and hashes the returned guide', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'moss-mcp-security-'))
   const dispatcher = createBuiltinMainDispatcher()
@@ -144,18 +154,14 @@ describe('MCP server: who may connect and what they may call', () => {
     })
   })
 
-  it('returns structured 413 responses at the standard and server body limits', async () => {
+  it('returns a 413 response just above the standard body limit', async () => {
     await withServer(async (server) => {
-      const standard = { jsonrpc: '2.0', id: 1, method: 'ping', padding: 'x'.repeat(4 * 1024 * 1024) }
-      const standardResponse = await post(server.url, standard, auth(server))
-      expect(standardResponse.status).toBe(413)
-      expect(JSON.parse(standardResponse.body).error).toMatchObject({ code: 'E_BODY_TOO_LARGE', retryable: false })
-      const serverLimit = { jsonrpc: '2.0', id: 1, method: 'ping', padding: 'x'.repeat(8 * 1024 * 1024) }
-      const serverResponse = await post(server.url, serverLimit, auth(server))
-      expect(serverResponse.status).toBe(413)
-      expect(JSON.parse(serverResponse.body).error).toMatchObject({ code: 'E_BODY_TOO_LARGE', retryable: false })
+      const oversized = { jsonrpc: '2.0', id: 1, method: 'ping', padding: 'x'.repeat(4 * 1024 * 1024 + 1) }
+      const response = await post(server.url, oversized, auth(server))
+      expect(response.status).toBe(413)
+      expect(JSON.parse(response.body).error.data).toMatchObject({ code: 'E_BODY_TOO_LARGE', retryable: false, suggestion: expect.any(String) })
     })
-  }, 20000)
+  })
   it('answers initialize with a protocol version it speaks', async () => {
     await withServer(async (server) => {
       expect((await rpc(server, 'initialize', { protocolVersion: '2024-11-05' })).result.protocolVersion).toBe('2024-11-05')
