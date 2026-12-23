@@ -42,6 +42,7 @@ export const MCP_PROTOCOL_VERSION = '2025-03-26'
 /** Versions this server speaks; `initialize` answers with the client's when listed, else with ours. */
 export const MCP_SUPPORTED_VERSIONS: readonly string[] = ['2024-11-05', MCP_PROTOCOL_VERSION, '2025-06-18']
 const MAX_BODY_BYTES = 8 * 1024 * 1024
+const MAX_STANDARD_BODY_BYTES = 4 * 1024 * 1024
 
 /** Packs no MCP client is offered, whatever its profile. */
 export const MCP_EXCLUDED_PACKS: readonly CapabilityId[] = ['studio.ask']
@@ -162,13 +163,17 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
     size += buf.length
-    if (size > MAX_BODY_BYTES) throw new Error('BODY_TOO_LARGE: 8 MiB maximum')
+    if (size > MAX_BODY_BYTES) throw Object.assign(new Error('Request body exceeds the 8 MiB limit.'), { code: 'E_BODY_TOO_LARGE' })
     chunks.push(buf)
   }
   const text = Buffer.concat(chunks).toString('utf8').trim()
   if (!text) return {}
   const body = JSON.parse(text)
-  if (size > MAX_BODY_BYTES / 2 && (body?.method !== 'tools/call' || !['bot.agent.run','bot__agent__run'].includes(body.params?.name))) throw new Error('BODY_TOO_LARGE: 4 MiB maximum outside bot.agent.run')
+  if (
+    size > MAX_STANDARD_BODY_BYTES &&
+    (body?.method !== 'tools/call' || !['bot.agent.run', 'bot__agent__run'].includes(body.params?.name))
+  )
+    throw Object.assign(new Error('Request body exceeds the 4 MiB limit for this endpoint.'), { code: 'E_BODY_TOO_LARGE' })
   return body
 }
 
@@ -205,37 +210,75 @@ function resolveStdioBridgePath(): string {
   return bundledStdioBridgeSource() ?? stablePath
 }
 
-function handoff(actionId: string, result: AiToolResult, allowed: Set<string>, profile: ToolProfileId) {
+function handoff(
+  actionId: string,
+  result: AiToolResult,
+  allowed: Set<string>,
+  profile: ToolProfileId,
+  profileCounts: Record<string, number>,
+) {
   let value: Record<string, unknown>
-  try { value = JSON.parse(result.content) } catch { value = { message: result.content } }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return { ...result, hints: ['Inspect content before continuing.'] }
-  const follow:Record<string,string[]> = {
-    'studio.projects.import_image':['studio.wires.connect'], 'studio.wires.connect':['studio.wires.configure_init','studio.wires.configure_references'],
-    'studio.wires.configure_init':['studio.board.diagnose'], 'studio.wires.configure_references':['studio.board.diagnose'],
-    'studio.board.diagnose':['studio.runs.generate'], 'studio.runs.generate':['system.jobs.get'], 'library.assets.list':['library.assets.read_image'],
-    'models.catalog.installed':['system.engine.features'], 'system.engine.status':['system.engine.features'], 'system.engine.features':['studio.board.diagnose'],
+  try {
+    value = JSON.parse(result.content)
+  } catch {
+    value = { message: result.content }
   }
-  const hints = (follow[actionId] ?? []).filter(name=>allowed.has(name)).map(name=>toMcpToolName(name as Parameters<typeof toMcpToolName>[0]))
-  if (actionId === 'bot.agent.status' && result.ok) value.capabilities = capabilities(profile,allowed)
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { ...result, hints: ['Inspect content before continuing.'] }
+  const follow: Record<string, string[]> = {
+    'studio.projects.import_image': ['studio.wires.connect'],
+    'studio.wires.connect': ['studio.wires.configure_init', 'studio.wires.configure_references'],
+    'studio.wires.configure_init': ['studio.board.diagnose'],
+    'studio.wires.configure_references': ['studio.board.diagnose'],
+    'studio.board.diagnose': ['studio.runs.generate'],
+    'studio.runs.generate': ['system.jobs.get'],
+    'library.assets.list': ['library.assets.read_image'],
+    'models.catalog.installed': ['system.engine.features'],
+    'system.engine.status': ['system.engine.features'],
+    'system.engine.features': ['studio.board.diagnose'],
+  }
+  const hints = (follow[actionId] ?? [])
+    .filter((name) => allowed.has(name))
+    .map((name) => toMcpToolName(name as Parameters<typeof toMcpToolName>[0]))
+  if (actionId === 'bot.agent.status' && result.ok) value.capabilities = capabilities(profile, allowed, profileCounts)
   if (!result.ok || value.status === 'error') {
     const message = String(value.error ?? value.message ?? 'Tool failed')
     const code = value.code ?? message.match(/^E_[A-Z_]+/)?.[0] ?? 'E_TOOL_FAILED'
     const retryable = code === 'E_MOSS_BOT_BUSY' || code === 'E_TIMEOUT'
-    Object.assign(value,{code,message,retryable,suggestion:retryable?'Check status and active jobs before retrying.':'Check arguments, available tools and permissions before retrying.'})
+    Object.assign(value, {
+      code,
+      message,
+      retryable,
+      suggestion: retryable
+        ? 'Check status and active jobs before retrying.'
+        : 'Check arguments, available tools and permissions before retrying.',
+    })
   } else if (actionId.startsWith('bot.agent.')) {
-    if (value.status === 'running') value.next = {tool:'bot__agent__status',args:{taskId:value.taskId},pollAfterMs:2000}
+    if (value.status === 'running') value.next = { tool: 'bot__agent__status', args: { taskId: value.taskId }, pollAfterMs: 2000 }
     else if (value.status === 'completed') hints.push('Inspect outputs and toolsUsed; completion alone does not imply a generated image.')
     else if (value.status === 'aborted') hints.push('Stop polling. Check retained jobs if cancelJobs was false.')
     else if (value.ready && allowed.has('bot.agent.run')) hints.push('bot__agent__run')
     else hints.push('Check engine, model and profile before delegating.')
   }
-  return {...result,content:JSON.stringify({hints,...value})}
+  return { ...result, content: JSON.stringify({ hints, ...value }) }
 }
 
-function capabilities(profile:ToolProfileId,allowed:Set<string>) {
+function capabilities(profile: ToolProfileId, allowed: Set<string>, toolCounts: Record<string, number>) {
   const enabled = allowed.has('bot.agent.run')
   const visionMode = enabled ? delegationVision().mode : 'none'
-  return {profile, toolCount:allowed.size, botAgentProtocolVersion:2, referenceImages:enabled,intentImages:visionMode!=='none',visionMode,refModes:enabled?['init','reference']:[],maxImages:4,maxImageBytes:4194304,maxTotalImageBytes:5242880,maxMcpRequestBytes:MAX_BODY_BYTES}
+  return {
+    profile,
+    toolCount: allowed.size,
+    toolCounts,
+    botAgentProtocolVersion: 2,
+    referenceImages: enabled,
+    intentImages: visionMode !== 'none',
+    visionMode,
+    refModes: enabled ? ['init', 'reference'] : [],
+    maxImages: 4,
+    maxImageBytes: 4194304,
+    maxTotalImageBytes: 5242880,
+    maxMcpRequestBytes: MAX_BODY_BYTES,
+  }
 }
 
 function formatToolCallResult(actionId: string, result: AiToolResult): Record<string, unknown> {
@@ -254,7 +297,12 @@ function formatToolCallResult(actionId: string, result: AiToolResult): Record<st
         bytes?: number
       }
       if (typeof parsed.base64 === 'string' && parsed.base64.length > 0 && typeof parsed.mime === 'string') {
-        const meta = { path: parsed.path, mime: parsed.mime, bytes: parsed.bytes, hints: ['Inspect the image block; no board changes were made.'] }
+        const meta = {
+          path: parsed.path,
+          mime: parsed.mime,
+          bytes: parsed.bytes,
+          hints: ['Inspect the image block; no board changes were made.'],
+        }
         return {
           content: [
             { type: 'image', data: parsed.base64, mimeType: parsed.mime },
@@ -283,9 +331,9 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
   let enabledPacks: readonly CapabilityId[] | undefined = options.initialPacks
   let stopped = false
 
-  const project = (selected:ToolProfileId = profile) =>
+  const project = (selected: ToolProfileId = profile) =>
     dispatcher.list({
-      profile:selected,
+      profile: selected,
       enabledPacks: selected === profile ? enabledPacks : undefined,
       // 问你一句 / 等你确认 cards show only in the 助手's chat: an Agent asking there would wait for an answer nobody sees.
       excludePacks: MCP_EXCLUDED_PACKS,
@@ -294,18 +342,40 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
 
   const activeProjected = (selected = profile) => {
     const projected = project(selected)
-    if(selected === profile) return projected
-    const allowed = new Set(project().actions.map(action=>action.id))
-    const actions = projected.actions.filter(action=>allowed.has(action.id))
-    return {...projected,actions,skill:dispatcher.registry.synthesizeSkill({actions})}
+    if (selected === profile) return projected
+    const allowed = new Set(project().actions.map((action) => action.id))
+    const actions = projected.actions.filter((action) => allowed.has(action.id))
+    return { ...projected, actions, skill: dispatcher.registry.synthesizeSkill({ actions }) }
   }
-  const discovery = (projected:ReturnType<typeof project>) => {
-    const presets:ToolProfileId[] = ['bot-only','compact','moss-standard','moss-layout','atomic','full','proposal-only',...(profile==='custom'?['custom' as const]:[])]
-    const profiles = Object.fromEntries(presets.map(id=>[id,project(id).actions.length]))
-    return { profiles, botAgentProtocolVersion:2, capabilities:capabilities(projected.profile,new Set(projected.actions.map(action=>action.id))) }
+  const toolCounts = () =>
+    Object.fromEntries(
+      ['bot-only', 'compact', 'moss-standard', 'moss-layout', 'atomic', 'full', 'proposal-only'].map((id) => [
+        id,
+        project(id as ToolProfileId).actions.length,
+      ]),
+    ) as Record<string, number>
+  const discovery = (projected: ReturnType<typeof project>) => {
+    const presets: ToolProfileId[] = [
+      'bot-only',
+      'compact',
+      'moss-standard',
+      'moss-layout',
+      'atomic',
+      'full',
+      'proposal-only',
+      ...(profile === 'custom' ? ['custom' as const] : []),
+    ]
+    const profiles = Object.fromEntries(presets.map((id) => [id, project(id).actions.length]))
+    return {
+      profiles,
+      defaultProfile: profile,
+      botAgentProtocolVersion: 2,
+      capabilities: capabilities(projected.profile, new Set(projected.actions.map((action) => action.id)), toolCounts()),
+    }
   }
   const mcpSkillMarkdown = (projected = activeProjected()): string => {
-    if (projected.profile === 'bot-only') return 'Check bot__agent__status first. Delegate with bot__agent__run, poll status, or stop with bot__agent__cancel. Never edit the board directly.'
+    if (projected.profile === 'bot-only')
+      return 'Check bot__agent__status first. Delegate with bot__agent__run, poll status, or stop with bot__agent__cancel. Never edit the board directly.'
     const mcpNote = [
       '> **MCP Tool Naming**: In `tools/list`, dots `.` in canonical ids are encoded as `__` (e.g. `studio.board.diagnose` → `studio__board__diagnose`). Legacy aliases like `studio_read_context` map to `studio__board__read_context`, `studio_add_layer` → `studio__regions__add`, `studio_add_text_layer` → `studio__regions__add_text`, `studio_set_prompt` → `studio__board__set_prompt`, `studio_set_sampler` → `studio__sampling__set`, `studio_generate` → `studio__runs__generate`.',
       '> **Creative guides**: Read mossstudio://skill/promptcraft for official prompt enhancement, mossstudio://skill/layout for layout design, or mossstudio://skill/full for both plus this tools workflow.',
@@ -448,7 +518,8 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
               {
                 type: 'text',
                 text: JSON.stringify({
-                  topic, hints: ['Use only tools offered by tools/list.'],
+                  topic,
+                  hints: ['Use only tools offered by tools/list.'],
                   profile: projected.profile,
                   actionCount: projected.actions.length,
                   ...projected.skill,
@@ -474,7 +545,7 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
         runInRenderer: options.runInRenderer,
       })
 
-      const handed = handoff(canonicalOrAlias, result, allowed, selected)
+      const handed = handoff(canonicalOrAlias, result, allowed, selected, toolCounts())
       return { status: 200, body: rpcOk(id, formatToolCallResult(canonicalOrAlias, handed)) }
     }
 
@@ -636,7 +707,7 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
   let listeningPort = 0
   const server: Server = createServer((req, res) => {
     void (async () => {
-      const {pathname:path,searchParams} = new URL(req.url ?? '/', 'http://127.0.0.1')
+      const { pathname: path, searchParams } = new URL(req.url ?? '/', 'http://127.0.0.1')
 
       // A web page can reach a loopback port: browsers send Origin, MCP clients do not, and a rebound name fails the Host check.
       if (req.headers.origin !== undefined || !isLoopbackHost(req.headers.host, listeningPort)) {
@@ -656,10 +727,10 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
 
       const requested = searchParams.getAll('profile')
       if (requested.length > 1 || (requested.length && requested[0] !== 'bot-only' && requested[0] !== profile)) {
-        sendJson(res,400,{error:'Only the active profile or bot-only can be selected'})
+        sendJson(res, 400, { error: `Invalid profile "${requested.join(', ')}". Select the active profile "${profile}" or "bot-only".` })
         return
       }
-      const selected = requested[0] === 'bot-only' ? 'bot-only' : profile
+      const selected: ToolProfileId = requested[0] === 'bot-only' ? 'bot-only' : profile
       if (req.method === 'GET' && path === '/health') {
         const projected = activeProjected(selected)
         sendJson(res, 200, {
@@ -667,7 +738,7 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
           protocol: 'mcp',
           ...appInfo(),
           protocolVersion: MCP_PROTOCOL_VERSION,
-          profile:selected,
+          profile: selected,
           toolCount: projected.actions.length,
           ...discovery(projected),
           skillDigest: projected.skill.digest,
@@ -704,7 +775,7 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
       if (Array.isArray(body)) {
         const responses: unknown[] = []
         for (const item of body) {
-          const outcome = await handleRpc(item as JsonRpcRequest, gone.signal,selected)
+          const outcome = await handleRpc(item as JsonRpcRequest, gone.signal, selected)
           if (outcome.body !== undefined) responses.push(outcome.body)
         }
         if (responses.length === 0) {
@@ -716,7 +787,7 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
         return
       }
 
-      const outcome = await handleRpc(body as JsonRpcRequest, gone.signal,selected)
+      const outcome = await handleRpc(body as JsonRpcRequest, gone.signal, selected)
       if (outcome.body === undefined) {
         res.writeHead(outcome.status)
         res.end()

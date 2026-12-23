@@ -97,7 +97,10 @@ describe('MCP server: who may connect and what they may call', () => {
     ) => Promise<void>,
   ): Promise<void> {
     const dir = await mkdtemp(join(tmpdir(), 'moss-mcp-guard-'))
-    const dispatcher = createMainCapabilityDispatcher({ mainHandlers: createBuiltinMainHandlers(), readFlags: () => ({}) })
+    const dispatcher = createMainCapabilityDispatcher({
+      mainHandlers: createBuiltinMainHandlers(),
+      readFlags: () => ({ mossBotDelegateEnabled: true }),
+    })
     const server = await createMcpServer({ dispatcher, discoveryPath: join(dir, 'mcp-server.json') })
     try {
       await run(server, dispatcher)
@@ -124,6 +127,35 @@ describe('MCP server: who may connect and what they may call', () => {
     })
   })
 
+  it('exposes exactly the bot tools through the bot-only profile without bypassing auth', async () => {
+    await withServer(async (server) => {
+      const url = `${server.url}?profile=bot-only`
+      expect((await post(url, { jsonrpc: '2.0', id: 1, method: 'tools/list' }, {})).status).toBe(401)
+      const response = JSON.parse((await post(url, { jsonrpc: '2.0', id: 1, method: 'tools/list' }, auth(server))).body)
+      expect(response.result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual([
+        'bot__agent__cancel',
+        'bot__agent__run',
+        'bot__agent__status',
+      ])
+      expect((await post(`${server.url}?profile=unknown`, { jsonrpc: '2.0', id: 1, method: 'ping' }, auth(server))).status).toBe(400)
+      expect((await rpc(server, 'tools/list')).result.tools).toEqual(
+        expect.arrayContaining([expect.objectContaining({ name: 'studio__board__read_context' })]),
+      )
+    })
+  })
+
+  it('returns structured 413 responses at the standard and server body limits', async () => {
+    await withServer(async (server) => {
+      const standard = { jsonrpc: '2.0', id: 1, method: 'ping', padding: 'x'.repeat(4 * 1024 * 1024) }
+      const standardResponse = await post(server.url, standard, auth(server))
+      expect(standardResponse.status).toBe(413)
+      expect(JSON.parse(standardResponse.body).error).toMatchObject({ code: 'E_BODY_TOO_LARGE', retryable: false })
+      const serverLimit = { jsonrpc: '2.0', id: 1, method: 'ping', padding: 'x'.repeat(8 * 1024 * 1024) }
+      const serverResponse = await post(server.url, serverLimit, auth(server))
+      expect(serverResponse.status).toBe(413)
+      expect(JSON.parse(serverResponse.body).error).toMatchObject({ code: 'E_BODY_TOO_LARGE', retryable: false })
+    })
+  }, 20000)
   it('answers initialize with a protocol version it speaks', async () => {
     await withServer(async (server) => {
       expect((await rpc(server, 'initialize', { protocolVersion: '2024-11-05' })).result.protocolVersion).toBe('2024-11-05')
@@ -188,7 +220,7 @@ describe('MCP server: who may connect and what they may call', () => {
 
 it('starts one server when two callers start it at the same time', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'moss-mcp-once-'))
-  const dispatcher = createMainCapabilityDispatcher({ mainHandlers: {}, readFlags: () => ({}) })
+  const dispatcher = createMainCapabilityDispatcher({ mainHandlers: {}, readFlags: () => ({ mossBotDelegateEnabled: true }) })
   try {
     const [a, b] = await Promise.all([
       startMcpServer({ dispatcher, discoveryPath: join(dir, 'a.json') }),
