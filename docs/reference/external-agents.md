@@ -46,7 +46,7 @@ Resources (`MCP_RESOURCE_URIS`): the active Skill, the promptcraft and layout gu
 
 ### Delegating a turn to Moss Bot
 
-`GET /health` and `mcp-server.json` report `appVersion` and `mossBotEnabled`. The latter is a setting, not a runtime probe. With both 外部 Agent and Moss Bot on, `compact`, `full` and `atomic` offer `bot.agent`. Call `bot__agent__status` without arguments for `ready`, runtime diagnostics and active tasks. Moss Bot cannot call this pack itself.
+`GET /health` and `mcp-server.json` report `appVersion` and `mossBotEnabled`. The latter is a setting, not a runtime probe. With both 外部 Agent and Moss Bot on, `bot-only`, `compact`, `full` and `atomic` offer `bot.agent`. Call `bot__agent__status` without arguments for `ready`, runtime diagnostics and active tasks. Moss Bot cannot call this pack itself.
 
 For long runs, use these `tools/call` params so the client's own timeout does not cut the turn short:
 
@@ -56,7 +56,7 @@ For long runs, use these `tools/call` params so the client's own timeout does no
 
 Poll `bot__agent__status` with the returned `taskId`. A task waits for its generation jobs even after the reply arrives. The result includes `replyText`, `toolsUsed` and local output metadata, not image bytes. `bot__agent__cancel` takes the same `taskId`; pass `cancelJobs: false` to leave queued or running jobs alone. The in-memory table holds up to 100 tasks, evicting the oldest finished entry first.
 
-A caller can pass up to four reference images in `referenceImages`, each as `{mime, dataUrl}` using PNG, JPEG or WebP. The combined `attachments` and `referenceImages` count is four; each image is at most 4 MB and the total is at most 5 MB. MossStudio checks the encoded bytes against the declared MIME and stores them under `<dataRoot>/moss-bot/assets/external-input`, pruning its own staged files after 24 hours. This dedicated directory is allowed for external-agent imports; arbitrary Moss Bot assets are not. Network paths remain refused.
+MossStudio stages validated inline images under `<dataRoot>/moss-bot/assets/external-input` and attempts cleanup at turn end. This directory is allowed for imports, not arbitrary Bot assets or network paths. See the [Bot delegation protocol](#9-bot-delegation-protocol).
 
 Moss Bot receives the validated local paths and should import them with `studio.projects.import_image`, connect them to the requested `init`, `reference` or `style` input, configure the wire as needed and verify the selected mode before generation. A model without image input receives only the paths and instruction text, so it can still delegate the image to the local engine. If the requested engine mode is unsupported, report the failure; never silently generate from text alone.
 
@@ -120,6 +120,121 @@ Codex ACP is the default for someone who never picked an Agent; DSH Desktop is t
 
 Conversations are grouped by DSH workspace (`agent-hub:projects`); a new conversation names a DSH workspace or a folder, not both, and only DSH Desktop takes a workspace (`createSession` in `hub.ts`). After a connection drops, the driver looks for the app again at most every 10 seconds and pairs again by itself unless the person pasted the address or disconnected. Pictures in its messages are shown only when they are inline PNG, JPEG or WebP; main decodes and checks each one once and keeps its hash, since the panel polls the same history every few seconds. The panel never loads an image URL or path from a reply (`replyImages` in `CollabPanel.tsx`).
 
-## 9. Tests
+## 9. Bot delegation protocol
+
+`bot__agent__run`, `bot__agent__status` and `bot__agent__cancel` expose Moss Bot as a task-oriented MCP protocol. Use `wait: false` for a long-running task so the MCP request returns a task id promptly; poll with status until it is terminal. A completed task can contain no generated output, so inspect both `replyText` and `outputs`.
+
+```mermaid
+sequenceDiagram
+    participant A as External Agent
+    participant M as MossStudio MCP
+    participant B as Moss Bot
+    A->>M: bot__agent__run(wait=false, prompt, images)
+    M->>B: start delegated turn
+    M-->>A: taskId, status=running, next
+    loop while running, after next.pollAfterMs (normally 2000 ms)
+        A->>M: bot__agent__status(taskId)
+        M-->>A: running, progress, next
+    end
+    alt finish normally
+        B-->>M: replyText, toolsUsed, outputs
+        A->>M: bot__agent__status(taskId)
+        M-->>A: completed with outputs, or error
+    else cancel while running
+        A->>M: bot__agent__cancel(taskId, cancelJobs=true)
+        M->>B: abort turn and owned jobs
+        M-->>A: status=aborted
+    end
+```
+
+### `bot__agent__run` fields
+
+| Field | Meaning and limit |
+| --- | --- |
+| `prompt` | Required; at most 6000 characters before trimming, nonblank after trimming. State the goal and image roles. |
+| `sessionKey` | Optional; defaults to `default`. 1–48 letters, digits, `_` or `-`. A running task occupies its key. |
+| `wait` | Optional boolean, default `true`. Set `false` to return `taskId` while work continues. |
+| `timeoutMs` | Optional integer, 5000–480000 ms; default 240000 ms. Covers the delegated turn. |
+| `resetSession` | Optional boolean; clear the worker conversation before starting. |
+| `attachments` | Up to four local gallery/project paths, each 1–4096 characters after trimming. |
+| `referenceImages` | Optional condition images, at most four combined with `intentImages`; each ≤4 MiB and total image payload ≤5 MiB. |
+| `intentImages` | Optional intent-only images, at most four combined with `referenceImages`; same byte limits. They are not imported or wired to the board. |
+| `intentCaptions` | Optional one-to-one text descriptions for `intentImages`, at most four; each 1–1200 characters. The caller supplies captions. |
+
+Both inline arrays take strict `{mime, dataUrl}` objects. Match `image/png`, `image/jpeg` or `image/webp` to the base64 data URL (≤5,600,000 characters) and actual bytes. Byte limits apply to decoded inline images; all three image arrays together allow four items. Specify init strength or reference roles in `prompt`, not a `mode` property. The entire serialized HTTP body, including base64 and JSON, is limited to 8 MiB for `tools/call` on `bot__agent__run` and 4 MiB otherwise. HTTP 413 carries `E_BODY_TOO_LARGE` in JSON-RPC `error.data.code`.
+
+`intentImages` tell the Bot what to understand or create; `referenceImages` are condition images that MossStudio imports onto the active board and wires as init or reference inputs. On a vision-capable provider, intent images are sent as image blocks and the task reports `vision_mode: native`. On a text-only provider, supplied `intentCaptions` are used as text fallback and the task reports `caption-fallback`; without usable captions, it reports `none`. Check `intent_images_used` and `vision_mode` in the task result instead of assuming the provider saw pixels.
+
+### Capability negotiation and profiles
+
+Call `bot__agent__status` without `taskId` before relying on optional features. Its `capabilities` object reports `botAgentProtocolVersion`, `referenceImages`, `intentImages`, `visionMode`, `refModes`, `maxImages`, `maxImageBytes`, `maxTotalImageBytes` and `maxMcpRequestBytes`, together with the selected `profile`, `toolCount` and per-profile `toolCounts`. Check these values at runtime; they describe the active configuration, not a promise that the engine is ready. The same response includes `ready` and runtime status.
+
+Parse `result.content[0].text` as JSON. MCP projects version 2 capabilities, not the internal delegate's nested limits. `intentImages: false` with `visionMode: none` means no advertised native vision; provide captions for fallback. `refModes` describes roles, not engine support.
+
+| Profile | Bot surface with both switches on |
+| --- | --- |
+| `bot-only` | Recommended for pure delegation: append `?profile=bot-only` to the MCP URL for status, run and cancel. |
+| `compact`, `atomic`, `full` | All three plus other tools. |
+| `proposal-only` | Status only. |
+| `moss-standard`, `moss-layout` | No Bot tools. |
+
+See [MCP Tool Inventory](mcp-tool-inventory.md) for all-flags counts. Use live `toolCounts` and `tools/list` for availability; profile selection does not turn features on.
+
+### Task lifecycle examples
+
+These are `tools/call` arguments for `bot__agent__run` unless noted. Replace base64 placeholders with encoded file bytes. Text-to-image:
+
+```json
+{"prompt":"Create a warm, softly lit forest clearing at dawn.","sessionKey":"moss-bot-v1","wait":false}
+```
+
+Intent images with captions for text-only providers:
+
+```json
+{"prompt":"Understand the subject and make a new composition.","intentImages":[{"mime":"image/png","dataUrl":"data:image/png;base64,<fox>"}],"intentCaptions":["A small fox wearing a blue scarf, three-quarter view"],"wait":false}
+```
+
+Condition image as init input:
+
+```json
+{"prompt":"Use this sketch as init at strength 0.45 and refine the lighting.","referenceImages":[{"mime":"image/png","dataUrl":"data:image/png;base64,<sketch>"}],"wait":false}
+```
+
+Two condition images with explicit roles:
+
+```json
+{"prompt":"Wire both as reference inputs: first for layout, second for style.","referenceImages":[{"mime":"image/png","dataUrl":"data:image/png;base64,<layout>"},{"mime":"image/jpeg","dataUrl":"data:image/jpeg;base64,<style>"}],"wait":false}
+```
+
+Poll `bot__agent__status` with the returned task id after `next.pollAfterMs`:
+
+```json
+{"taskId":"<taskId>"}
+```
+
+Cancel a running task and its owned jobs with `bot__agent__cancel`:
+
+```json
+{"taskId":"<taskId>","cancelJobs":true}
+```
+
+### Errors
+
+Structured errors include `code`, `message`, `retryable` and `suggestion`; MCP tool results also provide a `hints` array. Retry only when `retryable` is true, and follow the suggestion before retrying.
+
+| Code | `retryable` | How to act on `suggestion` |
+| --- | --- | --- |
+| `E_FEATURE_OFF` | false | Enable Moss Bot and external-agent settings; check status. |
+| `E_MOSS_BOT_BUSY` | true | Poll the active task for that session key, then retry. |
+| `E_TIMEOUT` | true | Check task status and active jobs before starting another task. |
+| `E_BODY_TOO_LARGE` | false | Reduce the serialized body to the applicable limit. |
+| `E_JOB_FAILED` | false | Inspect the failed or cancelled generation before resubmitting. |
+| `E_AGENT_PATH` | false | Use an accessible local image in a supported format. |
+| `E_AGENT_CAPTIONS` | false | Supply exactly one non-empty caption per intent image. |
+| `E_TASK_NOT_FOUND` | false | The task id is unknown or expired; start a new task. |
+| `E_UNATTENDED_APPROVAL` | false | Choose an unattended-safe operation or complete approval in the desktop app. |
+| `E_TOOL_FAILED` | false | Inspect the message, arguments and available tools before deciding whether to retry. |
+
+## 10. Tests
 
 `test/main/capabilities/security.test.ts` and `dispatcher.test.ts` (allowlist, approvals, paths, audit), `test/main/mcp/server.test.ts` (Origin, Host, versions, profile, hang-up), `test/main/mcp/clientInstaller.test.ts`, `test/main/services/imageEdit.test.ts` (外接重绘's switches and approval boundaries), `test/main/agentHub/`, `test/main/ipc/` (the switch, and the 助手's 13 tools), `test/tools/mcp/stdioBridge.test.mjs`, `test/renderer/studio/studioCapabilities.test.ts`, `collabPanel.test.ts`, `sessionBindings.test.ts`; end to end `apps/desktop/e2e/specs/externalAgents.e2e.ts`, `imageEdit.e2e.ts` and the 协同, approval and MCP stops of `visual.e2e.ts`.
