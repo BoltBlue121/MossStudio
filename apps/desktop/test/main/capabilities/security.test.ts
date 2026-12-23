@@ -191,14 +191,14 @@ describe('files an external Agent names', () => {
     await expect(agentPicturePath('\\\\attacker\\share\\x.png')).rejects.toThrow('网络位置')
     await expect(agentPicturePath('//attacker/share/x.png')).rejects.toThrow('网络位置')
     writeFileSync(join(outside(), 'secret.png'), 'x')
-    await expect(agentPicturePath(join(outside(), 'secret.png'))).rejects.toThrow('作品库或项目')
+    await expect(agentPicturePath(join(outside(), 'secret.png'))).rejects.toThrow('只能使用作品库或项目里的图片，或受控委派附件')
     const outputs = join(root(), 'outputs')
     mkdirSync(outputs, { recursive: true })
     writeFileSync(join(outputs, 'notes.txt'), 'x')
     await expect(agentPicturePath(join(outputs, 'notes.txt'))).rejects.toThrow('图片')
     if (process.platform !== 'win32') {
       symlinkSync(join(outside(), 'secret.png'), join(outputs, 'link.png'))
-      await expect(agentPicturePath(join(outputs, 'link.png'))).rejects.toThrow('作品库或项目')
+      await expect(agentPicturePath(join(outputs, 'link.png'))).rejects.toThrow('只能使用作品库或项目里的图片，或受控委派附件')
     }
   })
 
