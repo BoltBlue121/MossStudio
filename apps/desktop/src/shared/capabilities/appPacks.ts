@@ -40,10 +40,15 @@ const trainingPatchSchema = z
   })
   .describe('Fields to update on a draft training project.')
 
+const delegatedImages = z.array(z.strictObject({
+  mime: z.enum(['image/png','image/jpeg','image/webp']).describe('Must match both data URL and decoded image header.'),
+  dataUrl: z.string().max(5_600_000).describe('Inline base64 data URL, not a file path or network URL.'),
+})).max(4).optional()
+
 export const APP_ACTION_SCHEMAS = {
-  'bot.agent.status': z.strictObject({ taskId: z.string().min(1).max(120).optional() }),
+  'bot.agent.status': z.strictObject({ taskId: z.string().min(1).max(120).optional().describe('Omit to negotiate capabilities. Otherwise use the taskId from bot__agent__run, not a GPU job id.') }),
   'bot.agent.run': z.strictObject({
-    prompt: z.string().min(1).max(6000).trim().min(1),
+    prompt: z.string().min(1).max(6000).trim().min(1).describe('Creative brief. For conditions specify init + strength or reference; for intent describe what to learn.'),
     sessionKey: z
       .string()
       .regex(/^[a-zA-Z0-9_-]{1,48}$/)
@@ -53,18 +58,11 @@ export const APP_ACTION_SCHEMAS = {
     timeoutMs: z.number().int().min(5000).max(480000).optional().describe('Overall deadline including generation, default 240000 ms.'),
     resetSession: z.boolean().optional().describe('Start a fresh conversation in this worker before running.'),
     attachments: z.array(filePath).max(4).optional().describe('Local gallery or project image paths.'),
-    referenceImages: z
-      .array(
-        z.strictObject({
-          mime: z.enum(['image/png', 'image/jpeg', 'image/webp']),
-          dataUrl: z.string().max(5_600_000),
-        }),
-      )
-      .max(4)
-      .optional()
-      .describe('Reference images supplied as validated PNG, JPEG or WebP data URLs.'),
+    referenceImages: delegatedImages.describe('Condition images: import and wire to init or reference. Combined image limit with intentImages is 4 images, 4 MiB each, 5 MiB total.'),
+    intentImages: delegatedImages.describe('Understanding only: never imported or wired. Combined limit with referenceImages is 4 images, 4 MiB each, 5 MiB total. Native vision sends image blocks; text-only models can use caller-provided intentCaptions, one per image (max 1200 chars).'),
+    intentCaptions: z.array(z.string().trim().min(1).max(1200)).max(4).optional().describe('Optional caller-provided captions, one per intentImages item. MossStudio does not generate captions.'),
   }),
-  'bot.agent.cancel': z.strictObject({ taskId: z.string().min(1).max(120), cancelJobs: z.boolean().optional() }),
+  'bot.agent.cancel': z.strictObject({ taskId: z.string().min(1).max(120).describe('Running delegation id from bot__agent__status.'), cancelJobs: z.boolean().optional().describe('Default true stops owned GPU jobs; false leaves them running.') }),
   'image.edit.run': imageEditArgs,
   // ---- remote.hosts ----
   'remote.hosts.list': z.strictObject({}),
@@ -293,7 +291,7 @@ export const APP_ACTION_SCHEMAS = {
       .optional()
       .describe('Which guide to read: tools, promptcraft, layout, or all (default).'),
     profile: z
-      .enum(['compact', 'moss-standard', 'moss-layout', 'atomic', 'full', 'proposal-only', 'custom'])
+      .enum(['bot-only', 'compact', 'moss-standard', 'moss-layout', 'atomic', 'full', 'proposal-only', 'custom'])
       .optional()
       .describe('Optional Tool Profile to synthesize the Skill guide for.'),
     enabledPacks: z
@@ -329,7 +327,7 @@ export const APP_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
       {
         id: 'bot.agent.status',
         title: '查看 Moss Bot 状态',
-        description: 'Check Moss Bot readiness and active tasks, or poll a taskId for its reply, tool trace and output files.',
+        description: 'Before bot__agent__run check ready and capabilities. Poll a taskId for reply, tools and outputs, not a GPU job. Follow next or bot__agent__cancel; on error inspect suggestion before retrying.',
         inputSchema: APP_ACTION_SCHEMAS['bot.agent.status'],
         target: 'main',
         scope: 'session',
@@ -343,7 +341,7 @@ export const APP_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
         id: 'bot.agent.run',
         title: '委派 Moss Bot 创作',
         description:
-          'Delegate a multi-step Studio task to a Moss Bot worker, including model selection, layout, generation and upscaling. Actions requiring human approval are denied. Use wait=false for long jobs.',
+          'After bot__agent__status reports ready, delegate creative work without manual board calls. Human approval actions are denied. Use wait=false then poll bot__agent__status or stop via bot__agent__cancel. Max 4 images, 4 MiB each, 5 MiB total. Examples: {prompt:"Learn the mood only",intentImages:[image]} (vision, no wires) OR {prompt:"Redraw via init at 0.6",referenceImages:[image]} (init/reference condition). Never silently retry without images.',
         inputSchema: APP_ACTION_SCHEMAS['bot.agent.run'],
         target: 'main',
         scope: 'session',
@@ -356,7 +354,7 @@ export const APP_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
       {
         id: 'bot.agent.cancel',
         title: '停止 Moss Bot 委派任务',
-        description: 'Stop a delegated task and its pending generation jobs unless cancelJobs is false.',
+        description: 'Stop a running bot__agent__run and its own jobs only. Not for unrelated jobs. Check bot__agent__status after cancellation or if the outcome is uncertain.',
         inputSchema: APP_ACTION_SCHEMAS['bot.agent.cancel'],
         target: 'main',
         scope: 'session',
@@ -612,7 +610,7 @@ export const APP_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
       {
         id: 'studio.projects.import_image',
         title: '导入图片到画板',
-        description: 'Import an existing local or Library image file into the open Studio project as an image Canvas card.',
+        description: 'For a condition, import a validated Library or project picture into the open Studio project. Use the returned card id in studio__wires__connect; for intent only use bot__agent__run instead.',
         inputSchema: APP_ACTION_SCHEMAS['studio.projects.import_image'],
         target: 'renderer',
         scope: 'project',
@@ -746,7 +744,7 @@ export const APP_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
       {
         id: 'library.assets.list',
         title: '浏览作品',
-        description: 'List or search generated pictures in 作品 (Library) by prompt keyword, project id, time or pagination cursor.',
+        description: 'Find generated pictures, not local files. Page by cursor; if empty, broaden the query. Pass the selected path to library__assets__read_image.',
         inputSchema: APP_ACTION_SCHEMAS['library.assets.list'],
         target: 'main',
         scope: 'application',
@@ -772,7 +770,7 @@ export const APP_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
       {
         id: 'library.assets.read_image',
         title: '读取作品图像',
-        description: 'Read one Library image as base64 + mime so a vision-capable agent can visually inspect generated results.',
+        description: 'Inspect one result from library__assets__list with a vision model. Not a board import. Refresh the listing if the path expired.',
         inputSchema: APP_ACTION_SCHEMAS['library.assets.read_image'],
         target: 'main',
         scope: 'application',
@@ -834,7 +832,7 @@ export const APP_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
       {
         id: 'models.catalog.installed',
         title: '查看已装模型',
-        description: 'List installed model files, installed bundles and installed LoRAs ready to use now.',
+        description: 'Before generation resolve bundle and LoRA ids locally, not from downloads. If missing, ask before installing; check system__engine__features where available.',
         inputSchema: APP_ACTION_SCHEMAS['models.catalog.installed'],
         target: 'main',
         scope: 'application',
@@ -1282,7 +1280,7 @@ export const APP_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
       {
         id: 'system.engine.status',
         title: '查看引擎状态',
-        description: 'Return current local MossInfer engine readiness, active devices and installation state.',
+        description: 'Check local installation and GPU readiness before system__engine__features. If unavailable fix setup first; not a generation progress query.',
         inputSchema: APP_ACTION_SCHEMAS['system.engine.status'],
         target: 'main',
         scope: 'application',
@@ -1296,7 +1294,7 @@ export const APP_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
         id: 'system.engine.features',
         title: '查看引擎支持能力',
         description:
-          'Query supported engine features (imageInput, control, references, hires, samplers, lora, enum values) for a GPU or remote host.',
+          'After system__engine__status check imageInput, control, references, samplers and LoRA for the selected GPU or host before studio__wires__connect. Stop if unsupported; do not infer vision support.',
         inputSchema: APP_ACTION_SCHEMAS['system.engine.features'],
         target: 'main',
         scope: 'application',

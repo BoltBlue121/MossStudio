@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createBuiltinMainDispatcher, createBuiltinMainHandlers } from '@main/capabilities'
@@ -268,12 +268,101 @@ it('stages validated reference images and gives local paths to a text-only model
   await vi.waitFor(async () => expect((await call('status', { taskId: result.taskId })).status).toBe('completed'))
 })
 
+it('negotiates image capabilities and falls back to intent captions without canvas import', async () => {
+  const status = await call('status')
+  expect(status.capabilities).toMatchObject({ botAgentProtocolVersion: 1, intentImages: true, referenceImages: true, intentCaptions: true, refModes: ['auto', 'init', 'reference'], limits: { maxImages: 4, maxImageBytes: 4194304, maxTotalBytes: 5242880, maxCaptionChars: 1200 } })
+  const png = Buffer.from('89504e470d0a1a0a0000000d494844520000040000000300', 'hex')
+  const resolution = model.resolveMossBotModelDetailed({ languageProviderId: 'local', mossBotProviderId: null })
+  if (!resolution.resolved) throw new Error('fixture model missing')
+  vi.spyOn(model, 'resolveMossBotModelDetailed').mockReturnValue({ ...resolution, resolved: { ...resolution.resolved, provider: { ...resolution.resolved.provider, noImageInput: true } } })
+  const result = await call('run', { prompt: '理解图意', wait: false, sessionKey: 'intent-caption', intentImages: [{ mime: 'image/png', dataUrl: 'data:image/png;base64,' + png.toString('base64') }], intentCaptions: ['一只猫坐在窗边'] })
+  await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce())
+  expect(prompt.mock.calls[0][1]?.images).toEqual([])
+  expect(prompt.mock.calls[0][0]).toContain('一只猫坐在窗边')
+  expect(prompt.mock.calls[0][0]).toContain('不要把它们导入画板作为 init/reference')
+  expect(prompt.mock.calls[0][0]).not.toContain('studio.projects.import_image')
+  finish()
+  await vi.waitFor(async () => expect((await call('status', { taskId: result.taskId })).vision_mode).toBe('caption-fallback'))
+  expect(await call('status', { taskId: result.taskId })).toMatchObject({ intent_images_used: false, intent_image_count: 1 })
+})
+
+it('sends intent images as native vision blocks and reports their use', async () => {
+  const png = Buffer.from('89504e470d0a1a0a0000000d494844520000040000000300', 'hex')
+  const result = await call('run', { prompt: '理解图意', wait: false, sessionKey: 'intent-native', intentImages: [{ mime: 'image/png', dataUrl: 'data:image/png;base64,' + png.toString('base64') }] })
+  await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce())
+  expect(prompt.mock.calls[0][1]?.images?.[0].data).toBe(png.toString('base64'))
+  expect(prompt.mock.calls[0][0]).toContain('不要把它们导入画板作为 init/reference')
+  expect(prompt.mock.calls[0][0]).not.toContain('studio.wires.connect')
+  finish()
+  await vi.waitFor(async () => expect((await call('status', { taskId: result.taskId })).status).toBe('completed'))
+  expect(await call('status', { taskId: result.taskId })).toMatchObject({ intent_images_used: true, intent_image_count: 1, vision_mode: 'native' })
+})
+
+it('keeps intent images as paths and warns when vision and captions are unavailable', async () => {
+  const png = Buffer.from('89504e470d0a1a0a0000000d494844520000040000000300', 'hex')
+  const resolution = model.resolveMossBotModelDetailed({ languageProviderId: 'local', mossBotProviderId: null })
+  if (!resolution.resolved) throw new Error('fixture model missing')
+  vi.spyOn(model, 'resolveMossBotModelDetailed').mockReturnValue({ ...resolution, resolved: { ...resolution.resolved, provider: { ...resolution.resolved.provider, noImageInput: true } } })
+  const result = await call('run', { prompt: '理解图意', wait: false, sessionKey: 'intent-none', intentImages: [{ mime: 'image/png', dataUrl: 'data:image/png;base64,' + png.toString('base64') }] })
+  await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce())
+  expect(prompt.mock.calls[0][1]?.images).toEqual([])
+  expect(prompt.mock.calls[0][0]).toContain('图未被你看见，只有路径，不要假装看过')
+  finish()
+  await vi.waitFor(async () => expect((await call('status', { taskId: result.taskId })).status).toBe('completed'))
+  expect(await call('status', { taskId: result.taskId })).toMatchObject({ intent_images_used: false, intent_image_count: 1, vision_mode: 'none' })
+})
+
+it('validates and removes staged intent images after completion', async () => {
+  const malformed = await call('run', { prompt: '理解图意', intentImages: [{ mime: 'image/png', dataUrl: 'data:image/png;base64,not-an-image' }] })
+  expect(malformed).toMatchObject({ status: 'error', error: expect.stringContaining('图片') })
+  expect(prompt).not.toHaveBeenCalled()
+  const png = Buffer.from('89504e470d0a1a0a0000000d494844520000040000000300', 'hex')
+  const result = await call('run', { prompt: '理解图意', wait: false, sessionKey: 'intent-cleanup', intentImages: [{ mime: 'image/png', dataUrl: 'data:image/png;base64,' + png.toString('base64') }] })
+  await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce())
+  const stagedPath = prompt.mock.calls[0][0].split('\n').find((line) => line.startsWith('1. ') && line.includes('external-input'))?.slice(3)
+  if (!stagedPath) throw new Error('staged path missing from intent context')
+  expect(await readFile(stagedPath)).toEqual(png)
+  finish()
+  await vi.waitFor(async () => expect((await call('status', { taskId: result.taskId })).status).toBe('completed'))
+  await expect(readFile(stagedPath)).rejects.toMatchObject({ code: 'ENOENT' })
+})
+it('keeps conditions out of vision blocks and intent paths out of wiring instructions', async () => {
+  const image = { mime: 'image/png', dataUrl: 'data:image/png;base64,' + Buffer.from('89504e470d0a1a0a0000000d494844520000040000000300', 'hex').toString('base64') }
+  const result = call('run', { prompt: 'mixed', intentImages: [image], referenceImages: [image] })
+  await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce())
+  const [text, options] = prompt.mock.calls[0]
+  expect(options?.images).toHaveLength(1)
+  const [intent, conditions] = text.split('[Validated local image paths]')
+  expect(conditions).toContain('studio.wires.connect')
+  const names = text.match(/[a-f0-9]{32}.png/g) ?? []
+  expect(new Set(names).size).toBe(2)
+  expect(intent).toContain(names[0])
+  expect(conditions).not.toContain(names[0])
+  finish()
+  expect(await result).toMatchObject({ status: 'completed', intent_image_count: 1, vision_mode: 'native' })
+})
+
+it('rejects mixed payloads over 5 MiB and removes partially staged inputs', async () => {
+  const bytes = Buffer.alloc(3 * 1024 * 1024)
+  bytes.write('89504e470d0a1a0a0000000d494844520000040000000300', 'hex')
+  const image = { mime: 'image/png', dataUrl: 'data:image/png;base64,' + bytes.toString('base64') }
+  expect(await call('run', { prompt: 'mixed', intentImages: [image], referenceImages: [image] })).toMatchObject({ status: 'error', error: expect.stringContaining('5 MB') })
+  expect(await readdir(join(paths.mossBotAssets(), 'external-input'))).toEqual([])
+  expect(await call('run', { prompt: 'mismatch', intentImages: [image], intentCaptions: [] })).toMatchObject({ status: 'error', error: expect.stringContaining('一一对应') })
+  expect(prompt).not.toHaveBeenCalled()
+})
+
+it('enforces the combined image count for intent and condition images', async () => {
+  const image = { mime: 'image/png', dataUrl: 'data:image/png;base64,not-decoded-because-over-limit' }
+  const result = await call('run', { prompt: 'understand', wait: true, intentImages: [image, image, image], referenceImages: [image, image] })
+  expect(result).toMatchObject({ status: 'error', error: expect.stringContaining('最多提交 4 张图片') })
+})
 it('rejects malformed and oversized reference image payloads before delegation', async () => {
   const malformed = await call('run', {
     prompt: 'draw',
     referenceImages: [{ mime: 'image/png', dataUrl: 'data:image/png;base64,not-an-image' }],
   })
-  expect(malformed).toMatchObject({ status: 'error', error: expect.stringContaining('参考图') })
+  expect(malformed).toMatchObject({ status: 'error', error: expect.stringContaining('图片') })
   expect(prompt).not.toHaveBeenCalled()
 })
 

@@ -45,7 +45,7 @@ export async function agentPicturePath(path: string, source?: CapabilityCallSour
   if (!roots.some((root) => root && isInside(root, real))) {
     throw codedError(
       'E_AGENT_PATH',
-      source === 'moss-bot' ? '只能使用作品库、项目或 Moss Bot 素材里的图片' : '只能使用作品库、项目或受控委派附件里的图片',
+      source === 'moss-bot' ? '只能使用作品库、项目或 Moss Bot 素材里的图片' : '只能使用作品库或项目里的图片，或受控委派附件',
     )
   }
   return real

@@ -151,7 +151,7 @@ export const STUDIO_ACTION_SCHEMAS = {
   'studio.wires.connect': z.strictObject({
     sourceCanvasId: z.string().trim().min(1).max(80).describe('Source canvas id (a picture, result, layout with picture, or style card).'),
     targetCanvasId: optionalCanvasId,
-    role: z.enum(['init', 'control', 'reference', 'style']).describe('Input slot role on the target canvas.'),
+    role: z.enum(['init', 'control', 'reference', 'style']).describe('init for redraw, reference for conditioning, control for adapters, style for style cards. Never for understanding only.'),
     kind: z
       .string()
       .trim()
@@ -808,7 +808,7 @@ export const STUDIO_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
         id: 'studio.wires.connect',
         title: '连接端口',
         description:
-          'Wire a source picture or style card into an input slot (`init`, `control`, `reference`, `style`) of a layout Canvas, enforcing cycle and slot checks.',
+          'After studio__projects__import_image connect source to a different editable layout. Check slots and cycles on failure. Next studio__wires__configure_init or studio__wires__configure_references before studio__runs__generate.',
         inputSchema: STUDIO_ACTION_SCHEMAS['studio.wires.connect'],
         target: 'renderer',
         scope: 'project',
@@ -836,7 +836,7 @@ export const STUDIO_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
       {
         id: 'studio.wires.configure_init',
         title: '调整起始图参数',
-        description: 'Update redraw strength (0-1) or resize mode (`crop` / `fit` / `stretch`) on a Canvas that has an `init` wire.',
+        description: 'After studio__wires__connect with init, set redraw strength (0-1) or resize. Check the target wire before studio__runs__generate; not for references.',
         inputSchema: STUDIO_ACTION_SCHEMAS['studio.wires.configure_init'],
         target: 'renderer',
         scope: 'project',
@@ -865,7 +865,7 @@ export const STUDIO_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
       {
         id: 'studio.wires.configure_references',
         title: '调整参考图尺寸',
-        description: 'Set or clear `maxEdge` (16-2048 px) for linked reference images on a layout Canvas.',
+        description: 'After studio__wires__connect with reference, set maxEdge (16-2048 px) or null. Verify linked sources before studio__runs__generate; not for init.',
         inputSchema: STUDIO_ACTION_SCHEMAS['studio.wires.configure_references'],
         target: 'renderer',
         scope: 'project',
@@ -920,7 +920,7 @@ export const STUDIO_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
         legacyPack: 'canvas.write',
         title: '开始生成',
         description:
-          'Start generating from the selected Canvas exactly as it is now. Returns immediately with a job id; call it once per request and do not wait for the picture. Generation fails while the Canvas still has problems.',
+          'After configuring wires and studio__board__diagnose, generate once on the selected canvas. Returns immediately; poll system__jobs__get with the job id. Fix diagnostics rather than resubmitting blindly.',
         inputSchema: STUDIO_ACTION_SCHEMAS['studio.runs.generate'],
         target: 'renderer',
         scope: 'project',

@@ -12,7 +12,7 @@ import { isInside, paths } from '../lib/paths'
 import { getSettings } from '../services/settings'
 import { cancelJob, listJobs } from '../services/supervisor'
 import { readImageHeader } from '../services/imageHeaders'
-import { redactMossBotSecrets } from './modelBridge'
+import { redactMossBotSecrets, resolveMossBotModelDetailed } from './modelBridge'
 import { getMossBotRuntimeInfo, protocolProgress, protocolWorkerId, runProtocolTurn } from './service'
 
 interface Task {
@@ -27,6 +27,9 @@ interface Task {
   finishedAt?: string
   toolsUsed: MossBotToolStep[]
   outputs: Output[]
+  intent_images_used: boolean
+  vision_mode: 'native' | 'none' | 'caption-fallback'
+  intent_image_count: number
 }
 
 interface Output {
@@ -43,13 +46,25 @@ interface Output {
 const tasks = new Map<string, Task>()
 const active = new Map<string, (cancelJobs: boolean) => Promise<Task>>()
 const now = () => new Date().toISOString()
-const summary = ({ taskId, sessionKey, threadId, status }: Task) => ({ taskId, sessionKey, threadId, status })
+const summary = ({ taskId, sessionKey, threadId, status, intent_images_used, intent_image_count, vision_mode }: Task) => ({
+  taskId, sessionKey, threadId, status, intent_images_used, intent_image_count, vision_mode,
+})
 const terminal = (job: JobRecord) => ['succeeded', 'failed', 'canceled'].includes(job.state)
 const MAX_REFERENCE_BYTES = 4 * 1024 * 1024
 const MAX_REFERENCE_TOTAL_BYTES = 5 * 1024 * 1024
 
-async function materializeReferences(images: NonNullable<AppActionArgs<'bot.agent.run'>['referenceImages']> = []) {
+export function delegationVision() {
+  const settings = getSettings()
+  const provider = resolveMossBotModelDetailed(settings).resolved?.provider
+  if (provider && !provider.noImageInput && provider.kind !== 'ollama') return { mode: 'native' as const, known: true }
+  return { mode: 'none' as const, known: !!provider }
+}
+
+
+async function materializeImages(images: NonNullable<AppActionArgs<'bot.agent.run'>['referenceImages']> = []) {
+  if (!images.length) return []
   const dir = join(paths.mossBotAssets(), 'external-input')
+  if (isNetworkPath(dir) || (await pathLinksToNetwork(dir))) throw codedError('E_AGENT_PATH', '不能使用网络位置暂存图片')
   await mkdir(dir, { recursive: true })
   const cutoff = Date.now() - 24 * 60 * 60 * 1000
   for (const name of await readdir(dir).catch(() => [])) {
@@ -63,7 +78,7 @@ async function materializeReferences(images: NonNullable<AppActionArgs<'bot.agen
   try {
     for (const image of images) {
       const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(image.dataUrl)
-      if (!match || match[1] !== image.mime) throw codedError('E_AGENT_PATH', '参考图格式无效')
+      if (!match || match[1] !== image.mime) throw codedError('E_AGENT_PATH', '图片格式无效')
       const bytes = Buffer.from(match[2]!, 'base64')
       const header = readImageHeader(bytes)
       if (
@@ -74,11 +89,11 @@ async function materializeReferences(images: NonNullable<AppActionArgs<'bot.agen
         header.width * header.height > 100_000_000 ||
         bytes.toString('base64') !== match[2]
       ) {
-        throw codedError('E_AGENT_PATH', '参考图格式或尺寸无效')
+        throw codedError('E_AGENT_PATH', '图片格式或尺寸无效')
       }
-      if (bytes.length === 0 || bytes.length > MAX_REFERENCE_BYTES) throw codedError('E_AGENT_PATH', '单张参考图不能超过 4 MB')
+      if (bytes.length === 0 || bytes.length > MAX_REFERENCE_BYTES) throw codedError('E_AGENT_PATH', '单张图片不能超过 4 MB')
       total += bytes.length
-      if (total > MAX_REFERENCE_TOTAL_BYTES) throw codedError('E_AGENT_PATH', '参考图总大小不能超过 5 MB')
+      if (total > MAX_REFERENCE_TOTAL_BYTES) throw codedError('E_AGENT_PATH', '图片总大小不能超过 5 MB')
       const extension = image.mime === 'image/png' ? 'png' : image.mime === 'image/jpeg' ? 'jpg' : 'webp'
       const target = join(dir, randomUUID().replaceAll('-', '') + '.' + extension)
       await writeFile(target, bytes, { flag: 'wx' })
@@ -191,6 +206,9 @@ function run(input: AppActionArgs<'bot.agent.run'>, caller?: AbortSignal) {
     replyText: '',
     toolsUsed: [],
     outputs: [],
+    intent_image_count: input.intentImages?.length ?? 0,
+    intent_images_used: false,
+    vision_mode: 'none',
   }
   tasks.set(task.taskId, task)
   const controller = new AbortController()
@@ -201,22 +219,27 @@ function run(input: AppActionArgs<'bot.agent.run'>, caller?: AbortSignal) {
   const disconnect = () => controller.abort()
   caller?.addEventListener('abort', disconnect, { once: true })
   let jobs: ReturnType<typeof trackJobs> | undefined
-  let referencePaths: string[] = []
+  let staged: string[] = []
   async function execute() {
     try {
       const before = new Set((await listJobs()).map((job) => job.id))
       signal.throwIfAborted()
       jobs = trackJobs(before, signal)
-      referencePaths = await materializeReferences(input.referenceImages)
-      const attachments = [...(input.attachments ?? []), ...referencePaths]
-      const referenceContext = referencePaths.length
-        ? '\n\n[Validated local reference images]\n' +
-          referencePaths.map((path, index) => index + 1 + '. ' + path).join('\n') +
-          '\nImport these exact files with studio.projects.import_image and connect them to the requested init, reference or style inputs. Configure the corresponding wire when needed. Run generation only after confirming the connected mode; if unsupported, report an error and do not switch to text-only generation.'
-        : ''
+      const { intentImages = [], referenceImages = [], attachments = [], intentCaptions } = input
+      if (intentImages.length + referenceImages.length + attachments.length > 4) throw codedError('E_AGENT_PATH', '最多提交 4 张图片')
+      if (intentCaptions && intentCaptions.length !== intentImages.length) throw codedError('E_AGENT_CAPTIONS', 'intentCaptions 必须与 intentImages 一一对应')
+      staged = await materializeImages([...intentImages, ...referenceImages])
+      signal.throwIfAborted()
       const { message, status } = await runProtocolTurn(
-        { threadId, message: input.prompt + referenceContext, attachments },
-        { signal, timeoutMs, resetSession: input.resetSession, onToolResult: jobs.onToolResult },
+        { threadId, message: input.prompt, attachments: [...attachments, ...staged] },
+        {
+          signal, timeoutMs, resetSession: input.resetSession, onToolResult: jobs.onToolResult,
+          intentCount: intentImages.length, referenceCount: referenceImages.length, intentCaptions,
+          onVision(mode) {
+            task.vision_mode = mode
+            task.intent_images_used = mode === 'native'
+          },
+        },
       )
       task.replyText = redactMossBotSecrets(message.text)
       task.toolsUsed = message.tools ?? []
@@ -225,7 +248,7 @@ function run(input: AppActionArgs<'bot.agent.run'>, caller?: AbortSignal) {
       if (status === 'error') throw new Error(task.replyText)
       await jobs.collect(task)
     } finally {
-      await Promise.all(referencePaths.map((file) => unlink(file).catch(() => undefined)))
+      await Promise.all(staged.map((file) => unlink(file).catch(() => undefined)))
     }
   }
   const aborted = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
@@ -284,7 +307,9 @@ export async function handleDelegation(
   }
   const { ompFound, ompVersion, ompSource, providerName, model, activeToolCount, runningThreads, error } = await getMossBotRuntimeInfo()
   const safe = (value: string | null) => (value === null ? null : redactMossBotSecrets(value))
+  const vision = delegationVision()
   return {
+    capabilities: { botAgentProtocolVersion: 1, visionMode: vision.mode, visionKnown: vision.known, intentImages: true, referenceImages: true, intentCaptions: true, refModes: ['auto', 'init', 'reference'], limits: { maxImages: 4, maxImageBytes: MAX_REFERENCE_BYTES, maxTotalBytes: MAX_REFERENCE_TOTAL_BYTES, maxCaptionChars: 1200 } },
     appVersion: app?.getVersion?.() || '2.1.0',
     enabled,
     ready: ompFound && !!model && activeToolCount > 0 && !error,
