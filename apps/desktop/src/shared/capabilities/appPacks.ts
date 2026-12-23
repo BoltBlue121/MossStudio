@@ -46,23 +46,23 @@ const delegatedImages = z.array(z.strictObject({
 })).max(4).optional()
 
 export const APP_ACTION_SCHEMAS = {
-  'bot.agent.status': z.strictObject({ taskId: z.string().min(1).max(120).optional().describe('Omit to negotiate capabilities. Otherwise use the taskId from bot__agent__run, not a GPU job id.') }),
+  'bot.agent.status': z.strictObject({ taskId: z.string().min(1).max(120).optional().describe('When to use: check readiness before delegation or inspect a task. Do NOT use for GPU job ids; use system__jobs__get for those. Preconditions: taskId must come from bot__agent__run. Next step: follow next while running, inspect outputs when completed, or use bot__agent__cancel. See also: bot__agent__run and bot__agent__cancel. Limits: taskId is 1-120 characters.') }),
   'bot.agent.run': z.strictObject({
-    prompt: z.string().min(1).max(6000).trim().min(1).describe('Creative brief. For conditions specify init + strength or reference; for intent describe what to learn.'),
+    prompt: z.string().min(1).max(6000).trim().min(1).describe("When to use: delegate a creative task after bot__agent__status reports ready. Do NOT use for direct board editing or human approval; use Studio tools for manual edits and approval is unavailable. Preconditions: check status; taskId is returned when wait=false. Next step: poll bot__agent__status, then inspect outputs; use bot__agent__cancel to stop. See also: bot__agent__status and bot__agent__cancel. Limits: prompt 1-6000 chars; at most 4 images, 4 MiB each and 5 MiB total. Example intent: {prompt:'Describe the mood',intentImages:[image],intentCaptions:['Text-only model: describe warm evening light']}. Example condition: {prompt:'Redraw at 0.6 strength',referenceImages:[image]} (then import/wire as init or reference). intentImages are for Bot understanding only and never reach the board; referenceImages are condition images imported to the board. For text-only models, provide one intentCaption per intentImage."),
     sessionKey: z
       .string()
       .regex(/^[a-zA-Z0-9_-]{1,48}$/)
       .optional()
-      .describe('Isolated worker session. Defaults to default.'),
-    wait: z.boolean().optional().describe('Wait for the turn and its images (default true); false returns a taskId for polling.'),
-    timeoutMs: z.number().int().min(5000).max(480000).optional().describe('Overall deadline including generation, default 240000 ms.'),
-    resetSession: z.boolean().optional().describe('Start a fresh conversation in this worker before running.'),
-    attachments: z.array(filePath).max(4).optional().describe('Local gallery or project image paths.'),
-    referenceImages: delegatedImages.describe('Condition images: import and wire to init or reference. Combined image limit with intentImages is 4 images, 4 MiB each, 5 MiB total.'),
-    intentImages: delegatedImages.describe('Understanding only: never imported or wired. Combined limit with referenceImages is 4 images, 4 MiB each, 5 MiB total. Native vision sends image blocks; text-only models can use caller-provided intentCaptions, one per image (max 1200 chars).'),
-    intentCaptions: z.array(z.string().trim().min(1).max(1200)).max(4).optional().describe('Optional caller-provided captions, one per intentImages item. MossStudio does not generate captions.'),
+      .describe('Optional isolated conversation key; defaults to default. Use a new key to separate context; 1-48 letters, digits, _ or -.'),
+    wait: z.boolean().optional().describe('Wait for final task result (default true); false returns taskId and next polling instructions.'),
+    timeoutMs: z.number().int().min(5000).max(480000).optional().describe('Total deadline including generation; 5000-480000 ms, default 240000.'),
+    resetSession: z.boolean().optional().describe('Clear this worker session before starting the delegated task.'),
+    attachments: z.array(filePath).max(4).optional().describe('Optional local gallery or project files; up to 4 validated paths.'),
+    referenceImages: delegatedImages.describe('Condition images: import onto the active board, then wire as init or reference. Shared limit with intentImages: 4 images, 4 MiB each, 5 MiB total.'),
+    intentImages: delegatedImages.describe('Bot understanding only; never imported or wired. Shared limit with referenceImages: 4 images, 4 MiB each, 5 MiB total. Vision models receive image blocks; text-only models need caller-provided intentCaptions, one per image.'),
+    intentCaptions: z.array(z.string().trim().min(1).max(1200)).max(4).optional().describe('Caller-provided text-only descriptions, one per intentImages item, max 1200 chars each. MossStudio does not generate captions.'),
   }),
-  'bot.agent.cancel': z.strictObject({ taskId: z.string().min(1).max(120).describe('Running delegation id from bot__agent__status.'), cancelJobs: z.boolean().optional().describe('Default true stops owned GPU jobs; false leaves them running.') }),
+  'bot.agent.cancel': z.strictObject({ taskId: z.string().min(1).max(120).describe('When to use: stop a running delegation. Do NOT use for unrelated GPU jobs. Preconditions: taskId is the delegation id from bot__agent__run/status. Next step: call bot__agent__status to confirm. See also: bot__agent__run and bot__agent__status. Limits: cancelJobs defaults true and stops jobs owned by this delegation; false leaves them running.'), cancelJobs: z.boolean().optional().describe('Default true stops jobs owned by this delegation; false leaves them running.') }),
   'image.edit.run': imageEditArgs,
   // ---- remote.hosts ----
   'remote.hosts.list': z.strictObject({}),
@@ -327,7 +327,7 @@ export const APP_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
       {
         id: 'bot.agent.status',
         title: '查看 Moss Bot 状态',
-        description: 'Before bot__agent__run check ready and capabilities. Poll a taskId for reply, tools and outputs, not a GPU job. Follow next or bot__agent__cancel; on error inspect suggestion before retrying.',
+        description: 'When to use: check readiness before delegation or inspect a task. Do NOT use for GPU job ids; use system__jobs__get for those. Preconditions: taskId must come from bot__agent__run. Next step: follow next while running, inspect outputs when completed, or use bot__agent__cancel. See also: bot__agent__run and bot__agent__cancel. Limits: taskId is 1-120 characters.',
         inputSchema: APP_ACTION_SCHEMAS['bot.agent.status'],
         target: 'main',
         scope: 'session',
@@ -341,7 +341,7 @@ export const APP_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
         id: 'bot.agent.run',
         title: '委派 Moss Bot 创作',
         description:
-          'After bot__agent__status reports ready, delegate creative work without manual board calls. Human approval actions are denied. Use wait=false then poll bot__agent__status or stop via bot__agent__cancel. Max 4 images, 4 MiB each, 5 MiB total. Examples: {prompt:"Learn the mood only",intentImages:[image]} (vision, no wires) OR {prompt:"Redraw via init at 0.6",referenceImages:[image]} (init/reference condition). Never silently retry without images.',
+          "When to use: delegate a creative task after bot__agent__status reports ready. Do NOT use for direct board editing or human approval; use Studio tools for manual edits and approval is unavailable. Preconditions: check status; taskId is returned when wait=false. Next step: poll bot__agent__status, then inspect outputs; use bot__agent__cancel to stop. See also: bot__agent__status and bot__agent__cancel. Limits: prompt 1-6000 chars; at most 4 images, 4 MiB each and 5 MiB total. Example intent: {prompt:'Describe the mood',intentImages:[image],intentCaptions:['Text-only model: describe warm evening light']}. Example condition: {prompt:'Redraw at 0.6 strength',referenceImages:[image]} (then import/wire as init or reference). intentImages are for Bot understanding only and never reach the board; referenceImages are condition images imported to the board. For text-only models, provide one intentCaption per intentImage.",
         inputSchema: APP_ACTION_SCHEMAS['bot.agent.run'],
         target: 'main',
         scope: 'session',
@@ -354,7 +354,7 @@ export const APP_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
       {
         id: 'bot.agent.cancel',
         title: '停止 Moss Bot 委派任务',
-        description: 'Stop a running bot__agent__run and its own jobs only. Not for unrelated jobs. Check bot__agent__status after cancellation or if the outcome is uncertain.',
+        description: 'When to use: stop a running delegation. Do NOT use for unrelated GPU jobs. Preconditions: taskId is the delegation id from bot__agent__run/status. Next step: call bot__agent__status to confirm. See also: bot__agent__run and bot__agent__status. Limits: cancelJobs defaults true and stops jobs owned by this delegation; false leaves them running.',
         inputSchema: APP_ACTION_SCHEMAS['bot.agent.cancel'],
         target: 'main',
         scope: 'session',
@@ -610,7 +610,7 @@ export const APP_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
       {
         id: 'studio.projects.import_image',
         title: '导入图片到画板',
-        description: 'For a condition, import a validated Library or project picture into the open Studio project. Use the returned card id in studio__wires__connect; for intent only use bot__agent__run instead.',
+        description: 'Precondition: select an open Studio project and provide a validated Library or project image. Import the condition image to the board, then pass its returned card id to studio__wires__connect. For Bot intent understanding only, use bot__agent__run.intentImages instead.',
         inputSchema: APP_ACTION_SCHEMAS['studio.projects.import_image'],
         target: 'renderer',
         scope: 'project',
