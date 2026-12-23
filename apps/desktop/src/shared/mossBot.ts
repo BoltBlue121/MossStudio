@@ -435,6 +435,7 @@ export interface MossBotSendInput {
   threadId?: string
   message: string
   attachments?: string[]
+  referenceImages?: Array<{ mime: 'image/png' | 'image/jpeg' | 'image/webp'; dataUrl: string }>
   contextRefs?: MossBotContextRef[]
   /** When true on a running thread, steer the active turn instead of queuing. */
   steer?: boolean

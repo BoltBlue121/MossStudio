@@ -53,6 +53,16 @@ export const APP_ACTION_SCHEMAS = {
     timeoutMs: z.number().int().min(5000).max(480000).optional().describe('Overall deadline including generation, default 240000 ms.'),
     resetSession: z.boolean().optional().describe('Start a fresh conversation in this worker before running.'),
     attachments: z.array(filePath).max(4).optional().describe('Local gallery or project image paths.'),
+    referenceImages: z
+      .array(
+        z.strictObject({
+          mime: z.enum(['image/png', 'image/jpeg', 'image/webp']),
+          dataUrl: z.string().max(5_600_000),
+        }),
+      )
+      .max(4)
+      .optional()
+      .describe('Reference images supplied as validated PNG, JPEG or WebP data URLs.'),
   }),
   'bot.agent.cancel': z.strictObject({ taskId: z.string().min(1).max(120), cancelJobs: z.boolean().optional() }),
   'image.edit.run': imageEditArgs,

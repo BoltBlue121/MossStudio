@@ -246,6 +246,37 @@ it('resumes a warm worker, rejects overlapping turns and rotates the session on 
   expect(rpc.createOmpRpcClient).toHaveBeenCalledTimes(2)
 })
 
+it('stages validated reference images and gives local paths to a text-only model', async () => {
+  const png = Buffer.from('89504e470d0a1a0a0000000d494844520000040000000300', 'hex')
+  const resolution = model.resolveMossBotModelDetailed({ languageProviderId: 'local', mossBotProviderId: null })
+  if (!resolution.resolved) throw new Error('fixture model missing')
+  vi.spyOn(model, 'resolveMossBotModelDetailed').mockReturnValue({
+    ...resolution,
+    resolved: { ...resolution.resolved, provider: { ...resolution.resolved.provider, noImageInput: true } },
+  })
+  const result = await call('run', {
+    prompt: '用这张图做图生图',
+    wait: false,
+    sessionKey: 'text-only-reference',
+    referenceImages: [{ mime: 'image/png', dataUrl: 'data:image/png;base64,' + png.toString('base64') }],
+  })
+  await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce())
+  expect(prompt.mock.calls[0][1]?.images).toEqual([])
+  expect(prompt.mock.calls[0][0]).toContain('studio.projects.import_image')
+  expect(prompt.mock.calls[0][0]).toContain(join(paths.mossBotAssets(), 'external-input'))
+  finish()
+  await vi.waitFor(async () => expect((await call('status', { taskId: result.taskId })).status).toBe('completed'))
+})
+
+it('rejects malformed and oversized reference image payloads before delegation', async () => {
+  const malformed = await call('run', {
+    prompt: 'draw',
+    referenceImages: [{ mime: 'image/png', dataUrl: 'data:image/png;base64,not-an-image' }],
+  })
+  expect(malformed).toMatchObject({ status: 'error', error: expect.stringContaining('参考图') })
+  expect(prompt).not.toHaveBeenCalled()
+})
+
 it.each([true, false])('wait=%s tracks delayed jobs, excludes unrelated files and reads actual PNG metadata', async (wait) => {
   const png = Buffer.from('89504e470d0a1a0a0000000d494844520000040000000300', 'hex')
   const path = join(paths.outputs(), 'image.png')

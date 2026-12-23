@@ -1,5 +1,5 @@
 import { realpath } from 'node:fs/promises'
-import { extname } from 'node:path'
+import { extname, join } from 'node:path'
 import type { ActionDescriptor, CapabilityCallSource } from '@shared/capabilities'
 import { codedError } from '../lib/codedError'
 import { isNetworkPath, pathLinksToNetwork } from '../lib/localPath'
@@ -38,11 +38,14 @@ export async function agentPicturePath(path: string, source?: CapabilityCallSour
   if (source === 'moss-bot' && getSettings().mossBotEnabled === true) {
     allowedRoots.push(paths.mossBotAssets())
   }
+  if (source === 'external-agent' && getSettings().mossBotEnabled === true) {
+    allowedRoots.push(join(paths.mossBotAssets(), 'external-input'))
+  }
   const roots = await Promise.all(allowedRoots.map((root) => realpath(root).catch(() => null)))
   if (!roots.some((root) => root && isInside(root, real))) {
     throw codedError(
       'E_AGENT_PATH',
-      source === 'moss-bot' ? '只能使用作品库、项目或 Moss Bot 素材里的图片' : '只能使用作品库或项目里的图片',
+      source === 'moss-bot' ? '只能使用作品库、项目或 Moss Bot 素材里的图片' : '只能使用作品库、项目或受控委派附件里的图片',
     )
   }
   return real

@@ -1,7 +1,7 @@
 ---
 status: current
 last-verified: 2026-11-24 (e07751d)
-code: apps/desktop/src/shared/capabilities/, apps/desktop/src/main/capabilities/, apps/desktop/src/main/mcp/, apps/desktop/src/main/agentHub/, apps/desktop/src/main/externalAgents.ts, apps/desktop/src/main/services/imageEdit.ts, apps/desktop/src/renderer/src/lib/capabilities/, apps/desktop/src/renderer/src/lib/agentTools.ts, apps/desktop/src/renderer/src/pages/studio/studioCapabilities.ts, apps/desktop/src/renderer/src/pages/studio/assistant/, tools/mcp/mossstudio-mcp-stdio.mjs, apps/desktop/src/main/lib/cliDiscovery.ts
+code: apps/desktop/src/shared/capabilities/, apps/desktop/src/main/capabilities/, apps/desktop/src/main/mcp/, apps/desktop/src/main/agentHub/, apps/desktop/src/main/externalAgents.ts, apps/desktop/src/main/services/imageEdit.ts, apps/desktop/src/main/mossBot/protocolDelegate.ts, apps/desktop/src/main/mossBot/service.ts, apps/desktop/src/renderer/src/lib/capabilities/, apps/desktop/src/renderer/src/lib/agentTools.ts, apps/desktop/src/renderer/src/pages/studio/studioCapabilities.ts, apps/desktop/src/renderer/src/pages/studio/assistant/, tools/mcp/mossstudio-mcp-stdio.mjs, apps/desktop/src/main/lib/cliDiscovery.ts
 ---
 
 # External Agents
@@ -55,6 +55,10 @@ For long runs, use these `tools/call` params so the client's own timeout does no
 ```
 
 Poll `bot__agent__status` with the returned `taskId`. A task waits for its generation jobs even after the reply arrives. The result includes `replyText`, `toolsUsed` and local output metadata, not image bytes. `bot__agent__cancel` takes the same `taskId`; pass `cancelJobs: false` to leave queued or running jobs alone. The in-memory table holds up to 100 tasks, evicting the oldest finished entry first.
+
+A caller can pass up to four reference images in `referenceImages`, each as `{mime, dataUrl}` using PNG, JPEG or WebP. The combined `attachments` and `referenceImages` count is four; each image is at most 4 MB and the total is at most 5 MB. MossStudio checks the encoded bytes against the declared MIME and stores them under `<dataRoot>/moss-bot/assets/external-input`, pruning its own staged files after 24 hours. This dedicated directory is allowed for external-agent imports; arbitrary Moss Bot assets are not. Network paths remain refused.
+
+Moss Bot receives the validated local paths and should import them with `studio.projects.import_image`, connect them to the requested `init`, `reference` or `style` input, configure the wire as needed and verify the selected mode before generation. A model without image input receives only the paths and instruction text, so it can still delegate the image to the local engine. If the requested engine mode is unsupported, report the failure; never silently generate from text alone.
 
 Each `sessionKey` selects a worker, not a separate canvas or a private client identity. Omit it to share `default`; use `resetSession: true` to start with fresh conversation history. The worker cannot enter maintenance mode. It runs ordinary tools without changing desktop confirmation settings and rejects approval-only actions without opening a dialog. See the [input schemas](/apps/desktop/src/shared/capabilities/appPacks.ts) and [task lifecycle](/apps/desktop/src/main/mossBot/protocolDelegate.ts).
 

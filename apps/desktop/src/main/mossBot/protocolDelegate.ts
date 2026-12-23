@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { open, realpath } from 'node:fs/promises'
-import { basename } from 'node:path'
+import { mkdir, open, readdir, realpath, stat, unlink, writeFile } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { app } from 'electron'
 import { APP_ACTION_SCHEMAS, type AppActionArgs } from '@shared/capabilities'
@@ -11,6 +11,7 @@ import { isNetworkPath, pathLinksToNetwork } from '../lib/localPath'
 import { isInside, paths } from '../lib/paths'
 import { getSettings } from '../services/settings'
 import { cancelJob, listJobs } from '../services/supervisor'
+import { readImageHeader } from '../services/imageHeaders'
 import { redactMossBotSecrets } from './modelBridge'
 import { getMossBotRuntimeInfo, protocolProgress, protocolWorkerId, runProtocolTurn } from './service'
 
@@ -44,7 +45,51 @@ const active = new Map<string, (cancelJobs: boolean) => Promise<Task>>()
 const now = () => new Date().toISOString()
 const summary = ({ taskId, sessionKey, threadId, status }: Task) => ({ taskId, sessionKey, threadId, status })
 const terminal = (job: JobRecord) => ['succeeded', 'failed', 'canceled'].includes(job.state)
+const MAX_REFERENCE_BYTES = 4 * 1024 * 1024
+const MAX_REFERENCE_TOTAL_BYTES = 5 * 1024 * 1024
 
+async function materializeReferences(images: NonNullable<AppActionArgs<'bot.agent.run'>['referenceImages']> = []) {
+  const dir = join(paths.mossBotAssets(), 'external-input')
+  await mkdir(dir, { recursive: true })
+  const cutoff = Date.now() - 24 * 60 * 60 * 1000
+  for (const name of await readdir(dir).catch(() => [])) {
+    if (!/^[a-f0-9]{32}\.(?:png|jpg|webp)$/.test(name)) continue
+    const file = join(dir, name)
+    const info = await stat(file).catch(() => null)
+    if (info && info.mtimeMs < cutoff) await unlink(file).catch(() => undefined)
+  }
+  let total = 0
+  const result: string[] = []
+  try {
+    for (const image of images) {
+      const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(image.dataUrl)
+      if (!match || match[1] !== image.mime) throw codedError('E_AGENT_PATH', '参考图格式无效')
+      const bytes = Buffer.from(match[2]!, 'base64')
+      const header = readImageHeader(bytes)
+      if (
+        !header ||
+        'image/' + header.format !== image.mime ||
+        header.width < 1 ||
+        header.height < 1 ||
+        header.width * header.height > 100_000_000 ||
+        bytes.toString('base64') !== match[2]
+      ) {
+        throw codedError('E_AGENT_PATH', '参考图格式或尺寸无效')
+      }
+      if (bytes.length === 0 || bytes.length > MAX_REFERENCE_BYTES) throw codedError('E_AGENT_PATH', '单张参考图不能超过 4 MB')
+      total += bytes.length
+      if (total > MAX_REFERENCE_TOTAL_BYTES) throw codedError('E_AGENT_PATH', '参考图总大小不能超过 5 MB')
+      const extension = image.mime === 'image/png' ? 'png' : image.mime === 'image/jpeg' ? 'jpg' : 'webp'
+      const target = join(dir, randomUUID().replaceAll('-', '') + '.' + extension)
+      await writeFile(target, bytes, { flag: 'wx' })
+      result.push(target)
+    }
+    return result
+  } catch (error) {
+    await Promise.all(result.map((file) => unlink(file).catch(() => undefined)))
+    throw error
+  }
+}
 async function outputInfo(raw: string, jobId: string, canvasId: string | undefined, signal: AbortSignal): Promise<Output | null> {
   const root = paths.outputs()
   if (isNetworkPath(raw) || !isInside(root, raw) || (await pathLinksToNetwork(raw))) return null
@@ -156,20 +201,32 @@ function run(input: AppActionArgs<'bot.agent.run'>, caller?: AbortSignal) {
   const disconnect = () => controller.abort()
   caller?.addEventListener('abort', disconnect, { once: true })
   let jobs: ReturnType<typeof trackJobs> | undefined
+  let referencePaths: string[] = []
   async function execute() {
-    const before = new Set((await listJobs()).map((job) => job.id))
-    signal.throwIfAborted()
-    jobs = trackJobs(before, signal)
-    const { message, status } = await runProtocolTurn(
-      { threadId, message: input.prompt, attachments: input.attachments },
-      { signal, timeoutMs, resetSession: input.resetSession, onToolResult: jobs.onToolResult },
-    )
-    task.replyText = redactMossBotSecrets(message.text)
-    task.toolsUsed = message.tools ?? []
-    task.updatedAt = now()
-    if (status === 'aborted') controller.abort()
-    if (status === 'error') throw new Error(task.replyText)
-    await jobs.collect(task)
+    try {
+      const before = new Set((await listJobs()).map((job) => job.id))
+      signal.throwIfAborted()
+      jobs = trackJobs(before, signal)
+      referencePaths = await materializeReferences(input.referenceImages)
+      const attachments = [...(input.attachments ?? []), ...referencePaths]
+      const referenceContext = referencePaths.length
+        ? '\n\n[Validated local reference images]\n' +
+          referencePaths.map((path, index) => index + 1 + '. ' + path).join('\n') +
+          '\nImport these exact files with studio.projects.import_image and connect them to the requested init, reference or style inputs. Configure the corresponding wire when needed. Run generation only after confirming the connected mode; if unsupported, report an error and do not switch to text-only generation.'
+        : ''
+      const { message, status } = await runProtocolTurn(
+        { threadId, message: input.prompt + referenceContext, attachments },
+        { signal, timeoutMs, resetSession: input.resetSession, onToolResult: jobs.onToolResult },
+      )
+      task.replyText = redactMossBotSecrets(message.text)
+      task.toolsUsed = message.tools ?? []
+      task.updatedAt = now()
+      if (status === 'aborted') controller.abort()
+      if (status === 'error') throw new Error(task.replyText)
+      await jobs.collect(task)
+    } finally {
+      await Promise.all(referencePaths.map((file) => unlink(file).catch(() => undefined)))
+    }
   }
   const aborted = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
   const done = Promise.race([execute(), aborted])

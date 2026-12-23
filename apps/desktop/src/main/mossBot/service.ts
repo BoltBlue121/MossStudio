@@ -257,6 +257,7 @@ interface SessionSlot {
   role: 'concierge' | 'worker' | 'maintenance'
   generation: number
   client: OmpRpcClient | null
+  supportsVision: boolean
   secret: string
   signature: string
   settled: boolean
@@ -654,6 +655,7 @@ async function releaseSlot(slot: SessionSlot, reason = '已停止本次回复。
 async function encodePromptImages(
   attachmentPaths: readonly string[],
   external = false,
+  includeImages = true,
 ): Promise<{ images: OmpPromptImage[]; meta: MossBotAttachment[] }> {
   const images: OmpPromptImage[] = []
   const meta: MossBotAttachment[] = []
@@ -670,8 +672,10 @@ async function encodePromptImages(
     }
     const ext = extname(real).toLowerCase()
     const mimeType = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg'
-    const bytes = await readFile(real)
-    images.push({ type: 'image', mimeType, data: bytes.toString('base64') })
+    if (includeImages) {
+      const bytes = await readFile(real)
+      images.push({ type: 'image', mimeType, data: bytes.toString('base64') })
+    }
     meta.push({ path: real, name: real.split(/[\\/]/).pop() ?? 'image' })
   }
   return { images, meta }
@@ -699,6 +703,7 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
     role: thread.role,
     generation: gen,
     client: null,
+    supportsVision: false,
     secret: '',
     signature: '',
     settled: false,
@@ -866,6 +871,7 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
 
     const thinkingLevel = getMossBotThinkingLevel()
     placeholderSlot.secret = resolved.apiKey
+    placeholderSlot.supportsVision = !resolved.provider.noImageInput && resolved.provider.kind !== 'ollama'
     const dirs = await syncIsolatedOmpConfig(resolved, thinkingLevel)
     if (lifecycleGen !== gen || getSettings().mossBotEnabled !== true || sessions.get(thread.id) !== placeholderSlot) {
       throw codedError('E_FEATURE_OFF', 'Moss Bot 已关闭或已重置')
@@ -1269,7 +1275,13 @@ async function startTurn(
     throw codedError('E_MOSS_BOT_BUSY', '当前回复还在生成中，可点击停止或直接追加纠偏')
   }
 
-  const { images, meta } = await encodePromptImages(input.attachments ?? [], delegated)
+  const supportsVision =
+    existingSlot?.supportsVision ??
+    (() => {
+      const provider = resolveMossBotModelDetailed(getSettings()).resolved?.provider
+      return provider ? !provider.noImageInput && provider.kind !== 'ollama' : true
+    })()
+  const { images, meta } = await encodePromptImages(input.attachments ?? [], delegated, supportsVision)
   opts?.delegation?.signal.throwIfAborted()
   if (lifecycleGen !== startGen || getSettings().mossBotEnabled !== true) {
     throw codedError('E_FEATURE_OFF', 'Moss Bot 状态已变更，请重试')
@@ -1377,6 +1389,12 @@ async function startTurn(
       throw codedError('E_MAINTENANCE_OFF', '维护模式已关闭，请重新开启后再发送维护指令')
     }
     let ompPrompt = buildOmpPromptWithContext(input.message, input.contextRefs)
+    if (delegated && meta.length) {
+      ompPrompt +=
+        '\n\n[Validated local image paths]\n' +
+        meta.map((item, index) => index + 1 + '. ' + item.path).join('\n') +
+        '\nUse studio.projects.import_image and studio.wires.connect to add these files to the canvas. Preserve the requested input mode and report unsupported modes without falling back to text-only generation.'
+    }
     const boardMeta = listBoards().boards.find((b) => b.id === turnBoardId)
     const policy = boundDispatcher
       ? buildDynamicPolicyDigest(
