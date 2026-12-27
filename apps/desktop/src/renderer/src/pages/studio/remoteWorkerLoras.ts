@@ -190,14 +190,43 @@ export function workerModelsUnread(hostName: string): string {
 
 /**
  * The chosen LoRA a Worker does not have registered. Strength 0 disables a
- * LoRA without removing it, so it is never flagged as missing. Unknown (list
- * not read yet, or empty) is never reported: main checks again when the job starts.
+ * LoRA without removing it. Readiness treats an empty list as unknown; submission can recheck it.
  */
 export function missingWorkerAdapters(
   adapters: readonly CanvasAdapter[],
   entries: readonly WorkerAdapterEntry[] | null | undefined,
+  checkEmpty = false,
 ): CanvasAdapter[] {
-  if (!entries?.length) return []
+  if (!entries || (!checkEmpty && !entries.length)) return []
   const registered = new Set(entries.filter((entry) => entry.registered).map((entry) => entry.workerId))
   return adapters.filter((adapter) => adapter.strength > 0 && !registered.has(adapter.path ?? adapter.id))
+}
+
+export interface WorkerLoraCheck {
+  workerAdapters?: readonly WorkerAdapterEntry[] | null
+  refreshWorkerLoras?: () => Promise<WorkerLoraItem[] | null>
+}
+
+/** A cache miss may mean another client just registered the LoRA. Main checks unknown inventories at submission. */
+export async function workerLoraProblem(
+  hostName: string,
+  adapters: readonly CanvasAdapter[],
+  check: WorkerLoraCheck,
+): Promise<string | null> {
+  const { workerAdapters: cached, refreshWorkerLoras } = check
+  let missing = missingWorkerAdapters(adapters, cached, Boolean(refreshWorkerLoras))
+  if (!missing.length) return null
+  let entries = cached
+  if (refreshWorkerLoras) {
+    const fresh = await refreshWorkerLoras()
+    if (!fresh) return null
+    entries = workerAdapterEntries(fresh)
+    missing = missingWorkerAdapters(adapters, entries, true)
+    if (!missing.length) return null
+  }
+  const names = missing.map((item) => {
+    const entry = entries?.find((row) => row.id === item.id) ?? cached?.find((row) => row.id === item.id)
+    return `「${entry?.name ?? item.path ?? item.id}」`
+  })
+  return `「${hostName}」上没有登记 LoRA ${names.join('')}，请移除或在 LoRA 列表里登记`
 }

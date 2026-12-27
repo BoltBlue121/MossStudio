@@ -52,9 +52,10 @@ import {
   withUpscaleScale,
   withUpscaleSize,
 } from './nodes'
-import { withDescription } from './prompt'
+import { withDescription, withPrompts } from './prompt'
 import type { Rect } from './boardLayout'
 import { deriveReadiness, isWorkerRun, resolveBundle } from './readiness'
+import { isWorkerDaemonHost, workerLoraProblem, type WorkerLoraCheck } from './remoteWorkerLoras'
 import {
   boardCanvases,
   canDropRun,
@@ -77,7 +78,7 @@ import type { StudioProject } from './useStudioProject'
  * through `getDeps()` and changes the board with the same pure functions the
  * Studio uses, so it stays testable without React.
  */
-export interface StudioCapabilityDeps {
+export interface StudioCapabilityDeps extends WorkerLoraCheck {
   project: Pick<
     StudioProject,
     'projectId' | 'projectName' | 'canvasesRef' | 'selectedRef' | 'setCanvases' | 'updateCanvas' | 'select' | 'removeCanvas'
@@ -168,7 +169,7 @@ export function registerStudioCapabilities(
     return layer
   }
 
-  const diagnose = (canvas: ProjectCanvas | null) => {
+  const diagnose = async (canvas: ProjectCanvas | null) => {
     const deps = getDeps()
     const canvases = deps.project.canvasesRef.current
     const bundle = resolveBundle(deps.catalog, canvas?.modelBundleId, deps.preferredBundleId)
@@ -211,6 +212,10 @@ export function registerStudioCapabilities(
       gpus,
       cliGpus: cliGpuUuids(deps.engineReadiness),
     })
+    if (isWorkerDaemonHost(deps.remoteHost)) {
+      const problem = await workerLoraProblem(deps.remoteHost.name, normalizeCanvasAdapters(generating.adapters), deps)
+      if (problem) derived.blockers.push({ id: 'adapters', message: problem })
+    }
     const loraNote = styleLoraNote(canvas, canvases)
     const blockers = derived.blockers.map((blocker) => ({
       id: blocker.id,
@@ -250,7 +255,7 @@ export function registerStudioCapabilities(
     host.registerPackHandlers(
       'studio.board.cards',
       {
-        'studio.cards.create': studio<'studio.cards.create'>(({ title, prompt, width, height, modelBundleId, select = true }) => {
+        'studio.cards.create': studio<'studio.cards.create'>(({ title, prompt, negative, width, height, modelBundleId, select = true }) => {
           const { project, catalog } = getDeps()
           if (modelBundleId && catalog && !catalog.bundles.some((item) => item.id === modelBundleId)) {
             throw new CapabilityFailure(`模型库里没有这个模型：${modelBundleId}`)
@@ -268,7 +273,7 @@ export function registerStudioCapabilities(
             getDeps().extraOccupied?.(),
           )
           if (title) created = { ...created, title }
-          if (prompt !== undefined) created = withDescription(created, prompt)
+          created = withPrompts(created, prompt, negative)
           project.setCanvases([...project.canvasesRef.current, created])
           if (select) project.select(created.id)
           return { id: created.id, title: created.title, width: created.width, height: created.height }

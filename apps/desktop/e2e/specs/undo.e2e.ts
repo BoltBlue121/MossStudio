@@ -211,7 +211,8 @@ describe('board undo', () => {
       const page = await openBoard(app, { theme, assistant: true })
       await page.evaluate(() => {
         window.__mock.state.aiTurn = [
-          { name: 'studio_set_prompt', arguments: JSON.stringify({ prompt: '春日花园海报' }) },
+          { name: 'studio_set_prompt', arguments: JSON.stringify({ prompt: '春日花园海报', negative: 'blur' }) },
+          { name: 'studio_set_sampler', arguments: JSON.stringify({ steps: 30 }) },
           {
             name: 'studio_add_layer',
             arguments: JSON.stringify({ label: 'object', caption: '盛开的樱花枝', bbox: { x: 0.1, y: 0.1, w: 0.6, h: 0.4 } }),
@@ -230,13 +231,15 @@ describe('board undo', () => {
       expect(await button.textContent()).toBe('撤销这一步')
       expect(await description.inputValue()).toBe('春日花园海报')
       expect(await card.locator('[data-region-id]').count()).toBe(1)
-      // Two tools, one step.
+      await expect.poll(() => saved(page, 'canvas-1'), { timeout: 10_000 }).toMatchObject({ steps: 30, cfg: 4.5, negative: 'blur' })
+      // Three tools, one step.
       await app.screenshot(`undo-assistant-${theme}`)
 
       await button.click()
       await expect.poll(() => description.inputValue()).toBe('一只橘猫坐在窗台上')
       await expect.poll(() => card.locator('[data-region-id]').count()).toBe(0)
       await expect.poll(() => page.getByRole('status').filter({ hasText: '已撤销 助手的修改' }).isVisible()).toBe(true)
+      await expect.poll(() => saved(page, 'canvas-1'), { timeout: 10_000 }).toMatchObject({ steps: 28, cfg: 4.5, negative: '' })
       await expect.poll(() => button.textContent()).toBe('重做')
       expect(await toolbar(page).undo.isDisabled()).toBe(true)
 

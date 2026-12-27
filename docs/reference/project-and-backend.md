@@ -131,6 +131,7 @@ Regions (区域) are `layers: ProjectLayer[]` on a canvas; their coordinate rule
 - `readProject` accepts a file only when `schemaVersion === 3` and `canvases` is an array. Any other file returns `null`: the folder stays on disk and the project is not listed. There is no migration from versions 1 and 2, the grid board's formats.
 - Within version 3, new fields are added as optional and readers tolerate their absence. `ProjectCanvas` has grown this way (`inputs`, `upscale`, `generated`, `pinned`, `shownOutput`, `baseSize`, `seedLocked`). A change that gives an existing field a new meaning, or that old readers would misread, needs a new `schemaVersion` and a decision about reading the old one.
 - `prompt` and `summary.caption` are both kept and both read: new canvases write the description to both, older ones used `prompt` for plain runs and `summary.caption` for region runs (`prompt.ts`, `canvasDescription`).
+- The saved description and region captions share [Studio tool limits](/apps/desktop/src/shared/studioLimits.ts). The [hosted API limits](/apps/desktop/src/shared/mossApi.ts) apply separately at submission.
 
 ### Saving
 

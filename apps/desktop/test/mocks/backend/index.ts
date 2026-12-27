@@ -264,11 +264,11 @@ function defaultHandlers(): Map<string, Handler> {
 
   // Worker hosts: the LoRA the daemon has (main merges remembered trigger words into each).
   h.set(Ipc.remoteWorkerLoras, (payload, { state }) => {
-    const { candidates } = p<{ candidates?: boolean }>(payload)
+    const { candidates } = schemas.remoteWorkerLoras.parse(payload)
     return state.agents.workerLoras.filter((item) => candidates || item.registered)
   })
   h.set(Ipc.remoteWorkerLoraRegister, (payload, { state }) => {
-    const { id, action } = p<{ id: string; action: 'register' | 'unregister' }>(payload)
+    const { id, action } = schemas.remoteWorkerLoraRegister.parse(payload)
     const item = state.agents.workerLoras.find((entry) => entry.id === id)
     if (item) item.registered = action === 'register'
     return { id, registered: action === 'register' }

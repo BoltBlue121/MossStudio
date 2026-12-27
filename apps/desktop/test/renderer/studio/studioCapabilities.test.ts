@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
+import { schemas } from '@shared/schemas'
 import { ALL_CAPABILITY_PACKS, createCapabilityRegistry, type BuiltinCapabilityPack } from '@shared/capabilities'
 import type { Catalog, ManagedHost, ProjectCanvas, Settings } from '@shared/types'
 import { runExternalToolCall, legacyToolName, registerStudioTools, type StudioToolApi } from '@renderer/lib/agentTools'
 import { createRendererCapabilityHost } from '@renderer/lib/capabilities'
 import { LOCAL_HOST_ID, registerStudioCapabilities, type StudioCapabilityDeps } from '@renderer/pages/studio/studioCapabilities'
 import { createStyleCanvas } from '@renderer/pages/studio/nodes'
+import { workerAdapterEntries } from '@renderer/pages/studio/remoteWorkerLoras'
 import { copyAsLayout } from '@renderer/pages/studio/canvases'
 import { nextFreeSpot, overlaps, resultSpot, cardRect } from '@renderer/pages/studio/boardLayout'
 import { spotBeside } from '@renderer/pages/studio/runs'
@@ -107,6 +109,35 @@ describe('Studio capabilities for external Agents', () => {
     expect(JSON.parse((await host.execute({ id: '4', name: 'studio.cards.create', arguments: '{}' })).content).error).toContain(
       'Studio 尚未就绪',
     )
+  })
+
+  it('saves long canvas descriptions and inherits, overrides or clears the negative prompt on creation', async () => {
+    const host = createRendererCapabilityHost()
+    const live = deps([canvas({ id: 'a', negative: 'inherited' })], 'a')
+    const dispose = registerStudioCapabilities(() => live, host)
+    const prompt = 'a'.repeat(12000)
+    for (const negative of [undefined, '  blur  ', '']) {
+      const result = await host.execute({ id: '1', name: 'studio.cards.create', arguments: JSON.stringify({ prompt, negative }) })
+      expect(result.ok).toBe(true)
+      expect(live.state.canvases.at(-1)).toMatchObject({ prompt, summary: { caption: prompt }, negative: negative?.trim() ?? 'inherited' })
+    }
+    expect(schemas.projectSave.safeParse({ name: 'poster', canvases: live.state.canvases }).success).toBe(true)
+    dispose()
+  })
+
+  it('diagnoses missing Worker adapters against the refreshed inventory', async () => {
+    const host = createRendererCapabilityHost()
+    const id = 'new.safetensors'
+    const live = deps([canvas({ id: 'a', prompt: 'poster', adapters: [{ id, strength: 1 }] })], 'a')
+    live.remoteHost = { id: 'h1', name: 'Worker', kind: 'ssh', remoteBackend: 'worker-daemon', status: 'ok', trainerRoot: '', devices: [] }
+    const item = { id, name: 'New', registered: true, sizeBytes: 1 }
+    live.workerAdapters = workerAdapterEntries([{ ...item, registered: false }])
+    live.refreshWorkerLoras = vi.fn().mockResolvedValueOnce([item]).mockResolvedValueOnce([])
+    const dispose = registerStudioCapabilities(() => live, host)
+    const diagnose = async () => JSON.parse((await host.execute({ id: '1', name: 'studio.board.diagnose', arguments: '{}' })).content)
+    expect(await diagnose()).toMatchObject({ ready: true, blockers: [] })
+    expect(await diagnose()).toMatchObject({ ready: false, blockers: [{ id: 'adapters', message: expect.stringContaining('「New」') }] })
+    dispose()
   })
 
   it('sends a capability that supersedes a built-in tool down the built-in path', () => {

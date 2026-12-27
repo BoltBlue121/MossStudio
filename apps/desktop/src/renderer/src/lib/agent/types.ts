@@ -63,8 +63,8 @@ export interface StudioToolApi {
   readContext(): unknown
   /** Plain snapshot of the selected canvas, or null when none is selected. */
   snapshot(): StudioSnapshot | null
-  /** Replace the description of the selected canvas; throws when it cannot be edited. */
-  setPrompt(prompt: string): { written: number }
+  /** Omit either prompt to keep it; an empty negative clears it. */
+  setPrompt(prompt?: string, negative?: string): { written: number }
   setSampler(patch: { width?: number; height?: number; steps?: number; cfg?: number; seed?: number }): unknown
   addLayer(input: { label: 'object' | 'character'; caption: string; bbox?: LayerBox }): AddedLayer
   /** A text region always carries both strings: caption is the style, text is the words. */

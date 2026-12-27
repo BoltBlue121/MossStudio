@@ -46,6 +46,11 @@ export function withDescription<T extends PromptSource>(canvas: T, description: 
   return { ...canvas, prompt: description, summary: { ...canvas.summary, caption: description } }
 }
 
+export function withPrompts(canvas: ProjectCanvas, prompt?: string, negative?: string): ProjectCanvas {
+  const next = prompt === undefined ? canvas : withDescription(canvas, prompt)
+  return negative === undefined ? next : { ...next, negative }
+}
+
 export function layerToItem(layer: ProjectLayer): LayoutItemDraft {
   return {
     id: layer.id,

@@ -45,6 +45,13 @@ function number(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
+export function summarizePrompts(args: Record<string, unknown>): string {
+  const prompt = text(args.prompt)
+  const negative = text(args.negative)
+  const change = typeof args.negative !== 'string' ? '' : negative ? `反向提示词改为「${short(negative)}」` : '清空反向提示词'
+  return [prompt && `描述改为「${short(prompt)}」`, change].filter(Boolean).join(' · ') || '改写描述'
+}
+
 export const AGENT_TOOLS: AgentTool[] = [
   {
     name: 'studio_read_context',
@@ -102,9 +109,8 @@ export const AGENT_TOOLS: AgentTool[] = [
     pack: 'canvas.write',
     risk: 'write',
     requires: ['editable'],
-    description:
-      'Replace the description of the selected Canvas. Plain English prose, one paragraph. Writes immediately and is visible to the user.',
-    summarize: (args) => `描述改为「${short(text(args.prompt))}」`,
+    description: 'Write the selected Canvas description in English, its negative prompt, or both. Omitted fields stay unchanged.',
+    summarize: summarizePrompts,
   },
   {
     name: 'studio_set_sampler',
@@ -113,7 +119,7 @@ export const AGENT_TOOLS: AgentTool[] = [
     risk: 'write',
     requires: ['editable'],
     description:
-      'Update sampler values on the selected Canvas. Pass only the fields you want to change; the result reports the values actually used, which may be snapped to a preset.',
+      'Update sampler values on the selected Canvas. Steps are exact (1-100). Omitted CFG resets only when switching between DMD and base.',
     summarize: (args) => {
       const size =
         number(args.width) !== undefined || number(args.height) !== undefined

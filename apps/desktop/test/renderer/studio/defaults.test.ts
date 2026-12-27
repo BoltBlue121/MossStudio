@@ -20,6 +20,7 @@ import {
   qualityLabel,
   randomSeed,
   samplingForBundle,
+  samplingForSteps,
   seedForRun,
   sizeChoiceFor,
   sizeForMegapixels,
@@ -108,7 +109,18 @@ describe('studio/defaults quality presets', () => {
     expect(profileFor(30)).toBe('base')
   })
 
-  it('snaps outside values to the nearest preset', () => {
+  it('preserves custom sampler steps and resets guidance only on profile changes', () => {
+    const base = { steps: 20, cfg: 4.5 }
+    for (const steps of [28, 30, 50]) expect(samplingForSteps(base, steps)).toEqual({ steps, cfg: 4.5 })
+    expect(samplingForSteps(base, 8)).toEqual({ steps: 8, cfg: 1 })
+    expect(samplingForSteps(base, 8, 0)).toEqual({ steps: 8, cfg: 0 })
+    expect(samplingForSteps({ steps: 8, cfg: 1 }, 9)).toEqual({ steps: 9, cfg: 3 })
+    expect(samplingForSteps(base, 27.8).steps).toBe(28)
+    expect(samplingForSteps(base, -1).steps).toBe(STEPS_MIN)
+    expect(samplingForSteps(base, 101).steps).toBe(STEPS_MAX)
+  })
+
+  it('finds the nearest preset for a given value', () => {
     expect(nearestQuality(1)).toBe('fast')
     expect(nearestQuality(14)).toBe('fast')
     expect(nearestQuality(15)).toBe('standard')

@@ -42,8 +42,8 @@ Every message carries the project as it is at send time: `lib/agentTools.ts` `fo
 | `studio_read_canvas` | 读取画面 | `canvas.read`, read | One canvas by id without changing the selection: the same detail `studio_read_context` gives for the selected one, plus whether it is selected | unknown id (没有这个画面) |
 | `studio_ask_user` | 问你一句 | `ask`, ask | Shows a choice card with 2 to 5 options | fewer than 2 options |
 | `studio_ask_approval` | 等你确认 | `ask`, ask | Shows a confirm card (approve, reject, change it) | never |
-| `studio_set_prompt` | 改写描述 | `canvas.write`, write | Writes the description of the selected 画面 or 风格 | see precheck |
-| `studio_set_sampler` | 调整参数 | `canvas.write`, write | Size (snapped to the 16 px grid), steps (snapped to the nearest 质量 preset), CFG, seed (then locked) | a 画面 whose run is going (这张画面正在生成…); a 放大's size (只能改放大倍数); no fields |
+| `studio_set_prompt` | 改写描述 | `canvas.write`, write | Updates `prompt`, `negative` or both. Omitted fields stay unchanged; an empty `negative` clears it. `studio.cards.create` also accepts `negative`. | see precheck; neither field supplied |
+| `studio_set_sampler` | 调整参数 | `canvas.write`, write | Size (aligned to 16 px), exact steps (1–100), CFG, seed (then locked). Omitted CFG resets only when switching between DMD and base (`defaults.ts`, `samplingForSteps`). | a 画面 whose run is going (这张画面正在生成…); a 放大's size (只能改放大倍数); no fields |
 | `studio_add_layer` | 添加区域 | `canvas.write`, write | Adds an `object` or `character` region with a normalised box | on a 放大; `label: "text"` is redirected to the next tool with a `fix` |
 | `studio_add_text_layer` | 添加文字 | `canvas.write`, write | Adds a text region; `caption` is the lettering style, `text` the exact words, both required | on a 放大 |
 | `studio_update_layer` | 修改区域 | `canvas.write`, write | Changes caption, text, box, visibility or opacity of region `index` | no such index |

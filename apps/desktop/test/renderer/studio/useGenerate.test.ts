@@ -8,6 +8,7 @@ import { workerCanvasAdapter, type RemoteWorkerModelInventory } from '@shared/re
 import { workerAdapterEntries, type WorkerAdapterEntry, type WorkerModelPick } from '@renderer/pages/studio/remoteWorkerLoras'
 import { catalogFixture, createMockBackend, SFT_BUNDLE_IDS } from '@test/mocks/backend'
 import { SUBMIT_TIMEOUT_MS, useGenerate } from '@renderer/pages/studio/useGenerate'
+import { useWorkerLoras, type WorkerLoras } from '@renderer/pages/studio/useWorkerLoras'
 import { dropRun, queuedRunsOf, runsOf } from '@renderer/pages/studio/runs'
 import type { StudioProject } from '@renderer/pages/studio/useStudioProject'
 import { withDescription } from '@renderer/pages/studio/prompt'
@@ -43,6 +44,7 @@ function mount(
     catalog?: Catalog
     remoteHost?: ManagedHost | null
     workerAdapters?: readonly WorkerAdapterEntry[] | null
+    refreshWorkerLoras?: WorkerLoras['refresh']
     /** What the Worker daemon lists; an older daemon's answer unless given. */
     workerModels?: RemoteWorkerModelInventory | null
     workerModelPick?: WorkerModelPick | null
@@ -92,6 +94,7 @@ function mount(
       preferredBundleId: null,
       remoteHost: options.remoteHost ?? null,
       workerAdapters: options.workerAdapters,
+      refreshWorkerLoras: options.refreshWorkerLoras,
       workerModels: options.workerModels === undefined ? { models: [], components: [], unsupported: true } : options.workerModels,
       workerModelPick: options.workerModelPick,
       notify,
@@ -127,6 +130,18 @@ describe('studio/useGenerate', () => {
       jobId: result.jobId,
       jobState: 'queued',
     })
+  })
+
+  it('keeps the cloud API limit for both prompt fields', async () => {
+    const long = 'p'.repeat(4001)
+    const { api, board, backend } = mount([withDescription(scene(), long)])
+    expect(await api().generateMossApi('moss-image-sft-1.0', false)).toEqual({
+      queued: false,
+      error: 'MOSS Image 提示词不能超过 4000 个字符',
+    })
+    board.current = [scene({ negative: long })]
+    expect(await api().generateMossApi('moss-image-sft-1.0', false)).toEqual({ queued: false, error: '反向提示词不能超过 4000 个字符' })
+    expect(backend.callsTo(Ipc.modelApiMossImageGenerate)).toHaveLength(0)
   })
 
   it('does not silently send image-based canvases to the text-only MOSS Image API', async () => {
@@ -270,11 +285,42 @@ describe('studio/useGenerate on a Worker host', () => {
     { id: 'old.safetensors', name: 'Old', sizeBytes: 1, registered: false },
   ])
 
+  it('discards late Worker responses after switching hosts and returns the refreshed list', async () => {
+    const backend = createMockBackend('workerHost')
+    uninstall = backend.install()
+    const held = backend.hold(Ipc.remoteWorkerLoras)
+    let loras!: WorkerLoras
+    function Probe({ id }: { id: string }): null {
+      loras = useWorkerLoras(id)
+      return null
+    }
+    root = createRoot(document.createElement('div'))
+    act(() => root!.render(createElement(Probe, { id: 'old' })))
+    await held.called
+    await act(async () => root!.render(createElement(Probe, { id: 'worker-1' })))
+    await act(async () => held.release([]))
+    expect(loras.items?.map((item) => item.id)).toEqual(['styles/ink.safetensors'])
+    await call(Ipc.remoteWorkerLoraRegister, { hostId: 'worker-1', id: 'styles/wash.safetensors', action: 'register' })
+    await act(async () => {
+      expect(await loras.refresh()).toEqual(backend.state.agents.workerLoras)
+    })
+    expect(loras.items).toEqual(backend.state.agents.workerLoras)
+    expect(loras.loading).toBe(false)
+    expect(backend.callsTo(Ipc.remoteWorkerLoras)).toEqual([{ hostId: 'old' }, { hostId: 'worker-1' }, { hostId: 'worker-1' }])
+  })
+
   it('sends with hostId and the Worker model when nothing is downloaded here, with the Worker LoRA', async () => {
     const ink = workerCanvasAdapter('styles/ink.safetensors', 0.8)
     const start = scene({ adapters: [{ id: 'anime.safetensors', strength: 1 }, ink] })
-    const { api, board, sent, notify } = mount([start], { catalog: nothingHere(), remoteHost: worker(), workerAdapters: entries })
+    const refreshWorkerLoras = vi.fn(async () => null)
+    const { api, board, sent, notify } = mount([start], {
+      catalog: nothingHere(),
+      remoteHost: worker(),
+      workerAdapters: entries,
+      refreshWorkerLoras,
+    })
     expect(await api().generate('scene')).toMatchObject({ queued: true })
+    expect(refreshWorkerLoras).not.toHaveBeenCalled()
     expect(notify).not.toHaveBeenCalled()
     expect(sent).toHaveLength(1)
     expect(sent[0]).toMatchObject({
@@ -317,13 +363,39 @@ describe('studio/useGenerate on a Worker host', () => {
     expect(sent).toEqual([])
   })
 
+  it('rechecks a stale Worker list once and sends a newly registered LoRA with its original path', async () => {
+    const id = 'styles/new.safetensors'
+    const adapters = [workerCanvasAdapter(id, 0.7)]
+    const refreshWorkerLoras = vi.fn(async () => [{ id, name: 'New', sizeBytes: 1, registered: true }])
+    const { api, sent } = mount([scene({ adapters })], { remoteHost: worker(), workerAdapters: entries, refreshWorkerLoras })
+    expect(await api().generate('scene')).toMatchObject({ queued: true })
+    expect(refreshWorkerLoras).toHaveBeenCalledTimes(1)
+    expect(sent).toEqual([expect.objectContaining({ hostId: 'h1', adapters })])
+  })
+
+  it('distinguishes a fresh empty Worker list from a failed lookup', async () => {
+    const start = scene({ adapters: [{ id: 'new.safetensors', strength: 1 }] })
+    const refreshWorkerLoras = vi.fn<WorkerLoras['refresh']>().mockResolvedValueOnce([]).mockResolvedValueOnce(null)
+    const { api, sent, board } = mount([start], { remoteHost: worker(), workerAdapters: [], refreshWorkerLoras })
+    expect(await api().generate()).toEqual({
+      queued: false,
+      error: '「render-box」上没有登记 LoRA 「new.safetensors」，请移除或在 LoRA 列表里登记',
+    })
+    expect(board.current).toHaveLength(1)
+    expect(sent).toHaveLength(0)
+    expect(await api().generate()).toMatchObject({ queued: true })
+    expect(refreshWorkerLoras).toHaveBeenCalledTimes(2)
+  })
+
   it('refuses a LoRA the Worker has not registered, naming the host', async () => {
     const start = scene({ adapters: [{ id: 'old.safetensors', strength: 1 }] })
-    const { api, sent } = mount([start], { catalog: nothingHere(), remoteHost: worker(), workerAdapters: entries })
+    const refreshWorkerLoras = vi.fn(async () => [{ id: 'old.safetensors', name: 'Old', sizeBytes: 1, registered: false }])
+    const { api, sent } = mount([start], { catalog: nothingHere(), remoteHost: worker(), workerAdapters: entries, refreshWorkerLoras })
     expect(await api().generate('scene')).toEqual({
       queued: false,
       error: '「render-box」上没有登记 LoRA 「Old」，请移除或在 LoRA 列表里登记',
     })
+    expect(refreshWorkerLoras).toHaveBeenCalledTimes(1)
     expect(sent).toHaveLength(0)
   })
 

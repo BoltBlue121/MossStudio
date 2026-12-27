@@ -8,6 +8,7 @@ export interface WorkerLoras {
   items: WorkerLoraItem[] | null
   loading: boolean
   error: string | null
+  refresh: () => Promise<WorkerLoraItem[] | null>
   reload: () => void
 }
 
@@ -16,30 +17,40 @@ export function useWorkerLoras(hostId: string | null): WorkerLoras {
   const [items, setItems] = useState<WorkerLoraItem[] | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [round, setRound] = useState(0)
-  const seq = useRef(0)
+  const latest = useRef<symbol | null>(null)
 
-  useEffect(() => {
-    const request = ++seq.current
-    setItems(null)
+  const refresh = useCallback(async (): Promise<WorkerLoraItem[] | null> => {
+    const request = Symbol()
+    latest.current = request
     setError(null)
     if (!hostId) {
       setLoading(false)
-      return
+      return null
     }
     setLoading(true)
-    call<unknown>(Ipc.remoteWorkerLoras, { hostId })
-      .then((value) => {
-        if (request === seq.current) setItems(parseWorkerLoras(value))
-      })
-      .catch((reason: unknown) => {
-        if (request === seq.current) setError(reason instanceof Error ? reason.message : String(reason))
-      })
-      .finally(() => {
-        if (request === seq.current) setLoading(false)
-      })
-  }, [hostId, round])
+    try {
+      const fresh = parseWorkerLoras(await call<unknown>(Ipc.remoteWorkerLoras, { hostId }))
+      if (request !== latest.current) return null
+      setItems(fresh)
+      return fresh
+    } catch (reason) {
+      if (request === latest.current) {
+        setItems(null)
+        setError(reason instanceof Error ? reason.message : String(reason))
+      }
+      return null
+    } finally {
+      if (request === latest.current) setLoading(false)
+    }
+  }, [hostId])
 
-  const reload = useCallback(() => setRound((value) => value + 1), [])
-  return { items, loading, error, reload }
+  const reload = useCallback(() => void refresh(), [refresh])
+  useEffect(() => {
+    setItems(null)
+    reload()
+    return () => {
+      latest.current = null
+    }
+  }, [reload])
+  return { items, loading, error, refresh, reload }
 }

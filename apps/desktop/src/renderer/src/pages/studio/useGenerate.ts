@@ -19,11 +19,11 @@ import type { RemoteWorkerModelInventory } from '@shared/remoteWorker'
 import { isBundleInRemoteInventory, isWorkerRun, resolveBundle, type RemoteModelInventoryView } from './readiness'
 import {
   isWorkerDaemonHost,
-  missingWorkerAdapters,
+  workerLoraProblem,
   resolveWorkerBundle,
   workerModelOrder,
   workerModelsUnread,
-  type WorkerAdapterEntry,
+  type WorkerLoraCheck,
   type WorkerModelPick,
 } from './remoteWorkerLoras'
 import { generatedSnapshot, generationCanvas, nodeBlockers, styleLoraNote, withUpscaleSize } from './nodes'
@@ -104,8 +104,8 @@ export function useGenerate(options: {
   workerModels?: RemoteWorkerModelInventory | null
   /** The model last picked on the picked Worker host; the 画面 keeps a model of this computer's library. */
   workerModelPick?: WorkerModelPick | null
-  /** The LoRA the picked Worker host has; null or absent while unknown (never reported missing then). */
-  workerAdapters?: readonly WorkerAdapterEntry[] | null
+  workerAdapters?: WorkerLoraCheck['workerAdapters']
+  refreshWorkerLoras?: WorkerLoraCheck['refreshWorkerLoras']
   /** Registered control adapters (a canvas's control adapter id resolves to its file). */
   controlAdapters?: readonly ControlAdapterEntry[]
   controlAdaptersLoaded?: boolean
@@ -172,15 +172,7 @@ export function useGenerate(options: {
       const fromStyles = styleLoraNote(source, canvases)
       if (remoteHost && !worker && adapters.length)
         return { error: `在其他电脑上运行时暂不支持 LoRA，请移除 LoRA 或改回这台电脑${fromStyles}` }
-      if (workerHost) {
-        // Checked against the Worker's own list; unknown is left to the Worker when the job starts.
-        const entries = latest.current.workerAdapters
-        const absent = missingWorkerAdapters(adapters, entries)
-        if (absent.length) {
-          const names = absent.map((item) => `「${entries?.find((entry) => entry.id === item.id)?.name ?? item.path ?? item.id}」`)
-          return { error: `「${workerHost.name}」上没有登记 LoRA ${names.join('')}，请移除或在 LoRA 列表里登记${fromStyles}` }
-        }
-      } else {
+      if (!workerHost) {
         const missing = adapterStatuses(adapters, catalog?.adapters).filter((item) => !item.installed)
         if (missing.length)
           return { error: `LoRA ${missing.map((item) => `「${item.name}」`).join('')}找不到了，请移除或到模型库重新安装${fromStyles}` }
@@ -265,6 +257,15 @@ export function useGenerate(options: {
       let submitHttpStatus: number | undefined
       let submitTimedOut = false
       try {
+        // A queued run belongs to its original host. Never check it against another host's inventory.
+        if (isWorkerDaemonHost(remoteHost) && remoteHost.id === latest.current.remoteHost?.id && run.adapters.length) {
+          const problem = await workerLoraProblem(remoteHost.name, run.adapters, latest.current)
+          if (!present()) return { queued: false, error: '已取消' }
+          if (problem) {
+            drop()
+            return fail(problem + styleLoraNote(source, canvases))
+          }
+        }
         // Pictures and sampling choices are checked against the engine this run goes to.
         const worker = isWorkerRun(run.bundle, remoteHost)
         const features =

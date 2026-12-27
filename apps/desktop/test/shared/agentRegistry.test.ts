@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { AGENT_TOOL_NAMES, AGENT_TOOLS, resolveToolset, toolByName, toolDefinitions, toolSchema } from '@shared/agent/registry'
 import { TOOL_SCHEMAS } from '@shared/agent/schemas'
 import { schemas } from '@shared/schemas'
+import { STUDIO_ACTION_SCHEMAS, toClosedJsonSchema } from '@shared/capabilities'
+import { MOSS_IMAGE_MAX_PROMPT_LENGTH } from '@shared/mossApi'
 
 interface JsonSchema {
   type?: string
@@ -56,6 +58,52 @@ describe('agent tools', () => {
         for (const key of node.required ?? []) expect(Object.keys(node.properties ?? {}), `${definition.name} ${path}`).toContain(key)
       })
     }
+  })
+
+  it('allows long Studio descriptions without changing the cloud limit', () => {
+    const prompt = 'p'.repeat(12000)
+    expect(MOSS_IMAGE_MAX_PROMPT_LENGTH).toBe(4000)
+    for (const name of ['studio.board.set_prompt', 'studio.runs.generate', 'studio.cards.create', 'studio.cards.create_style'] as const) {
+      const schema = STUDIO_ACTION_SCHEMAS[name]
+      expect(schema.safeParse({ prompt }).success, name).toBe(true)
+      expect(schema.safeParse({ prompt: prompt + 'x' }).success, name).toBe(false)
+    }
+  })
+
+  it('accepts full captions and text on region edits and up to 24 objects per scene', () => {
+    const caption = 'c'.repeat(4000)
+    const text = 't'.repeat(2000)
+    const region = { label: 'object', caption }
+    expect(TOOL_SCHEMAS.studio_add_layer.safeParse(region).success).toBe(true)
+    expect(TOOL_SCHEMAS.studio_add_text_layer.safeParse({ caption, text }).success).toBe(true)
+    expect(TOOL_SCHEMAS.studio_update_layer.safeParse({ index: 1, caption, text }).success).toBe(true)
+    const byId = STUDIO_ACTION_SCHEMAS['studio.regions.update_by_id']
+    expect(byId.safeParse({ layerId: 'a', caption, text }).success).toBe(true)
+    expect(byId.safeParse({ layerId: 'a', caption: caption + 'x' }).success).toBe(false)
+    expect(byId.safeParse({ layerId: 'a', text: text + 'x' }).success).toBe(false)
+    const scene = {
+      title: 'scene',
+      prompt: 'p'.repeat(12000),
+      texts: [{ caption, text }],
+      regions: Array.from({ length: 24 }, () => region),
+    }
+    expect(TOOL_SCHEMAS.studio_create_scenes.safeParse({ scenes: [scene] }).success).toBe(true)
+    scene.regions.push(region)
+    expect(TOOL_SCHEMAS.studio_create_scenes.safeParse({ scenes: [scene] }).success).toBe(false)
+  })
+
+  it('publishes a closed prompt patch and validates negative-only edits', () => {
+    const schema = STUDIO_ACTION_SCHEMAS['studio.board.set_prompt']
+    expect(toClosedJsonSchema(schema)).toMatchObject({
+      type: 'object',
+      additionalProperties: false,
+      minProperties: 1,
+      properties: { prompt: { maxLength: 12000 }, negative: { maxLength: 8000 } },
+    })
+    expect(schema.parse({ negative: '  ' })).toEqual({ negative: '' })
+    expect(schema.safeParse({}).success).toBe(false)
+    expect(schema.safeParse({ negative: 'n'.repeat(8001) }).success).toBe(false)
+    expect(schema.safeParse({ prompt: 'x', extra: true }).success).toBe(false)
   })
 
   it('advertises sampler limits the jobStart IPC schema accepts', () => {

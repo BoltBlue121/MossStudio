@@ -5,6 +5,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import type { Page } from 'playwright-core'
+import { workerCanvasAdapter } from '@shared/remoteWorker'
 import { useApp, type E2eApp } from '../support/app'
 import { openCollab, openLoraRows, seedLoraBoard } from '../support/board'
 
@@ -363,6 +364,23 @@ describe('Worker 远程主机 on', () => {
       for (const call of held) await call.release()
     })
     await expect.poll(() => app.calls('http:POST /api/engine-jobs')).toMatchObject([{ hostId: 'worker-1', sampling: { sampler: 'euler' } }])
+  })
+
+  it('rechecks a LoRA registered outside Studio before submitting a Worker job', async () => {
+    const page = await app.open({ scenario: 'workerHost', route: '/studio', defer: true })
+    await seedLoraBoard(page, { workerHost: true })
+    const adapter = workerCanvasAdapter('styles/wash.safetensors', 1)
+    await page.evaluate((item) => {
+      window.__mock.state.projects[0]!.canvases[0]!.adapters = [item]
+    }, adapter)
+    await app.start()
+    await expect.poll(() => app.calls('remote-worker:loras')).toHaveLength(1)
+    await page.evaluate(() => {
+      window.__mock.state.agents.workerLoras[1]!.registered = true
+    })
+    await page.locator('[data-studio-generate]').click()
+    await expect.poll(() => app.calls('http:POST /api/engine-jobs')).toMatchObject([{ hostId: 'worker-1', adapters: [adapter] }])
+    expect(await app.calls('remote-worker:loras')).toHaveLength(2)
   })
 
   it('the LoRA picker lists the Worker’s own LoRA when it is the 运行位置', async () => {

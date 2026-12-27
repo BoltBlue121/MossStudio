@@ -139,7 +139,7 @@ export function qualityLabel(steps: number): string {
   return `${id === 'custom' ? '自定义' : qualityPreset(id).label} · ${steps} 步`
 }
 
-/** Nearest preset, for values that arrive from outside the panel (e.g. the assistant). */
+/** Nearest preset by distance, with ties going to the lower step count. */
 export function nearestQuality(steps: number): QualityId {
   let best = QUALITY_PRESETS[0]
   for (const preset of QUALITY_PRESETS) {
@@ -176,6 +176,14 @@ export function samplingForBundle(
     return { steps: standard.steps, cfg: standard.cfg }
   }
   return { steps: current.steps, cfg: current.cfg }
+}
+
+/** Tool edits preserve custom guidance until the denoise profile changes. */
+export function samplingForSteps(current: { steps: number; cfg: number }, raw: number, cfg?: number): { steps: number; cfg: number } {
+  const steps = Math.min(STEPS_MAX, Math.max(STEPS_MIN, Math.round(raw)))
+  const profile = profileFor(steps)
+  const fallback = profile === profileFor(current.steps) ? current.cfg : qualityPreset(profile === 'dmd8' ? 'fast' : DEFAULT_QUALITY).cfg
+  return { steps, cfg: cfg ?? fallback }
 }
 
 /** Seeds are stored as non-negative 31-bit integers (the project schema requires int). */

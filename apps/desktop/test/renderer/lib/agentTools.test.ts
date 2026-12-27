@@ -13,7 +13,7 @@ import {
   type StudioToolApi,
 } from '@renderer/lib/agentTools'
 import { addRegion } from '@renderer/pages/studio/canvases'
-import { compileCanvasPrompt } from '@renderer/pages/studio/prompt'
+import { compileCanvasPrompt, withPrompts } from '@renderer/pages/studio/prompt'
 import { createMockBackend } from '../../mocks/backend'
 import { flush } from '../../helpers/renderer'
 import { canvas } from '../studio/fixtures'
@@ -27,7 +27,7 @@ function api(patch: Partial<StudioToolApi> = {}): StudioToolApi {
     state: () => ({ hasSelection: true, editable: true }),
     readContext: vi.fn(() => ({ prompt: 'p' })),
     snapshot: vi.fn(() => snapshot()),
-    setPrompt: vi.fn((prompt: string) => ({ written: prompt.length })),
+    setPrompt: vi.fn((prompt?: string) => ({ written: prompt?.length ?? 0 })),
     setSampler: vi.fn((values) => ({ applied: values })),
     addLayer: vi.fn(() => ({ added: 'layer-1', bbox: [0, 0, 1, 1] as [number, number, number, number], index: 1 })),
     addTextLayer: vi.fn(() => ({ added: 'layer-2', bbox: [0, 0, 1, 1] as [number, number, number, number], index: 2 })),
@@ -79,6 +79,29 @@ describe('lib/agentTools executeStudioTool', () => {
       expect(parse(failed.content).error).toMatch(/参数不对：prompt/)
     }
     expect(tools.setPrompt).toHaveBeenCalledTimes(1)
+  })
+
+  it('sets and clears the negative prompt independently of the description', async () => {
+    let item = canvas({ prompt: 'original', negative: 'old' })
+    registerStudioTools(
+      api({
+        setPrompt: (prompt, negative) => {
+          item = withPrompts(item, prompt, negative)
+          return { written: prompt?.length ?? 0 }
+        },
+      }),
+    )
+    const result = await run('studio_set_prompt', { negative: '  blur  ' })
+    expect(result.ok).toBe(true)
+    expect(parse(result.content).summary).toBe('反向提示词改为「blur」')
+    expect(item).toMatchObject({ prompt: 'original', negative: 'blur' })
+    expect((await run('studio_set_prompt', { prompt: 'new' })).ok).toBe(true)
+    expect(item).toMatchObject({ prompt: 'new', summary: { caption: 'new' }, negative: 'blur' })
+    expect((await run('studio_set_prompt', { prompt: 'updated', negative: 'fog' })).ok).toBe(true)
+    expect(item).toMatchObject({ prompt: 'updated', negative: 'fog' })
+    const cleared = await run('studio_set_prompt', { negative: '' })
+    expect(parse(cleared.content).summary).toBe('清空反向提示词')
+    expect(item).toMatchObject({ prompt: 'updated', negative: '' })
   })
 
   it('passes only the sampler fields that were given, and refuses a bad type', async () => {
@@ -417,9 +440,9 @@ describe('undo steps of a turn', () => {
         }
       },
       // The write happens inside the step, not before or after it.
-      setPrompt: vi.fn((prompt: string) => {
+      setPrompt: vi.fn((prompt?: string) => {
         expect(inside).toBe(true)
-        return { written: prompt.length }
+        return { written: prompt?.length ?? 0 }
       }),
     })
     registerStudioTools(tools)

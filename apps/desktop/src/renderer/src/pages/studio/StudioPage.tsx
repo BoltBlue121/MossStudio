@@ -33,7 +33,7 @@ import {
   settingsFrom,
   type RegionInput,
 } from './canvases'
-import { clampDimension, isSeedLocked, nearestQuality, qualityPreset, samplingForBundle, SEED_MAX } from './defaults'
+import { clampDimension, isSeedLocked, samplingForSteps, samplingForBundle, SEED_MAX } from './defaults'
 import { ImageEditDialog } from './ImageEditDialog'
 import { InspectorPanel } from './InspectorPanel'
 import type { InputsWiring } from './InputsSection'
@@ -41,7 +41,7 @@ import { ACTIVE_JOB_STATES } from './jobStatus'
 import { OutputViewer } from './OutputViewer'
 import { ParamsPanel } from './ParamsPanel'
 import { ProjectSwitcher } from './ProjectSwitcher'
-import { canvasDescription, compileCanvasPrompt, withDescription } from './prompt'
+import { canvasDescription, compileCanvasPrompt, withDescription, withPrompts } from './prompt'
 import type { BoardTool } from './RegionLayer'
 import { StudioPanels } from './StudioPanels'
 import { GbcPanel } from './GbcPanel'
@@ -532,6 +532,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
   )
   const cliGpus = useMemo(() => cliGpuUuids(engineReadiness), [engineReadiness])
   const loraProfiles = useLoraProfiles()
+  // The picker cache cannot disable generation: submission rechecks misses against the Worker.
   const derived = deriveReadiness({
     canvas: generating,
     catalog: effectiveCatalog,
@@ -550,7 +551,6 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
     features: boardFeatures,
     gpus,
     cliGpus,
-    workerAdapters,
     loraProfiles,
     promptAdapters: selected ? adaptersWithStyles(selected, project.canvases) : undefined,
   })
@@ -587,6 +587,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
     workerModels: workerHost ? workerModels.inventory : null,
     workerModelPick,
     workerAdapters,
+    refreshWorkerLoras: workerLoras.refresh,
     controlAdapters,
     controlAdaptersLoaded,
     notify: toast.push,
@@ -1020,6 +1021,8 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
     update,
     remoteHost,
     remoteBundleInstalled,
+    workerAdapters,
+    refreshWorkerLoras: workerLoras.refresh,
     boardFeatures,
     controlAdapters,
     controlAdaptersLoaded,
@@ -1112,7 +1115,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
           })),
           selected: canvas ? viewOf(canvas) : null,
           notes:
-            'prompt is the overall description; the final prompt is compiled from it plus the visible regions. bbox is [x1,y1,x2,y2] in canvas pixels; the tools take normalised 0-1 x/y/w/h. steps snap to 8 (fast), 20 (standard) or 50 (fine). A text region needs both strings: caption is the lettering style, text is exactly what is rendered.',
+            'prompt is the overall description; the final prompt is compiled from it plus the visible regions. bbox is [x1,y1,x2,y2] in canvas pixels; the tools take normalised 0-1 x/y/w/h. steps are exact (1-100); 1-8 use DMD. A text region needs both strings: caption is the lettering style, text is exactly what is rendered.',
         }
       },
       readCanvas: (id) => {
@@ -1150,12 +1153,13 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
           },
         }
       },
-      setPrompt: (value) => {
-        // A 风格's description is written the same way.
+      setPrompt: (value, negative) => {
+        // A 风格's description is written the same way; it has no negative prompt.
         const selectedStyle = current()
+        if (selectedStyle?.kind === 'style' && negative !== undefined) throw new Error('选中的是风格，只能改它的描述')
         const canvas = selectedStyle?.kind === 'style' ? selectedStyle : editable()
-        live.current.project.updateCanvas(canvas.id, (item) => withDescription(item, value))
-        return { written: value.length }
+        live.current.project.updateCanvas(canvas.id, (item) => withPrompts(item, value, negative))
+        return { written: (value?.length ?? 0) + (negative?.length ?? 0) }
       },
       setSampler: (patch) => {
         const canvas = editable()
@@ -1174,11 +1178,9 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
             clampDimension(patch.height ?? next.height, next.height),
           )
         }
-        if (patch.steps !== undefined) {
-          const preset = qualityPreset(nearestQuality(patch.steps))
-          next = { ...next, steps: preset.steps, cfg: patch.cfg === undefined ? preset.cfg : next.cfg }
-        }
-        if (patch.cfg !== undefined) next = { ...next, cfg: Math.min(20, Math.max(0, patch.cfg)) }
+        const cfg = patch.cfg === undefined ? undefined : Math.min(20, Math.max(0, patch.cfg))
+        if (patch.steps !== undefined) next = { ...next, ...samplingForSteps(next, patch.steps, cfg) }
+        else if (cfg !== undefined) next = { ...next, cfg }
         if (patch.seed !== undefined) next = { ...next, seed: Math.min(SEED_MAX, Math.max(0, Math.round(patch.seed))), seedLocked: true }
         live.current.project.updateCanvas(canvas.id, () => next)
         return { width: next.width, height: next.height, steps: next.steps, cfg: next.cfg, seed: isSeedLocked(next) ? next.seed : 'random' }

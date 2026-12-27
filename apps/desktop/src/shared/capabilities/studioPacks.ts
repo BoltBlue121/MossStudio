@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import { ADAPTERS_PER_CANVAS_MAX, ADAPTER_STRENGTH_MAX, ADAPTER_STRENGTH_MIN } from '../adapters'
-import { TOOL_SCHEMAS, type ToolName } from '../agent/schemas'
+import { negativePrompt, TOOL_SCHEMAS, type ToolName } from '../agent/schemas'
+import { summarizePrompts } from '../agent/registry'
+import { STUDIO_PROMPT_MAX } from '../studioLimits'
 import { createCapabilityRegistry, type CapabilityRegistry } from './registry'
 import { CAPABILITY_PROTOCOL_VERSION, type BuiltinCapabilityPack } from './protocol'
 
@@ -52,7 +54,8 @@ export const STUDIO_ACTION_SCHEMAS = {
   'studio.board.create_scenes': TOOL_SCHEMAS.studio_create_scenes,
   'studio.cards.create': z.strictObject({
     title: z.string().trim().min(1).max(60).optional().describe('Optional title for the new layout canvas.'),
-    prompt: z.string().trim().max(4000).optional().describe('Optional initial English description.'),
+    prompt: z.string().trim().max(STUDIO_PROMPT_MAX).optional().describe('Optional initial English description.'),
+    negative: negativePrompt,
     width: z.number().int().min(256).max(2048).optional().describe('Canvas width in pixels, snapped to 16 px.'),
     height: z.number().int().min(256).max(2048).optional().describe('Canvas height in pixels, snapped to 16 px.'),
     modelBundleId: z.string().trim().min(1).max(160).optional().describe('Optional model bundle id to bind to the new canvas.'),
@@ -64,7 +67,7 @@ export const STUDIO_ACTION_SCHEMAS = {
   }),
   'studio.cards.create_style': z.strictObject({
     title: z.string().trim().min(1).max(60).optional().describe('Optional style card title.'),
-    prompt: z.string().trim().max(4000).optional().describe('Shared English style description.'),
+    prompt: z.string().trim().max(STUDIO_PROMPT_MAX).optional().describe('Shared English style description.'),
     adapters: z.array(adapterSchema).max(ADAPTERS_PER_CANVAS_MAX).optional().describe('Shared LoRA adapters applied to linked canvases.'),
     select: z.boolean().optional().describe('True to select the new style card (default false).'),
   }),
@@ -101,8 +104,8 @@ export const STUDIO_ACTION_SCHEMAS = {
   'studio.regions.update_by_id': z.strictObject({
     canvasId: optionalCanvasId,
     layerId: z.string().trim().min(1).max(120).describe('Stable region id reported by studio_read_context / studio_read_canvas.'),
-    caption: z.string().trim().min(1).max(600).optional().describe('New English description of the region.'),
-    text: z.string().trim().max(400).optional().describe('New rendered characters on a text region.'),
+    caption: TOOL_SCHEMAS.studio_update_layer.shape.caption,
+    text: TOOL_SCHEMAS.studio_update_layer.shape.text,
     bbox: boxSchema.optional().describe('New normalised position and size.'),
     visible: z.boolean().optional().describe('False hides the region from generation.'),
     opacity: z.number().min(0.1).max(1).optional().describe('Region opacity, 0.1-1.'),
@@ -421,8 +424,7 @@ export const STUDIO_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
         legacyAlias: 'studio_set_prompt',
         legacyPack: 'canvas.write',
         title: '改写描述',
-        description:
-          'Replace the description of the selected Canvas. Plain English descriptive prose (one or more paragraphs). Writes immediately and is visible to the user.',
+        description: 'Write the selected Canvas description in English, its negative prompt, or both. Omitted fields stay unchanged.',
         inputSchema: STUDIO_ACTION_SCHEMAS['studio.board.set_prompt'],
         target: 'renderer',
         scope: 'project',
@@ -431,7 +433,7 @@ export const STUDIO_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
         policyFloor: 'auto',
         requires: ['editable-or-style'],
         headless: 'requires-ui',
-        summarize: (args) => `描述改为「${short(text(args.prompt))}」`,
+        summarize: summarizePrompts,
       },
       {
         id: 'studio.board.create_scenes',
@@ -459,7 +461,7 @@ export const STUDIO_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
       {
         id: 'studio.cards.create',
         title: '新建画面',
-        description: 'Create one new editable layout Canvas in a free board spot with optional title, English description, size and model.',
+        description: 'Create an editable layout Canvas with optional title, English description, negative prompt, size and model.',
         inputSchema: STUDIO_ACTION_SCHEMAS['studio.cards.create'],
         target: 'renderer',
         scope: 'project',
@@ -718,7 +720,7 @@ export const STUDIO_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
         legacyPack: 'canvas.write',
         title: '调整参数',
         description:
-          'Update sampler values on the selected Canvas. Pass only the fields you want to change; steps snap to the nearest quality preset (8, 20 or 50) and take its CFG unless cfg is given.',
+          'Update sampler values on the selected Canvas. Steps are exact (1-100). Omitted CFG resets only when switching between DMD and base.',
         inputSchema: STUDIO_ACTION_SCHEMAS['studio.sampling.set'],
         target: 'renderer',
         scope: 'project',
@@ -793,7 +795,7 @@ export const STUDIO_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
         audience: ['tools', 'resources'],
         markdown: [
           '## Models and Sampling',
-          '- Report the actual values returned by `studio_set_sampler`: steps snap to 8, 20 or 50 and dimensions align to 16 px.',
+          '- Report the actual values returned by `studio_set_sampler`: steps are exact (1-100) and dimensions align to 16 px.',
           '- Never edit size or sampling while a canvas has an active generation job.',
         ].join('\n'),
       },
