@@ -6,6 +6,8 @@ import { Ipc } from '@shared/channels'
 import type { Catalog, ManagedHost, ProjectCanvas } from '@shared/types'
 import { workerCanvasAdapter, type RemoteWorkerModelInventory } from '@shared/remoteWorker'
 import { workerAdapterEntries, type WorkerAdapterEntry, type WorkerModelPick } from '@renderer/pages/studio/remoteWorkerLoras'
+import { createRendererCapabilityHost } from '@renderer/lib/capabilities'
+import { registerStudioCapabilities, type StudioCapabilityDeps } from '@renderer/pages/studio/studioCapabilities'
 import { catalogFixture, createMockBackend, SFT_BUNDLE_IDS } from '@test/mocks/backend'
 import { SUBMIT_TIMEOUT_MS, useGenerate } from '@renderer/pages/studio/useGenerate'
 import { dropRun, queuedRunsOf, runsOf } from '@renderer/pages/studio/runs'
@@ -46,6 +48,7 @@ function mount(
     /** What the Worker daemon lists; an older daemon's answer unless given. */
     workerModels?: RemoteWorkerModelInventory | null
     workerModelPick?: WorkerModelPick | null
+    getWorkerModelPick?: () => WorkerModelPick | null
   } = {},
 ) {
   const backend = createMockBackend('ready')
@@ -94,6 +97,7 @@ function mount(
       workerAdapters: options.workerAdapters,
       workerModels: options.workerModels === undefined ? { models: [], components: [], unsupported: true } : options.workerModels,
       workerModelPick: options.workerModelPick,
+      getWorkerModelPick: options.getWorkerModelPick,
       notify,
     })
     return null
@@ -364,10 +368,21 @@ describe('studio/useGenerate on a Worker host', () => {
     expect(sent[0]).toMatchObject({ modelBinding: { bundleId: 'sft-int8' } })
   })
 
-  it('waits until the Worker’s model list is read rather than run its default model', async () => {
-    const { api, sent } = mount([scene()], { remoteHost: worker(), workerModels: null })
-    expect(await api().generate('scene')).toEqual({ queued: false, error: '还没有读到「render-box」上的模型，请稍后再试' })
-    expect(sent).toHaveLength(0)
+  it('waits until the Worker’s model list is read and blocks supported Workers with zero installed models', async () => {
+    const unread = mount([scene()], { remoteHost: worker(), workerModels: null })
+    expect(await unread.api().generate('scene')).toEqual({ queued: false, error: '还没有读到「render-box」上的模型，请稍后再试' })
+    expect(unread.sent).toHaveLength(0)
+
+    for (const empty of [
+      { models: [], components: [] },
+      { models: [{ id: 'gone', name: 'Gone', installed: false }], components: [] },
+    ] as RemoteWorkerModelInventory[]) {
+      act(() => root?.unmount())
+      uninstall?.()
+      const blocked = mount([scene()], { remoteHost: worker(), workerModels: empty })
+      expect(await blocked.api().generate('scene')).toEqual({ queued: false, error: '「render-box」上还没有检测到可用模型' })
+      expect(blocked.sent).toHaveLength(0)
+    }
   })
 
   it('treats a LoRA at strength 0 as off on this computer: not required, not sent', async () => {
@@ -389,5 +404,103 @@ describe('studio/useGenerate on a Worker host', () => {
     uninstall?.()
     const sshRun = mount([scene()], { remoteHost: ssh })
     expect((await sshRun.api().generate('scene')).error).toBe('「render-box」还没有设置模型位置，请到 设置 › 设备与引擎 填写')
+  })
+
+  it('switches Worker models via MCP set_model and immediately submits matching modelBinding without a React re-render', async () => {
+    const workerHost = worker({ id: 'colab-t4', name: 'Colab T4' })
+    const multiInventory: RemoteWorkerModelInventory = {
+      defaultModelId: 'moss-base',
+      models: [
+        { id: 'moss-base', name: 'MOSS Base', catalogBundleId: 'moss-base', installed: true },
+        { id: 'worker-file:mossyume_v02', name: 'MossYume v0.2', installed: true },
+      ],
+      components: [],
+    }
+    let livePick: WorkerModelPick | null = null
+    const catalog = catalogFixture({ installed: SFT_BUNDLE_IDS })
+    const { api, board, sent } = mount([scene({ modelBundleId: 'moss-sft' })], {
+      catalog,
+      remoteHost: workerHost,
+      workerModels: multiInventory,
+      getWorkerModelPick: () => livePick,
+    })
+
+    const capHost = createRendererCapabilityHost()
+    const capDeps: StudioCapabilityDeps = {
+      project: {
+        projectId: 'project-1',
+        projectName: '测试',
+        canvasesRef: board,
+        selectedRef: { current: 'scene' },
+        setCanvases: (next) => {
+          board.current = typeof next === 'function' ? next(board.current) : next
+        },
+        updateCanvas: (id, patch) => {
+          board.current = board.current.map((item) =>
+            item.id === id ? (typeof patch === 'function' ? patch(item) : { ...item, ...patch }) : item,
+          )
+        },
+        select: () => undefined,
+        removeCanvas: () => 0,
+      },
+      cancelJob: vi.fn(async () => undefined),
+      catalog,
+      preferredBundleId: null,
+      engineReadiness: null,
+      settings: null,
+      update: null,
+      remoteHost: workerHost,
+      workerModels: multiInventory,
+      getWorkerModelPick: () => livePick,
+      selectWorkerModelPick: (_hostId, next) => {
+        livePick = next
+      },
+      boardFeatures: null,
+      controlAdapters: [],
+      controlAdaptersLoaded: true,
+      gpuInventory: null,
+      jobs: [],
+      problems: () => [],
+    }
+    const dispose = registerStudioCapabilities(() => capDeps, capHost)
+    try {
+      // 1) Select custom Worker model -> diagnose -> generate immediately (no re-render).
+      const pickYume = await capHost.execute({
+        id: 'c1',
+        name: 'studio.sampling.set_model',
+        arguments: JSON.stringify({ modelBundleId: 'worker-file:mossyume_v02' }),
+      })
+      expect(pickYume.ok).toBe(true)
+      const diagYume = JSON.parse((await capHost.execute({ id: 'c2', name: 'studio.board.diagnose', arguments: '{}' })).content) as {
+        ready: boolean
+        bundleId: string
+        hostId: string
+      }
+      expect(diagYume).toMatchObject({ ready: true, hostId: 'colab-t4', bundleId: 'worker-file:mossyume_v02' })
+      expect(await api().generate('scene')).toMatchObject({ queued: true })
+
+      // 2) Switch back to moss-base -> diagnose -> generate immediately.
+      const pickBase = await capHost.execute({
+        id: 'c3',
+        name: 'studio.sampling.set_model',
+        arguments: JSON.stringify({ modelBundleId: 'moss-base' }),
+      })
+      expect(pickBase.ok).toBe(true)
+      const diagBase = JSON.parse((await capHost.execute({ id: 'c4', name: 'studio.board.diagnose', arguments: '{}' })).content) as {
+        ready: boolean
+        bundleId: string
+        hostId: string
+      }
+      expect(diagBase).toMatchObject({ ready: true, hostId: 'colab-t4', bundleId: 'moss-base' })
+      expect(await api().generate('scene')).toMatchObject({ queued: true })
+
+      expect(sent).toHaveLength(2)
+      expect(sent[0]).toMatchObject({ hostId: 'colab-t4', modelBinding: { bundleId: 'worker-file:mossyume_v02' } })
+      expect(sent[1]).toMatchObject({ hostId: 'colab-t4', modelBinding: { bundleId: 'moss-base' } })
+      // The project canvas never persists a worker-file:* id.
+      expect(board.current.find((item) => item.id === 'scene')?.modelBundleId).toBe('moss-sft')
+    } finally {
+      dispose()
+    }
   })
 })

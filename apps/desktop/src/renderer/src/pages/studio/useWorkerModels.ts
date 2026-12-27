@@ -18,56 +18,71 @@ export interface WorkerModelsState {
  * capabilities answers `{ unsupported: true, models: [], components: [] }`.
  */
 export function useWorkerModels(hostId: string | null): WorkerModelsState {
-  const [inventory, setInventory] = useState<RemoteWorkerModelInventory | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [trigger, setTrigger] = useState<{ round: number; rescan: boolean }>({ round: 0, rescan: false })
+  const [answer, setAnswer] = useState<{ hostId: string; inventory: RemoteWorkerModelInventory | null; error: string | null } | null>(null)
+  const [loadingHost, setLoadingHost] = useState<string | null>(null)
+  const [trigger, setTrigger] = useState<{ round: number; rescanHostId: string | null }>({ round: 0, rescanHostId: null })
   const seq = useRef(0)
-  const lastHost = useRef<string | null>(null)
 
-  const reload = useCallback((rescan = false) => {
-    setTrigger((prev) => ({ round: prev.round + 1, rescan }))
-  }, [])
+  const reload = useCallback(
+    (rescan = false) => {
+      setTrigger((prev) => ({ round: prev.round + 1, rescanHostId: rescan ? hostId : null }))
+    },
+    [hostId],
+  )
 
   useEffect(() => {
     const request = ++seq.current
-    const hostChanged = lastHost.current !== hostId
-    lastHost.current = hostId
-    setError(null)
     if (!hostId) {
-      setInventory(null)
-      setLoading(false)
+      setAnswer(null)
+      setLoadingHost(null)
       return
     }
-    if (hostChanged) setInventory(null)
-    setLoading(true)
-    call<RemoteWorkerModelInventory>(Ipc.remoteWorkerModels, { hostId, rescan: trigger.rescan })
+    const rescan = trigger.rescanHostId === hostId
+    setLoadingHost(hostId)
+    call<RemoteWorkerModelInventory>(Ipc.remoteWorkerModels, { hostId, rescan })
       .then((value) => {
-        if (request === seq.current && value && Array.isArray(value.models)) {
-          setInventory(value)
+        if (request === seq.current) {
+          setAnswer(
+            value && Array.isArray(value.models)
+              ? { hostId, inventory: value, error: null }
+              : { hostId, inventory: null, error: '远端返回了无法识别的模型列表' },
+          )
         }
       })
       .catch((reason: unknown) => {
         if (request === seq.current) {
-          setInventory(null)
-          setError(reason instanceof Error ? reason.message : String(reason))
+          setAnswer({ hostId, inventory: null, error: reason instanceof Error ? reason.message : String(reason) })
         }
       })
       .finally(() => {
-        if (request === seq.current) setLoading(false)
+        if (request === seq.current) setLoadingHost((current) => (current === hostId ? null : current))
       })
   }, [hostId, trigger])
 
   useEffect(() => {
     if (!hostId) return
-    const refresh = (): void => setTrigger((prev) => ({ round: prev.round + 1, rescan: false }))
-    const stopModels = onEvent(Events.modelsChanged, refresh)
-    const stopHosts = onEvent(Events.hostsChanged, refresh)
+    const onModels = (payload: unknown): void => {
+      const target = (payload as { hostId?: string } | null)?.hostId
+      if (!target || target === hostId) setTrigger((prev) => ({ round: prev.round + 1, rescanHostId: null }))
+    }
+    const onHosts = (payload: unknown): void => {
+      const target = (payload as { id?: string } | null)?.id
+      if (!target || target === hostId) setTrigger((prev) => ({ round: prev.round + 1, rescanHostId: null }))
+    }
+    const stopModels = onEvent(Events.modelsChanged, onModels)
+    const stopHosts = onEvent(Events.hostsChanged, onHosts)
     return () => {
       stopModels()
       stopHosts()
     }
   }, [hostId])
 
-  return { inventory, loading, error, reload }
+  const matched = hostId !== null && answer?.hostId === hostId
+  const loading = Boolean(hostId && (loadingHost === hostId || !matched))
+  return {
+    inventory: matched ? answer.inventory : null,
+    loading,
+    error: loading ? null : matched ? answer.error : null,
+    reload,
+  }
 }

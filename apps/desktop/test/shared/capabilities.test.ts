@@ -67,14 +67,19 @@ function walkSchema(node: JsonSchemaNode, visit: (current: JsonSchemaNode, path:
 }
 
 describe('shared/capabilities protocol and registry', () => {
-  it('exposes six closed remote host actions in the compact profile with registration approval', () => {
+  it('exposes seven closed remote host actions in the compact profile with registration approval', () => {
     const projected = projectCapabilities(BUILTIN_CAPABILITY_REGISTRY, { profile: 'compact', enabledFlags: { remoteHostsEnabled: true } })
     expect(projectCapabilities(BUILTIN_CAPABILITY_REGISTRY, { profile: 'compact' }).actions.some((a) => a.packId === 'remote.hosts')).toBe(
       false,
     )
     const actions = projected.actions.filter((action) => action.packId === 'remote.hosts')
-    expect(actions).toHaveLength(6)
+    expect(actions).toHaveLength(7)
     for (const action of actions) expect(action.input.additionalProperties).toBe(false)
+    expect(actions.find((action) => action.id === 'remote.hosts.models_list')).toMatchObject({
+      target: 'main',
+      effects: ['read'],
+      policyFloor: 'auto',
+    })
     expect(actions.find((action) => action.id === 'remote.hosts.lora_register')).toMatchObject({
       target: 'main',
       effects: ['write'],
@@ -86,7 +91,13 @@ describe('shared/capabilities protocol and registry', () => {
       effects: ['write'],
       policyFloor: 'approval',
     })
+    const proposalRemote = projectCapabilities(BUILTIN_CAPABILITY_REGISTRY, {
+      profile: 'proposal-only',
+      enabledFlags: { remoteHostsEnabled: true },
+    }).actions.filter((action) => action.packId === 'remote.hosts')
+    expect(proposalRemote.some((action) => action.id === 'remote.hosts.models_list')).toBe(true)
     expect(projected.skill.markdown).toContain('remote.hosts.test')
+    expect(projected.skill.markdown).toContain('remote.hosts.models_list')
   })
 
   it('computes standard SHA-256 digests deterministically in pure TypeScript', () => {

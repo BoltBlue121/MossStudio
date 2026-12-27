@@ -261,26 +261,47 @@ function handoff(
   if (!value || typeof value !== 'object' || Array.isArray(value)) return { ...result, hints: ['Inspect content before continuing.'] }
   const follow: Record<string, string[]> = {
     'studio.projects.import_image': ['studio.wires.connect'],
-    'studio.wires.connect': ['studio.wires.configure_init', 'studio.wires.configure_references'],
     'studio.wires.configure_init': ['studio.board.diagnose'],
+    'studio.wires.configure_control': ['studio.board.diagnose'],
     'studio.wires.configure_references': ['studio.board.diagnose'],
-    'studio.board.diagnose': ['studio.runs.generate'],
-    'studio.runs.generate': ['system.jobs.get'],
-    'library.assets.list': ['library.assets.read_image'],
     'models.catalog.installed': ['system.engine.features'],
     'system.engine.status': ['system.engine.features'],
     'system.engine.features': ['studio.board.diagnose'],
   }
-  const hints = (follow[actionId] ?? [])
-    .filter((name) => allowed.has(name))
-    .map((name) => toMcpToolName(name as Parameters<typeof toMcpToolName>[0]))
+  const failed = !result.ok || value.status === 'error'
+  const proposed = Boolean(value.proposed)
+  let followIds: string[] = []
+  if (!failed && !proposed) {
+    if (actionId === 'studio.board.diagnose') {
+      if (value.ready === true) {
+        followIds = value.selected === false ? ['studio.board.select_canvas'] : ['studio.runs.generate']
+      }
+    } else if (actionId === 'studio.runs.generate') {
+      if (typeof value.jobId === 'string' && value.jobId.length > 0) followIds = ['system.jobs.get']
+    } else if (actionId === 'library.assets.list') {
+      if (Array.isArray(value.items) && value.items.length > 0) followIds = ['library.assets.read_image']
+    } else if (actionId === 'studio.wires.connect') {
+      if (value.role === 'init') followIds = ['studio.wires.configure_init']
+      else if (value.role === 'reference') followIds = ['studio.wires.configure_references']
+      else if (value.role === 'control') followIds = ['studio.wires.configure_control']
+    } else {
+      followIds = follow[actionId] ?? []
+    }
+  }
+  const hints = followIds.filter((name) => allowed.has(name)).map((name) => toMcpToolName(name as Parameters<typeof toMcpToolName>[0]))
   if (actionId === 'bot.agent.status' && result.ok) value.capabilities = capabilities(profile, allowed, profileCounts)
-  if (!result.ok || value.status === 'error') {
+  if (failed) {
     const message = String(value.error ?? value.message ?? 'Tool failed')
     const code = value.code ?? message.match(/^E_[A-Z_]+/)?.[0] ?? 'E_TOOL_FAILED'
     const failure = structuredToolError(String(code), message)
     Object.assign(value, failure)
     hints.push(failure.suggestion)
+  } else if (!proposed && actionId === 'studio.board.diagnose' && value.ready === false) {
+    const blockers = Array.isArray(value.blockers) ? value.blockers : []
+    if (blockers.length > 0) hints.push('Resolve blockers before generating.')
+    else if (value.blocked === true || value.full === true || value.busy === true) {
+      hints.push('Wait for active generation to finish or cancel it before generating.')
+    }
   } else if (actionId.startsWith('bot.agent.')) {
     if (value.status === 'running') {
       value.next = { tool: 'bot__agent__status', args: { taskId: value.taskId }, pollAfterMs: 2000 }

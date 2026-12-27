@@ -90,30 +90,89 @@ export function workerAdapterFor(entry: Pick<WorkerAdapterEntry, 'workerId'>, st
   return workerCanvasAdapter(entry.workerId, strength)
 }
 
-/** Convert real models detected on a Worker daemon into ModelBundle objects for ModelPicker & Studio. */
+/** Convert real installed models detected on a Worker daemon into ModelBundle objects for ModelPicker & Studio. */
 export function workerModelBundles(items: readonly RemoteWorkerModelItem[]): ModelBundle[] {
-  return items.map((item) => ({
-    id: item.id,
-    name: item.name,
-    variant: item.variant,
-    description: item.description ?? '',
-    tier: item.tier === 'high' || item.tier === 'turbo' ? item.tier : undefined,
-    defaults:
-      item.defaults?.steps !== undefined && item.defaults?.cfg !== undefined
-        ? { steps: item.defaults.steps, cfg: item.defaults.cfg }
-        : undefined,
-    certified: Boolean(item.catalogBundleId),
-    components: { dit: item.id, textEncoder: item.id, vae: item.id },
-    support: item.id,
-  }))
+  return items
+    .filter((item) => item.installed !== false)
+    .map((item) => ({
+      id: item.id,
+      name: item.name,
+      variant: item.variant,
+      description: item.description ?? '',
+      tier: item.tier === 'high' || item.tier === 'turbo' ? item.tier : undefined,
+      defaults:
+        item.defaults && (item.defaults.steps !== undefined || item.defaults.cfg !== undefined)
+          ? {
+              ...(item.defaults.steps !== undefined ? { steps: item.defaults.steps } : {}),
+              ...(item.defaults.cfg !== undefined ? { cfg: item.defaults.cfg } : {}),
+            }
+          : undefined,
+      certified: Boolean(item.catalogBundleId),
+      components: { dit: item.id, textEncoder: item.id, vae: item.id },
+      support: item.id,
+    }))
+}
+
+/** Two-pass lookup on a Worker inventory: exact Worker model id first, then an installed catalog bundle alias. */
+export function findWorkerModel(
+  inventory: RemoteWorkerModelInventory | null | undefined,
+  id: string | null | undefined,
+): RemoteWorkerModelItem | undefined {
+  if (!id) return undefined
+  const models = inventory?.models ?? []
+  const exact = models.find((model) => model.id === id)
+  if (exact) return exact.installed === false ? undefined : exact
+  return models.find((model) => model.catalogBundleId === id && model.installed !== false)
+}
+
+/**
+ * Why a run cannot start on a Worker host: either its model inventory has not
+ * been read yet, or a model-aware daemon reported zero installed models.
+ * Legacy daemons (`unsupported: true`) serve their own single default model.
+ */
+export function workerModelsBlocker(hostName: string, inventory: RemoteWorkerModelInventory | null | undefined): string | null {
+  if (!inventory) return workerModelsUnread(hostName)
+  if (inventory.unsupported) return null
+  if (!inventory.models.some((model) => model.installed !== false)) {
+    return `「${hostName}」上还没有检测到可用模型`
+  }
+  return null
+}
+
+export type WorkerModelSelectionResult =
+  { ok: true; item: RemoteWorkerModelItem; bundle: ModelBundle; canvasModelId: string | undefined } | { ok: false; error: string }
+
+/**
+ * Validate and resolve an explicit model choice against a Worker host's model inventory.
+ * Shared by Studio MCP handlers and UI pickers so Worker model rules never drift.
+ */
+export function resolveWorkerModelSelection(
+  host: Pick<ManagedHost, 'name'>,
+  inventory: RemoteWorkerModelInventory | null | undefined,
+  requestedId: string,
+  catalog: Pick<Catalog, 'bundles' | 'models'> | null | undefined,
+  currentCanvasModelId: string | undefined,
+): WorkerModelSelectionResult {
+  if (!inventory) return { ok: false, error: workerModelsUnread(host.name) }
+  if (inventory.unsupported) return { ok: false, error: '当前远端工作节点仅支持默认模型，无法切换模型' }
+  const blocker = workerModelsBlocker(host.name, inventory)
+  if (blocker) return { ok: false, error: blocker }
+  const item = findWorkerModel(inventory, requestedId)
+  if (!item) return { ok: false, error: `「${host.name}」上没有这个可用模型：${requestedId}` }
+  return {
+    ok: true,
+    item,
+    bundle: workerModelBundles([item])[0]!,
+    canvasModelId: canvasModelForWorkerPick(item, catalog, currentCanvasModelId),
+  }
 }
 
 /**
  * Resolve which model to run on a Worker daemon host.
- * Uses the real models detected on the Worker (`/v1/models`) when available,
- * falling back to the legacy `remote-worker:` placeholder while offline or
- * talking to an older daemon that does not list its models. `ids` are tried in
- * order, each as a Worker model id or as the catalog bundle a Worker model is.
+ * Uses the real installed models detected on the Worker (`/v1/models`) when
+ * available, falling back to the legacy `remote-worker:` placeholder only while
+ * unread or talking to an older daemon (`unsupported: true`). A model-aware
+ * daemon with zero installed models returns `bundle: null` so runs are blocked.
  */
 export function resolveWorkerBundle(
   host: Pick<ManagedHost, 'id' | 'name' | 'workerProviderId'>,
@@ -121,14 +180,14 @@ export function resolveWorkerBundle(
   ids: ReadonlyArray<string | null | undefined>,
   catalog: Pick<Catalog, 'bundles'> | null | undefined,
 ): BundleChoice {
-  const models = inventory?.models ?? []
-  if (!models.length) return workerBundleChoice(host, catalog)
-  const bundles = workerModelBundles(models)
+  if (!inventory || inventory.unsupported) return workerBundleChoice(host, catalog)
+  const bundles = workerModelBundles(inventory.models)
+  if (!bundles.length) return { bundle: null, installed: false, unavailable: false }
   const byId = (id: string | null | undefined): ModelBundle | undefined => {
-    const item = id ? (models.find((model) => model.id === id) ?? models.find((model) => model.catalogBundleId === id)) : undefined
+    const item = findWorkerModel(inventory, id)
     return item && bundles.find((bundle) => bundle.id === item.id)
   }
-  const picked = [...ids, inventory?.defaultModelId].map(byId).find(Boolean) ?? bundles[0]!
+  const picked = [...ids, inventory.defaultModelId].map(byId).find(Boolean) ?? bundles[0]!
   return { bundle: picked, installed: true, unavailable: false }
 }
 

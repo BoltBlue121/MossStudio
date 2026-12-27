@@ -22,7 +22,7 @@ import {
   missingWorkerAdapters,
   resolveWorkerBundle,
   workerModelOrder,
-  workerModelsUnread,
+  workerModelsBlocker,
   type WorkerAdapterEntry,
   type WorkerModelPick,
 } from './remoteWorkerLoras'
@@ -104,6 +104,8 @@ export function useGenerate(options: {
   workerModels?: RemoteWorkerModelInventory | null
   /** The model last picked on the picked Worker host; the 画面 keeps a model of this computer's library. */
   workerModelPick?: WorkerModelPick | null
+  /** Live getter for the active Worker model pick so back-to-back tool calls never read stale React state. */
+  getWorkerModelPick?: () => WorkerModelPick | null
   /** The LoRA the picked Worker host has; null or absent while unknown (never reported missing then). */
   workerAdapters?: readonly WorkerAdapterEntry[] | null
   /** Registered control adapters (a canvas's control adapter id resolves to its file). */
@@ -150,8 +152,10 @@ export function useGenerate(options: {
 
       // A Worker host resolves against the real models detected on that Worker daemon.
       const workerHost = isWorkerDaemonHost(remoteHost) ? remoteHost : null
-      const { workerModels, workerModelPick } = latest.current
-      if (workerHost && !workerModels) return { error: workerModelsUnread(workerHost.name) }
+      const { workerModels } = latest.current
+      const workerModelPick = latest.current.getWorkerModelPick ? latest.current.getWorkerModelPick() : latest.current.workerModelPick
+      const workerModelIssue = workerHost ? workerModelsBlocker(workerHost.name, workerModels) : null
+      if (workerModelIssue) return { error: workerModelIssue }
       const choice = workerHost
         ? resolveWorkerBundle(workerHost, workerModels, workerModelOrder(workerModelPick, source.modelBundleId, preferredBundleId), catalog)
         : resolveBundle(catalog, source.modelBundleId, preferredBundleId)

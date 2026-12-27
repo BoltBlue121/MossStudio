@@ -336,6 +336,7 @@ function CanvasParams({
   const workerInstalledIds = useMemo(() => {
     const ids = new Set<string>()
     for (const item of workerModels?.models ?? []) {
+      if (item.installed === false) continue
       ids.add(item.id)
       if (item.catalogBundleId) ids.add(item.catalogBundleId)
     }

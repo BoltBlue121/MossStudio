@@ -107,6 +107,7 @@ export const APP_ACTION_SCHEMAS = {
   'remote.hosts.list': z.strictObject({}),
   'remote.hosts.test': z.strictObject({ hostId: z.string().trim().min(1).max(120) }),
   'remote.hosts.status': z.strictObject({ hostId: z.string().trim().min(1).max(120), refresh: z.boolean().optional() }),
+  'remote.hosts.models_list': z.strictObject({ hostId: z.string().trim().min(1).max(120), rescan: z.boolean().optional() }),
   'remote.hosts.loras_list': z.strictObject({ hostId: z.string().trim().min(1).max(120), candidates: z.boolean().optional() }),
   'remote.hosts.lora_register': z.strictObject({
     hostId: z.string().trim().min(1).max(120),
@@ -513,6 +514,20 @@ export const APP_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
         summarize: (args) => `读取远程状态 ${short(text(args.hostId))}`,
       },
       {
+        id: 'remote.hosts.models_list',
+        title: '列出远程模型',
+        description:
+          'Connect a Worker Daemon host and list detected models and shared components; rescan=true triggers a disk rescan. Legacy daemons without model discovery return unsupported=true.',
+        inputSchema: APP_ACTION_SCHEMAS['remote.hosts.models_list'],
+        target: 'main',
+        scope: 'application',
+        effects: ['read'],
+        policyFloor: 'auto',
+        requires: [],
+        headless: 'supported',
+        summarize: (args) => `列出远程模型 ${short(text(args.hostId))}`,
+      },
+      {
         id: 'remote.hosts.loras_list',
         title: '列出远程 LoRA',
         description: 'Connect a Worker Daemon host and list registered LoRAs, or candidates, including local trigger metadata.',
@@ -564,7 +579,7 @@ export const APP_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
           '## 远程主机与 Worker LoRA',
           '- 先用 `remote.hosts.list` 查看主机，再用 `remote.hosts.test` 测试连接；`remote.hosts.status` 查询实时状态。',
           '- 用 `remote.hosts.select` 切换 Studio 运行位置，hostId 为 `local` 时回到本机。',
-          '- Worker 主机用 `remote.hosts.loras_list` 查看已登记 LoRA；candidates=true 查看候选，保留返回的触发词。',
+          '- Worker 主机用 `remote.hosts.models_list` 查看已检测到的模型（`rescan=true` 重新扫描），再用 `studio.sampling.set_model` 切换模型；用 `remote.hosts.loras_list` 查看已登记 LoRA（`candidates=true` 查看候选，保留返回的触发词）。',
           '- `remote.hosts.lora_register` 登记或取消登记候选 LoRA，必须经过人工审批。',
         ].join('\n'),
       },

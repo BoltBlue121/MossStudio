@@ -6,11 +6,15 @@ import { bundleBlocker } from '../../../src/renderer/src/pages/models/logic'
 import { applyLoraAutoTriggers } from '../../../src/renderer/src/pages/studio/prompt'
 import {
   canvasModelForWorkerPick,
+  findWorkerModel,
   missingWorkerAdapters,
   parseWorkerModelPicks,
   resolveWorkerBundle,
+  resolveWorkerModelSelection,
   workerAdapterEntries,
+  workerModelBundles,
   workerModelOrder,
+  workerModelsBlocker,
 } from '../../../src/renderer/src/pages/studio/remoteWorkerLoras'
 
 const SFT_INT8_IDS = ['moss-sft-comfy-int8_convrot', 'qwen35-comfy-int8_convrot', 'flux2-vae-comfy-small', 'moss-runtime-config']
@@ -176,5 +180,64 @@ describe('Worker real model resolution and strength=0 LoRAs', () => {
     ]
     expect(bundleBlocker(int8Bundle, models, { remote: true, workerDaemon: true, gpus: [] })).toBeNull()
     expect(bundleBlocker(int8Bundle, models, { remote: true, workerDaemon: false, gpus: [] })).toContain('只能在这台电脑上使用')
+  })
+
+  it('prefers exact Worker model id, skips uninstalled aliases, preserves partial defaults, and blocks empty supported inventories', () => {
+    const tricky: RemoteWorkerModelInventory = {
+      defaultModelId: 'alias-first',
+      models: [
+        { id: 'alias-uninstalled', name: 'Alias Uninstalled', catalogBundleId: 'moss-heal', installed: false },
+        { id: 'alias-installed', name: 'Alias Installed', catalogBundleId: 'moss-heal', defaults: { steps: 8 }, installed: true },
+        { id: 'alias-first', name: 'Alias First', catalogBundleId: 'moss-base', installed: true },
+        { id: 'moss-base', name: 'Exact Base', catalogBundleId: 'moss-base', installed: true },
+        { id: 'uninstalled-model', name: 'Uninstalled', installed: false },
+      ],
+      components: [],
+    }
+    expect(findWorkerModel(tricky, 'moss-base')?.id).toBe('moss-base')
+    expect(findWorkerModel(tricky, 'moss-heal')?.id).toBe('alias-installed')
+    expect(findWorkerModel(tricky, 'uninstalled-model')).toBeUndefined()
+    expect(resolveWorkerBundle(HOST, tricky, ['moss-base'], null).bundle?.id).toBe('moss-base')
+    expect(resolveWorkerBundle(HOST, tricky, ['moss-heal'], null).bundle?.id).toBe('alias-installed')
+
+    // workerModelBundles filters out uninstalled models and preserves single-field partial defaults.
+    const bundles = workerModelBundles(tricky.models)
+    expect(bundles.map((b) => b.id)).toEqual(['alias-installed', 'alias-first', 'moss-base'])
+    expect(bundles.find((b) => b.id === 'alias-installed')?.defaults).toEqual({ steps: 8 })
+
+    // Model-aware Worker with empty or all-uninstalled inventory never falls back to legacy placeholder.
+    const emptyInv: RemoteWorkerModelInventory = { models: [], components: [] }
+    const allUninstalled: RemoteWorkerModelInventory = {
+      models: [{ id: 'gone', name: 'Gone', installed: false }],
+      components: [],
+    }
+    expect(resolveWorkerBundle(HOST, emptyInv, [], null)).toEqual({ bundle: null, installed: false, unavailable: false })
+    expect(resolveWorkerBundle(HOST, allUninstalled, ['gone'], null)).toEqual({ bundle: null, installed: false, unavailable: false })
+    expect(workerModelsBlocker(HOST.name, null)).toContain('还没有读到')
+    expect(workerModelsBlocker(HOST.name, { models: [], components: [], unsupported: true })).toBeNull()
+    expect(workerModelsBlocker(HOST.name, emptyInv)).toContain('还没有检测到可用模型')
+    expect(workerModelsBlocker(HOST.name, allUninstalled)).toContain('还没有检测到可用模型')
+
+    expect(resolveWorkerModelSelection(HOST, null, 'moss-base', null, undefined)).toEqual({
+      ok: false,
+      error: '还没有读到「GPU Worker」上的模型，请稍后再试',
+    })
+    expect(resolveWorkerModelSelection(HOST, { models: [], components: [], unsupported: true }, 'moss-base', null, undefined)).toEqual({
+      ok: false,
+      error: '当前远端工作节点仅支持默认模型，无法切换模型',
+    })
+    expect(resolveWorkerModelSelection(HOST, emptyInv, 'moss-base', null, undefined)).toEqual({
+      ok: false,
+      error: '「GPU Worker」上还没有检测到可用模型',
+    })
+    expect(resolveWorkerModelSelection(HOST, tricky, 'uninstalled-model', null, undefined)).toEqual({
+      ok: false,
+      error: '「GPU Worker」上没有这个可用模型：uninstalled-model',
+    })
+    expect(resolveWorkerModelSelection(HOST, WORKER_INVENTORY, 'moss-sft-int8', null, 'moss-sft')).toMatchObject({
+      ok: true,
+      item: { id: 'sft-int8' },
+      canvasModelId: 'moss-sft',
+    })
   })
 })

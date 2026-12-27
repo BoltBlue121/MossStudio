@@ -94,7 +94,7 @@ it('serves authenticated loopback discovery, six resources and two prompts', asy
     expect(prompts.result.prompts).toHaveLength(2)
     const tools = (await (await request('tools/list')).json()) as { result: { tools: Array<{ name: string }> } }
     expect(tools.result.tools.some((tool) => tool.name === 'models__catalog__installed')).toBe(true)
-    for (const action of ['list', 'test', 'status', 'loras_list', 'lora_register', 'select']) {
+    for (const action of ['list', 'test', 'status', 'models_list', 'loras_list', 'lora_register', 'select']) {
       expect(tools.result.tools.some((tool) => tool.name === `remote__hosts__${action}`)).toBe(true)
     }
   } finally {
@@ -209,6 +209,58 @@ describe('MCP server: who may connect and what they may call', () => {
         retryable: false,
         suggestion: expect.stringContaining('Enable'),
       })
+    })
+  })
+
+  it('emits studio handoff hints only on ready or actionable outcomes, never on failures or proposals', async () => {
+    await withServer(async (server, dispatcher) => {
+      const execute = vi.spyOn(dispatcher, 'execute')
+      const call = async (name: string, payload: object, ok = true) => {
+        execute.mockResolvedValueOnce({ ok, content: JSON.stringify(payload) })
+        const response = await rpc(server, 'tools/call', { name, arguments: {} })
+        return JSON.parse(response.result.content![0].text) as { hints: string[] }
+      }
+
+      // Diagnose: ready selected canvas hints generate; ready unselected hints select_canvas; blocked omits generate.
+      expect((await call('studio__board__diagnose', { ready: true, selected: true, blockers: [] })).hints).toEqual([
+        'studio__runs__generate',
+      ])
+      expect((await call('studio__board__diagnose', { ready: true, selected: false, blockers: [] })).hints).toEqual([
+        'studio__board__select_canvas',
+      ])
+      const blocked = await call('studio__board__diagnose', {
+        ready: false,
+        selected: true,
+        blockers: [{ id: 'worker-models', message: 'unread' }],
+      })
+      expect(blocked.hints).toEqual(['Resolve blockers before generating.'])
+      expect(blocked.hints).not.toContain('studio__runs__generate')
+
+      const waiting = await call('studio__board__diagnose', { ready: false, selected: true, blocked: true, blockers: [] })
+      expect(waiting.hints).toEqual(['Wait for active generation to finish or cancel it before generating.'])
+      expect(waiting.hints).not.toContain('studio__runs__generate')
+
+      // Failed or proposed calls suppress normal follow-up hints.
+      const failedImport = await call('studio__projects__import_image', { error: 'E_AGENT_PATH: missing' }, false)
+      expect(failedImport.hints).not.toContain('studio__wires__connect')
+      expect(failedImport.hints).toHaveLength(1)
+
+      const proposed = await call('studio__wires__configure_init', { proposed: { tool: 'studio.wires.configure_init' } })
+      expect(proposed.hints).toEqual([])
+
+      // Generate hints system__jobs__get only when a jobId was returned.
+      expect((await call('studio__runs__generate', { queued: true, jobId: 'job-1' })).hints).toEqual(['system__jobs__get'])
+      expect((await call('studio__runs__generate', { queued: false })).hints).toEqual([])
+
+      // Library list hints read_image only when non-empty.
+      expect((await call('library__assets__list', { items: [] })).hints).toEqual([])
+      expect((await call('library__assets__list', { items: [{ path: 'a.png' }] })).hints).toEqual(['library__assets__read_image'])
+
+      // Wires connect hints only the matching role's configure tool.
+      expect((await call('studio__wires__connect', { role: 'init' })).hints).toEqual(['studio__wires__configure_init'])
+      expect((await call('studio__wires__connect', { role: 'reference' })).hints).toEqual(['studio__wires__configure_references'])
+      expect((await call('studio__wires__connect', { role: 'control' })).hints).toEqual(['studio__wires__configure_control'])
+      expect((await call('studio__wires__connect', { role: 'style' })).hints).toEqual([])
     })
   })
 

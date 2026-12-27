@@ -1,6 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ALL_CAPABILITY_PACKS, createBuiltinCapabilityRegistry } from '@shared/capabilities'
+import { Events } from '@shared/channels'
+import * as events from '@main/lib/events'
 import { paths } from '@main/lib/paths'
 import {
   createBuiltinMainHandlers,
@@ -108,21 +110,54 @@ describe('main/capabilities dispatcher and audit trail', () => {
       devices: [],
     }
     const getHost = vi.spyOn(trainingHosts, 'getTrainingHost').mockReturnValue(host)
-    const profile = { id: 'worker-node' } as Awaited<ReturnType<typeof workerHosts.connectWorkerHost>>
+    const profile = { id: 'worker-node', hostId: host.id } as Awaited<ReturnType<typeof workerHosts.connectWorkerHost>>
     const connect = vi.spyOn(workerHosts, 'connectWorkerHost').mockResolvedValue(profile)
+    const supports = vi.spyOn(workerHosts, 'workerDaemonSupports').mockReturnValue(true)
+    const listModels = vi.spyOn(remoteWorker, 'listRemoteWorkerModels').mockResolvedValue({
+      root: '/secret/models',
+      defaultModelId: 'moss-base',
+      models: [{ id: 'worker-file:custom', name: 'Custom', installed: true }],
+      components: [{ id: 'qwen', installed: true, path: '/secret/models/qwen', sizeBytes: 123 }],
+    })
     const item = { id: 'style.safetensors', name: 'style', sizeBytes: 12, registered: false }
     const list = vi.spyOn(remoteWorker, 'listRemoteWorkerLoras').mockResolvedValue({ items: [item] })
     vi.spyOn(loraProfiles, 'mergeLoraMeta').mockResolvedValue({ ...item, triggers: ['style-token'] })
     const change = vi.spyOn(remoteWorker, 'changeRemoteWorkerLora').mockResolvedValue({ id: item.id, registered: false })
     const invalidate = vi.spyOn(models, 'invalidateCatalog').mockImplementation(() => {})
+    const emitSpy = vi.spyOn(events, 'emit').mockImplementation(() => {})
     try {
       const dispatcher = createMainCapabilityDispatcher({ mainHandlers: createBuiltinMainHandlers(), readFlags: () => REMOTE })
       dispatcher.requestApproval = async () => true
+      const modelsResult = await dispatcher.execute({
+        name: 'remote.hosts.models_list',
+        arguments: { hostId: host.id, rescan: true },
+      })
+      expect(modelsResult.ok).toBe(true)
+      expect(JSON.parse(modelsResult.content)).toEqual({
+        defaultModelId: 'moss-base',
+        models: [{ id: 'worker-file:custom', name: 'Custom', installed: true }],
+        components: [{ id: 'qwen', installed: true, sizeBytes: 123 }],
+      })
+      expect(listModels).toHaveBeenCalledWith(profile, true)
+      expect(emitSpy).toHaveBeenCalledWith(Events.modelsChanged, { hostId: host.id })
+
+      supports.mockReturnValueOnce(false)
+      const legacyResult = await dispatcher.execute({ name: 'remote.hosts.models_list', arguments: { hostId: host.id } })
+      expect(legacyResult.ok).toBe(true)
+      expect(JSON.parse(legacyResult.content)).toEqual({
+        defaultModelId: null,
+        models: [],
+        components: [],
+        unsupported: true,
+      })
+      expect(listModels).toHaveBeenCalledTimes(1)
+
       const result = await dispatcher.execute({ name: 'remote.hosts.loras_list', arguments: { hostId: host.id, candidates: true } })
       expect(result.ok).toBe(true)
       expect(JSON.parse(result.content)).toEqual({ value: [{ ...item, triggers: ['style-token'] }] })
       expect(connect).toHaveBeenCalledWith(host)
       expect(list).toHaveBeenCalledWith(profile, true)
+      emitSpy.mockClear()
       const registered = await dispatcher.execute({
         name: 'remote.hosts.lora_register',
         arguments: { hostId: host.id, id: item.id, action: 'unregister' },
@@ -130,9 +165,12 @@ describe('main/capabilities dispatcher and audit trail', () => {
       expect(registered.ok).toBe(true)
       expect(change).toHaveBeenCalledWith(profile, item.id, 'unregister')
       expect(invalidate).toHaveBeenCalledOnce()
+      expect(emitSpy).toHaveBeenCalledTimes(1)
+      expect(emitSpy).toHaveBeenCalledWith(Events.modelsChanged, { hostId: host.id })
       getHost.mockReturnValue({ ...host, remoteBackend: 'moss-ssh' })
+      expect((await dispatcher.execute({ name: 'remote.hosts.models_list', arguments: { hostId: host.id } })).ok).toBe(false)
       expect((await dispatcher.execute({ name: 'remote.hosts.loras_list', arguments: { hostId: host.id } })).ok).toBe(false)
-      expect(connect).toHaveBeenCalledTimes(2)
+      expect(connect).toHaveBeenCalledTimes(4)
     } finally {
       vi.restoreAllMocks()
     }

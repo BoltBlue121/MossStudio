@@ -1,3 +1,4 @@
+import type { RemoteWorkerModelInventory } from '@shared/remoteWorker'
 import type {
   Catalog,
   ControlAdapterEntry,
@@ -13,7 +14,7 @@ import type {
 import type { UpdaterState } from '@shared/update'
 import { normalizeCanvasAdapters } from '@shared/adapters'
 import { cliGpuUuids, generationGpus } from '@shared/bundleFit'
-import { activeCanvasBranchIds } from '@shared/canvasJobBranch'
+import { MAX_QUEUED_RUNS, activeCanvasBranchIds, blockedCanvasIds } from '@shared/canvasJobBranch'
 import type { AppActionArgs, AppActionId, StudioActionArgs, StudioActionId } from '@shared/capabilities'
 import { Ipc } from '@shared/channels'
 import type { LayerBox } from '../../lib/agentTools'
@@ -42,6 +43,7 @@ import { resolveJobInputs } from './jobInputs'
 import { ACTIVE_JOB_STATES } from './jobStatus'
 import { patchControl, patchControlImage, patchInit, patchReferences, removeLink, setControlAdapter, setLink } from './links'
 import {
+  adaptersWithStyles,
   createStyleCanvas,
   generationCanvas,
   nodeBlockers,
@@ -52,9 +54,18 @@ import {
   withUpscaleScale,
   withUpscaleSize,
 } from './nodes'
-import { withDescription } from './prompt'
+import { withDescription, type LoraTriggerProfiles } from './prompt'
 import type { Rect } from './boardLayout'
-import { deriveReadiness, isWorkerRun, resolveBundle } from './readiness'
+import { deriveReadiness, isBundleInRemoteInventory, isWorkerRun, resolveBundle, type RemoteModelInventoryView } from './readiness'
+import {
+  isWorkerDaemonHost,
+  resolveWorkerBundle,
+  resolveWorkerModelSelection,
+  workerModelOrder,
+  workerModelsBlocker,
+  type WorkerAdapterEntry,
+  type WorkerModelPick,
+} from './remoteWorkerLoras'
 import {
   boardCanvases,
   canDropRun,
@@ -64,6 +75,8 @@ import {
   keepCardsShown,
   pictureLink,
   pinRun,
+  queuedRunsOf,
+  runsOf,
   unpinRun,
   withRunSettings,
 } from './runs'
@@ -93,6 +106,20 @@ export interface StudioCapabilityDeps {
   remoteHost: ManagedHost | null
   /** True when the selected catalog bundle is completely installed on the picked pure-SSH host. */
   remoteBundleInstalled?: boolean
+  /** Scanned pure-SSH inventory so `studio.board.diagnose` checks whichever canvas is queried. */
+  remoteInventory?: RemoteModelInventoryView | null
+  /** Real models detected on the active Worker host (`unsupported` for legacy daemons); null while unread. */
+  workerModels?: RemoteWorkerModelInventory | null
+  /** Live getter for the active Worker host's model pick (avoids stale React state across back-to-back calls). */
+  getWorkerModelPick?: () => WorkerModelPick | null
+  /** Fallback static Worker model pick for callers/tests without a live getter. */
+  workerModelPick?: WorkerModelPick | null
+  /** Registered LoRAs on the active Worker host; null or absent while unknown. */
+  workerAdapters?: readonly WorkerAdapterEntry[] | null
+  /** Remembered LoRA trigger profiles so `diagnose` compiles prompts identically to Studio. */
+  loraProfiles?: LoraTriggerProfiles
+  /** Persist a Worker host model pick (same state + storage as Studio's model picker). */
+  selectWorkerModelPick?: (hostId: string, pick: WorkerModelPick | null) => void
   boardFeatures: EngineFeatures | null | undefined
   controlAdapters: readonly ControlAdapterEntry[]
   controlAdaptersLoaded: boolean
@@ -168,30 +195,73 @@ export function registerStudioCapabilities(
     return layer
   }
 
+  const activeWorkerPick = (deps: StudioCapabilityDeps): WorkerModelPick | null =>
+    deps.getWorkerModelPick ? deps.getWorkerModelPick() : (deps.workerModelPick ?? null)
+
   const diagnose = (canvas: ProjectCanvas | null) => {
     const deps = getDeps()
     const canvases = deps.project.canvasesRef.current
-    const bundle = resolveBundle(deps.catalog, canvas?.modelBundleId, deps.preferredBundleId)
+    const workerHost = isWorkerDaemonHost(deps.remoteHost) ? deps.remoteHost : null
+    const workerPick = workerHost ? activeWorkerPick(deps) : null
+    const bundle = workerHost
+      ? resolveWorkerBundle(
+          workerHost,
+          deps.workerModels,
+          workerModelOrder(workerPick, canvas?.modelBundleId, deps.preferredBundleId),
+          deps.catalog,
+        )
+      : resolveBundle(deps.catalog, canvas?.modelBundleId, deps.preferredBundleId)
     const worker = isWorkerRun(bundle.bundle, deps.remoteHost)
-    const features = worker && deps.remoteHost?.remoteBackend !== 'worker-daemon' ? null : (deps.boardFeatures ?? null)
-    if (!canvas)
-      return { ready: false, busy: false, canvasId: null, blockers: [{ id: 'selection', message: '先在画布上选中一个画面' }], features }
+    const internalFeatures = worker && !workerHost ? null : deps.boardFeatures
+    const features = internalFeatures ?? null
+    const hostId = deps.remoteHost?.id ?? null
+    if (!canvas) {
+      return {
+        ready: false,
+        busy: false,
+        blocked: false,
+        full: false,
+        selected: false,
+        canvasId: null,
+        hostId,
+        blockers: [{ id: 'selection', message: '先在画布上选中一个画面' }],
+        features,
+      }
+    }
+    const selected = canvas.id === deps.project.selectedRef.current
     const busy = activeCanvasBranchIds(canvases, [...deps.jobs]).has(canvas.id)
+    const blocked = blockedCanvasIds(canvases, [...deps.jobs]).has(canvas.id)
+    const full = canvas.kind === 'layout' ? queuedRunsOf(runsOf(canvas, canvases)).length >= MAX_QUEUED_RUNS : false
     if (canvas.kind !== 'layout') {
       const message = canvas.kind === 'style' ? '风格不能单独生成，把它接到画面上' : '只有可编辑的画面才能生成'
-      return { ready: false, busy, canvasId: canvas.id, kind: canvas.kind, blockers: [{ id: 'kind', message }], features }
+      return {
+        ready: false,
+        busy,
+        blocked,
+        full,
+        selected,
+        canvasId: canvas.id,
+        kind: canvas.kind,
+        hostId,
+        blockers: [{ id: 'kind', message }],
+        features,
+      }
     }
     const generating = generationCanvas(canvas, canvases)
-    const inputBlockers = [
+    const baseInputBlockers = [
       ...nodeBlockers(generating, canvases),
       ...resolveJobInputs(generating, {
         canvases,
-        features,
+        features: internalFeatures,
         worker,
         controlAdapters: deps.controlAdapters,
         controlAdaptersLoaded: deps.controlAdaptersLoaded,
       }).blockers,
     ]
+    const workerModelIssue = workerHost ? workerModelsBlocker(workerHost.name, deps.workerModels) : null
+    const inputBlockers = workerModelIssue
+      ? [...baseInputBlockers, { id: 'worker-models' as const, message: workerModelIssue }]
+      : baseInputBlockers
     const gpus = canvas.deviceUuid
       ? (deps.gpuInventory?.devices.filter((device) => device.uuid === canvas.deviceUuid) ?? [])
       : generationGpus(deps.gpuInventory?.devices, deps.settings)
@@ -204,12 +274,18 @@ export function registerStudioCapabilities(
       remote: deps.remoteHost
         ? { name: deps.remoteHost.name, modelPath: deps.remoteHost.modelPath, remoteBackend: deps.remoteHost.remoteBackend }
         : null,
-      remoteBundleInstalled: deps.remoteBundleInstalled,
+      remoteBundleInstalled:
+        deps.remoteInventory !== undefined
+          ? Boolean(deps.remoteHost && !workerHost && isBundleInRemoteInventory(bundle.bundle, deps.remoteInventory))
+          : deps.remoteBundleInstalled,
       inputBlockers,
       update: deps.update,
-      features,
+      features: internalFeatures,
       gpus,
       cliGpus: cliGpuUuids(deps.engineReadiness),
+      workerAdapters: workerHost ? deps.workerAdapters : undefined,
+      loraProfiles: deps.loraProfiles,
+      promptAdapters: adaptersWithStyles(canvas, canvases),
     })
     const loraNote = styleLoraNote(canvas, canvases)
     const blockers = derived.blockers.map((blocker) => ({
@@ -221,10 +297,14 @@ export function registerStudioCapabilities(
       ...(blocker.action ? { action: blocker.action } : {}),
     }))
     return {
-      ready: !busy && blockers.length === 0,
+      ready: !blocked && !full && blockers.length === 0,
       busy,
+      blocked,
+      full,
+      selected,
       canvasId: canvas.id,
       kind: canvas.kind,
+      hostId,
       bundleId: bundle.bundle?.id ?? null,
       blockers,
       features,
@@ -251,27 +331,71 @@ export function registerStudioCapabilities(
       'studio.board.cards',
       {
         'studio.cards.create': studio<'studio.cards.create'>(({ title, prompt, width, height, modelBundleId, select = true }) => {
-          const { project, catalog } = getDeps()
-          if (modelBundleId && catalog && !catalog.bundles.some((item) => item.id === modelBundleId)) {
-            throw new CapabilityFailure(`模型库里没有这个模型：${modelBundleId}`)
-          }
+          const deps = getDeps()
+          const { project, catalog } = deps
+          const workerHost = isWorkerDaemonHost(deps.remoteHost) ? deps.remoteHost : null
           const base = settingsFrom(current())
+          let nextModelBundleId = modelBundleId
+          let sampled: { steps: number; cfg: number } | null = null
+          let resolvedWorkerModelId: string | undefined
+          let workerPickToPersist: WorkerModelPick | null = null
+          if (modelBundleId) {
+            if (workerHost) {
+              const selected = resolveWorkerModelSelection(workerHost, deps.workerModels, modelBundleId, catalog, base.modelBundleId)
+              if (!selected.ok) throw new CapabilityFailure(selected.error)
+              const currentPick = activeWorkerPick(deps)
+              if (!select) {
+                const effectiveWithoutMutating = resolveWorkerBundle(
+                  workerHost,
+                  deps.workerModels,
+                  workerModelOrder(currentPick, selected.canvasModelId, deps.preferredBundleId),
+                  catalog,
+                ).bundle?.id
+                if (effectiveWithoutMutating !== selected.item.id) {
+                  throw new CapabilityFailure(
+                    '当前在远端工作节点上运行，为未选中的新画面指定该模型会改变当前主机的模型选择；请使用 select=true，或创建后再选中并切换模型',
+                  )
+                }
+              } else {
+                workerPickToPersist = { id: selected.item.id, over: selected.canvasModelId }
+              }
+              const from = resolveWorkerBundle(
+                workerHost,
+                deps.workerModels,
+                workerModelOrder(currentPick, base.modelBundleId, deps.preferredBundleId),
+                catalog,
+              ).bundle
+              sampled = samplingForBundle(base, from, selected.bundle)
+              nextModelBundleId = selected.canvasModelId
+              resolvedWorkerModelId = selected.item.id
+            } else if (catalog && !catalog.bundles.some((item) => item.id === modelBundleId)) {
+              throw new CapabilityFailure(`模型库里没有这个模型：${modelBundleId}`)
+            }
+          }
           let created = createLayoutCanvas(
             project.canvasesRef.current,
             {
               ...base,
               ...(width !== undefined ? { width: clampDimension(width, base.width) } : {}),
               ...(height !== undefined ? { height: clampDimension(height, base.height) } : {}),
-              ...(modelBundleId ? { modelBundleId } : {}),
+              ...(modelBundleId ? { modelBundleId: nextModelBundleId } : {}),
+              ...(sampled ? { steps: sampled.steps, cfg: sampled.cfg } : {}),
             },
             undefined,
-            getDeps().extraOccupied?.(),
+            deps.extraOccupied?.(),
           )
           if (title) created = { ...created, title }
           if (prompt !== undefined) created = withDescription(created, prompt)
           project.setCanvases([...project.canvasesRef.current, created])
           if (select) project.select(created.id)
-          return { id: created.id, title: created.title, width: created.width, height: created.height }
+          if (workerHost && workerPickToPersist) deps.selectWorkerModelPick?.(workerHost.id, workerPickToPersist)
+          return {
+            id: created.id,
+            title: created.title,
+            width: created.width,
+            height: created.height,
+            ...(resolvedWorkerModelId ? { modelBundleId: resolvedWorkerModelId } : {}),
+          }
         }),
         'studio.cards.duplicate': studio<'studio.cards.duplicate'>(({ canvasId, select = true }) => {
           const { project } = getDeps()
@@ -377,9 +501,54 @@ export function registerStudioCapabilities(
       'studio.board.sampling',
       {
         'studio.sampling.set_model': studio<'studio.sampling.set_model'>(({ canvasId, modelBundleId }) => {
-          const { project, catalog } = getDeps()
+          const deps = getDeps()
+          const { project, catalog } = deps
           const canvas = editable(canvasId)
           ensureNotRunning(canvas)
+          const workerHost = isWorkerDaemonHost(deps.remoteHost) ? deps.remoteHost : null
+          if (workerHost) {
+            const selected = resolveWorkerModelSelection(workerHost, deps.workerModels, modelBundleId, catalog, canvas.modelBundleId)
+            if (!selected.ok) throw new CapabilityFailure(selected.error)
+            const currentPick = activeWorkerPick(deps)
+            const isSelectedCanvas = canvas.id === project.selectedRef.current
+            if (!isSelectedCanvas) {
+              const effectiveWithoutMutating = resolveWorkerBundle(
+                workerHost,
+                deps.workerModels,
+                workerModelOrder(currentPick, selected.canvasModelId, deps.preferredBundleId),
+                catalog,
+              ).bundle?.id
+              if (effectiveWithoutMutating !== selected.item.id) {
+                throw new CapabilityFailure(
+                  '当前在远端工作节点上运行，为未选中的画面切换该模型会改变当前主机的模型选择；请先选中该画面再切换模型',
+                )
+              }
+            }
+            const from = resolveWorkerBundle(
+              workerHost,
+              deps.workerModels,
+              workerModelOrder(currentPick, canvas.modelBundleId, deps.preferredBundleId),
+              catalog,
+            ).bundle
+            const sampled = samplingForBundle(canvas, from, selected.bundle)
+            const next: ProjectCanvas = {
+              ...canvas,
+              modelBundleId: selected.canvasModelId,
+              steps: sampled.steps,
+              cfg: sampled.cfg,
+            }
+            project.updateCanvas(canvas.id, () => next)
+            if (isSelectedCanvas) {
+              deps.selectWorkerModelPick?.(workerHost.id, { id: selected.item.id, over: selected.canvasModelId })
+            }
+            return {
+              canvasId: canvas.id,
+              modelBundleId: selected.item.id,
+              canvasModelBundleId: selected.canvasModelId ?? null,
+              steps: next.steps,
+              cfg: next.cfg,
+            }
+          }
           const bundle = catalog?.bundles.find((item) => item.id === modelBundleId)
           if (catalog && !bundle) throw new CapabilityFailure(`模型库里没有这个模型：${modelBundleId}`)
           const fromBundle = canvas.modelBundleId ? catalog?.bundles.find((item) => item.id === canvas.modelBundleId) : undefined

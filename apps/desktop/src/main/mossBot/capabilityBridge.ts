@@ -112,6 +112,7 @@ export const DEDUP_READ_TOOLS = new Set<string>([
   'moss_bot_memory_zoom',
   'remote__hosts__list',
   'remote__hosts__status',
+  'remote__hosts__models_list',
   'remote__hosts__loras_list',
   'studio__board__read_context',
   'system__context__get',
@@ -751,7 +752,7 @@ export function buildCapabilityDirectory(dispatcher: MainCapabilityDispatcher, s
 
   const remoteNote =
     enabledPackIds.has('remote.hosts') && settings.workerHostsEnabled === true
-      ? '远程主机与 Worker 远程主机均已开启，查询远端机器或 Worker 请直接调用 remote__hosts__list / test / status / loras_list / select。'
+      ? '远程主机与 Worker 远程主机均已开启，查询远端机器或 Worker 请直接调用 remote__hosts__list / test / status / models_list / loras_list / select。'
       : enabledPackIds.has('remote.hosts')
         ? '远程主机（SSH）已开启，但子开关「Worker 远程主机」未开启；可调用 remote__hosts__list 查看 SSH 主机，若用户询问 Worker 节点请提醒开启子开关。'
         : '远程主机与 Worker 远程主机当前未开启，目前无法看到任何远端主机或 Worker；用户询问远端 worker 时请直接说明开关未开并指引到「设置 › 功能」开启。'

@@ -13,12 +13,13 @@ import { writeFileAtomic } from '../lib/atomicWrite'
 import { emit } from '../lib/events'
 import { paths } from '../lib/paths'
 import { Events } from '@shared/channels'
+import type { RemoteWorkerModelInventory } from '@shared/remoteWorker'
 import type { ManagedHost, Settings } from '@shared/types'
 import { remoteEngineInfo } from '../services/engines'
 import { mergeLoraMeta } from '../services/loraProfiles'
-import { changeRemoteWorkerLora, listRemoteWorkerLoras } from '../services/remoteWorker'
+import { changeRemoteWorkerLora, listRemoteWorkerLoras, listRemoteWorkerModels } from '../services/remoteWorker'
 import { getTrainingHost, listManagedHosts, testTrainingHost } from '../services/trainingHosts'
-import { connectWorkerHost, isWorkerDaemonHost, workerHostsOn } from '../services/workerHostManager'
+import { connectWorkerHost, isWorkerDaemonHost, workerDaemonSupports, workerHostsOn } from '../services/workerHostManager'
 import { listControlAdapters } from '../services/controlAdapters'
 import { getGpuInventory } from '../services/devices'
 import { listDiagnostics } from '../services/diagnostics'
@@ -123,6 +124,20 @@ async function remoteWorkerProfile(hostId: string) {
   return connectWorkerHost(host)
 }
 
+function publicRemoteWorkerModels(inventory: RemoteWorkerModelInventory) {
+  // Omit host filesystem roots and component paths from external agent responses.
+  return {
+    defaultModelId: inventory.defaultModelId,
+    models: inventory.models,
+    components: inventory.components.map(({ id, installed, sizeBytes }) => ({
+      id,
+      installed,
+      ...(sizeBytes !== undefined ? { sizeBytes } : {}),
+    })),
+    ...(inventory.unsupported ? { unsupported: true } : {}),
+  }
+}
+
 function delegate(action: 'bot.agent.status' | 'bot.agent.run' | 'bot.agent.cancel'): MainCapabilityHandler {
   return async (args, context) => {
     if (context.source === 'moss-bot') throw codedError('E_BOT_RECURSION', 'Moss Bot 不能委派自己')
@@ -160,13 +175,24 @@ export function createBuiltinMainHandlers(): Record<string, MainCapabilityHandle
       return publicRemoteHost({ ...managed, status: checked.status })
     }),
     'remote.hosts.status': typed<'remote.hosts.status'>(({ hostId, refresh }) => remoteEngineInfo(hostId, refresh)),
+    'remote.hosts.models_list': typed<'remote.hosts.models_list'>(async ({ hostId, rescan }) => {
+      const profile = await remoteWorkerProfile(hostId)
+      if (!workerDaemonSupports(profile.hostId, 'models')) {
+        return { defaultModelId: null, models: [], components: [], unsupported: true }
+      }
+      const inventory = await listRemoteWorkerModels(profile, Boolean(rescan))
+      if (rescan) emit(Events.modelsChanged, { hostId: profile.hostId })
+      return publicRemoteWorkerModels(inventory)
+    }),
     'remote.hosts.loras_list': typed<'remote.hosts.loras_list'>(async ({ hostId, candidates }) => {
       const profile = await remoteWorkerProfile(hostId)
       return Promise.all((await listRemoteWorkerLoras(profile, candidates)).items.map((item) => mergeLoraMeta(item)))
     }),
     'remote.hosts.lora_register': typed<'remote.hosts.lora_register'>(async ({ hostId, id, action }) => {
-      const result = await changeRemoteWorkerLora(await remoteWorkerProfile(hostId), id, action)
+      const profile = await remoteWorkerProfile(hostId)
+      const result = await changeRemoteWorkerLora(profile, id, action)
       invalidateCatalog()
+      emit(Events.modelsChanged, { hostId: profile.hostId })
       return result
     }),
 

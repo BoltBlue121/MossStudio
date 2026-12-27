@@ -29,7 +29,7 @@ Write prompts in macro-to-micro order:
 
 ## 3. MossStudio Standard Caption Workflow
 1. Call \`studio.board.read_context\` (or \`studio_read_context\`) first to inspect the selected Canvas, size, prompt, regions, model, and LoRAs.
-2. Check \`models.catalog.installed\` (or \`remote.hosts.loras_list\` when running on a Worker host) before changing models or LoRAs; honor each active LoRA's real trigger words and the model's own defaults.
+2. Check \`models.catalog.installed\` (or \`remote.hosts.models_list\` and \`remote.hosts.loras_list\` when running on a Worker host) before changing models or LoRAs; honor each active LoRA's real trigger words and the model's own defaults.
 3. In Standard Caption mode, write the prompt via \`studio.board.set_prompt\` without adding regions. If the Canvas already has regions, ask the person before removing any of them.
 4. Verify readiness via \`studio.board.diagnose\`, then start generation with \`studio.runs.generate\` when requested by the user.`
 

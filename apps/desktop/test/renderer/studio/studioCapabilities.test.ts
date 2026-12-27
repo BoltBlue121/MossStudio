@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { ALL_CAPABILITY_PACKS, createCapabilityRegistry, type BuiltinCapabilityPack } from '@shared/capabilities'
+import type { RemoteWorkerModelInventory } from '@shared/remoteWorker'
 import type { Catalog, ManagedHost, ProjectCanvas, Settings } from '@shared/types'
 import { runExternalToolCall, legacyToolName, registerStudioTools, type StudioToolApi } from '@renderer/lib/agentTools'
 import { createRendererCapabilityHost } from '@renderer/lib/capabilities'
@@ -10,7 +11,9 @@ import { copyAsLayout } from '@renderer/pages/studio/canvases'
 import { nextFreeSpot, overlaps, resultSpot, cardRect } from '@renderer/pages/studio/boardLayout'
 import { spotBeside } from '@renderer/pages/studio/runs'
 import { catalogWithRemoteInventory, deriveReadiness, isBundleInRemoteInventory, resolveBundle } from '@renderer/pages/studio/readiness'
+import { workerAdapterEntries, type WorkerModelPick } from '@renderer/pages/studio/remoteWorkerLoras'
 import { externalFocusMessage, externalFocusOf } from '@renderer/pages/studio/useStudioProject'
+import { catalogFixture, SFT_BUNDLE_IDS } from '@test/mocks/backend'
 import { canvas } from './fixtures'
 
 afterEach(() => registerStudioTools(null))
@@ -428,5 +431,217 @@ describe('pure-SSH remote catalog readiness', () => {
       const created = live.state.canvases.at(-1)!
       expect(overlaps(cardRect(created), sticky)).toBe(false)
     })
+  })
+})
+
+describe('Worker-aware Studio MCP capabilities', () => {
+  const workerHost = {
+    id: 'colab-t4',
+    name: 'Colab T4',
+    kind: 'ssh',
+    remoteBackend: 'worker-daemon',
+    trainerRoot: '',
+    status: 'ok',
+    devices: [],
+  } as unknown as ManagedHost
+
+  const workerInventory: RemoteWorkerModelInventory = {
+    defaultModelId: 'moss-base',
+    models: [
+      { id: 'moss-base', name: 'MOSS Base', catalogBundleId: 'moss-base', installed: true },
+      {
+        id: 'moss-heal-bf16',
+        name: 'MOSS Heal',
+        catalogBundleId: 'moss-heal',
+        tier: 'turbo',
+        defaults: { steps: 8, cfg: 1 },
+        installed: true,
+      },
+      { id: 'worker-file:mossyume_v02', name: 'MossYume v0.2', installed: true },
+      { id: 'missing-model', name: 'Missing', installed: false },
+    ],
+    components: [],
+  }
+
+  function workerSetup(canvases: ProjectCanvas[], selected: string | null) {
+    const capHost = createRendererCapabilityHost()
+    const live = deps(canvases, selected)
+    let pick: WorkerModelPick | null = null
+    live.catalog = catalogFixture({ installed: SFT_BUNDLE_IDS })
+    live.remoteHost = workerHost
+    live.workerModels = workerInventory
+    live.getWorkerModelPick = () => pick
+    live.selectWorkerModelPick = (_hostId, next) => {
+      pick = next
+    }
+    live.workerAdapters = workerAdapterEntries([
+      { id: 'registered.safetensors', name: 'Registered', sizeBytes: 10, registered: true },
+      { id: 'unregistered.safetensors', name: 'Unregistered', sizeBytes: 10, registered: false },
+    ])
+    const dispose = registerStudioCapabilities(() => live, capHost)
+    const run = async (name: string, args: Record<string, unknown> = {}) => {
+      const result = await capHost.execute({ id: `t-${name}`, name, arguments: JSON.stringify(args) })
+      return { ok: result.ok, body: JSON.parse(result.content) as Record<string, unknown> }
+    }
+    return { live, dispose, run, getPick: () => pick, setPick: (next: WorkerModelPick | null) => (pick = next) }
+  }
+
+  it('selects custom and catalog-aliased Worker models, updates sampling, and never stores worker-file ids on the canvas', async () => {
+    const { live, run, getPick, dispose } = workerSetup(
+      [canvas({ id: 'a', prompt: '灯塔', modelBundleId: 'moss-sft', steps: 20, cfg: 4 })],
+      'a',
+    )
+    try {
+      // Switch to few-step model via catalog alias -> adopts 8 steps / CFG 1.
+      const heal = await run('studio.sampling.set_model', { modelBundleId: 'moss-heal' })
+      expect(heal).toMatchObject({ ok: true, body: { canvasId: 'a', modelBundleId: 'moss-heal-bf16', steps: 8, cfg: 1 } })
+      expect(getPick()).toEqual({ id: 'moss-heal-bf16', over: 'moss-sft' })
+      expect(live.state.canvases[0]!.modelBundleId).toBe('moss-sft')
+
+      // Switch to custom Worker file -> restores standard sampling even though portable canvas binding stays 'moss-sft'.
+      const yume = await run('studio.sampling.set_model', { modelBundleId: 'worker-file:mossyume_v02' })
+      expect(yume).toMatchObject({
+        ok: true,
+        body: { canvasId: 'a', modelBundleId: 'worker-file:mossyume_v02', canvasModelBundleId: 'moss-sft', steps: 20, cfg: 3 },
+      })
+      expect(live.state.canvases[0]!.modelBundleId).toBe('moss-sft')
+      expect(getPick()).toEqual({ id: 'worker-file:mossyume_v02', over: 'moss-sft' })
+
+      // Diagnose immediately observes the live Worker pick without waiting for a React re-render.
+      const diag = await run('studio.board.diagnose')
+      expect(diag).toMatchObject({
+        ok: true,
+        body: { ready: true, selected: true, hostId: 'colab-t4', bundleId: 'worker-file:mossyume_v02', blockers: [] },
+      })
+
+      // Switch back to moss-base -> overwrites host pick so moss-base actually runs.
+      const base = await run('studio.sampling.set_model', { modelBundleId: 'moss-base' })
+      expect(base).toMatchObject({ ok: true, body: { modelBundleId: 'moss-base' } })
+      expect(getPick()).toEqual({ id: 'moss-base', over: 'moss-sft' })
+      expect((await run('studio.board.diagnose')).body.bundleId).toBe('moss-base')
+    } finally {
+      dispose()
+    }
+  })
+
+  it('rejects unread, legacy unsupported, empty, unknown, uninstalled, and conflicting background Worker model changes', async () => {
+    const { live, run, getPick, setPick, dispose } = workerSetup(
+      [canvas({ id: 'a', prompt: '灯塔', modelBundleId: 'moss-sft' }), canvas({ id: 'b', prompt: '港口', modelBundleId: 'moss-sft' })],
+      'a',
+    )
+    try {
+      setPick({ id: 'moss-base', over: 'moss-sft' })
+      // Unselected canvas requiring a different host pick is rejected without mutating host pick or canvas.
+      const bgConflict = await run('studio.sampling.set_model', { canvasId: 'b', modelBundleId: 'worker-file:mossyume_v02' })
+      expect(bgConflict.ok).toBe(false)
+      expect(bgConflict.body.error).toContain('先选中该画面')
+      expect(getPick()).toEqual({ id: 'moss-base', over: 'moss-sft' })
+
+      // Unselected canvas already resolving to the requested model is allowed without changing host pick.
+      expect((await run('studio.sampling.set_model', { canvasId: 'b', modelBundleId: 'moss-base' })).ok).toBe(true)
+
+      // Uninstalled / unknown models fail cleanly.
+      expect((await run('studio.sampling.set_model', { modelBundleId: 'missing-model' })).ok).toBe(false)
+      expect((await run('studio.sampling.set_model', { modelBundleId: 'nope' })).ok).toBe(false)
+
+      // Unread inventory, legacy daemon, and empty inventory give distinct errors.
+      live.workerModels = null
+      expect((await run('studio.sampling.set_model', { modelBundleId: 'moss-base' })).body.error).toContain('还没有读到')
+      live.workerModels = { models: [], components: [], unsupported: true }
+      expect((await run('studio.sampling.set_model', { modelBundleId: 'moss-base' })).body.error).toContain('仅支持默认模型')
+      live.workerModels = { models: [], components: [] }
+      expect((await run('studio.sampling.set_model', { modelBundleId: 'moss-base' })).body.error).toContain('还没有检测到可用模型')
+    } finally {
+      dispose()
+    }
+  })
+
+  it('handles Worker models in studio.cards.create without clobbering host picks on background cards', async () => {
+    const { live, run, getPick, setPick, dispose } = workerSetup(
+      [canvas({ id: 'a', prompt: '灯塔', modelBundleId: 'moss-sft', steps: 8, cfg: 1 })],
+      'a',
+    )
+    try {
+      setPick({ id: 'moss-heal-bf16', over: 'moss-sft' })
+      // Background card requesting a different custom Worker model is rejected before creating any card.
+      const countBefore = live.state.canvases.length
+      const bgFail = await run('studio.cards.create', {
+        title: '后台卡',
+        modelBundleId: 'worker-file:mossyume_v02',
+        select: false,
+      })
+      expect(bgFail.ok).toBe(false)
+      expect(live.state.canvases).toHaveLength(countBefore)
+      expect(getPick()).toEqual({ id: 'moss-heal-bf16', over: 'moss-sft' })
+
+      // Selected card creation validates, restores standard sampling from Heal, and persists the host pick.
+      const created = await run('studio.cards.create', {
+        title: '新卡',
+        prompt: '花园',
+        modelBundleId: 'worker-file:mossyume_v02',
+        select: true,
+      })
+      expect(created).toMatchObject({ ok: true, body: { title: '新卡', modelBundleId: 'worker-file:mossyume_v02' } })
+      const newest = live.state.canvases.at(-1)!
+      expect(newest.modelBundleId).toBe('moss-sft')
+      expect([newest.steps, newest.cfg]).toEqual([20, 3])
+      expect(getPick()).toEqual({ id: 'worker-file:mossyume_v02', over: 'moss-sft' })
+    } finally {
+      dispose()
+    }
+  })
+
+  it('aligns studio.board.diagnose with Worker readiness, loading features, and queueable runs', async () => {
+    const runningResult = canvas({
+      id: 'run-1',
+      kind: 'result',
+      sourceCanvasId: 'a',
+      jobId: 'job-1',
+      jobState: 'running',
+    })
+    const { live, run, dispose } = workerSetup(
+      [
+        canvas({ id: 'a', prompt: '灯塔', sampling: { sampler: 'euler' } }),
+        canvas({ id: 'b', prompt: '风格卡测试', adapters: [{ id: 'unregistered.safetensors', strength: 1 }] }),
+        runningResult,
+      ],
+      'a',
+    )
+    try {
+      // Undefined boardFeatures (loading) must NOT falsely reject Worker sampling; same-canvas running job stays queueable.
+      live.boardFeatures = undefined
+      live.jobs = [{ id: 'job-1', state: 'running' } as never]
+      const loadingQueueable = await run('studio.board.diagnose', { canvasId: 'a' })
+      expect(loadingQueueable).toMatchObject({
+        ok: true,
+        body: { ready: true, busy: true, blocked: false, full: false, selected: true, blockers: [] },
+      })
+      expect(loadingQueueable.body.features).toBeNull()
+
+      // Unregistered Worker LoRA blocks generation on the diagnosed canvas.
+      const badLora = await run('studio.board.diagnose', { canvasId: 'b' })
+      expect(badLora.body.ready).toBe(false)
+      expect(badLora.body.selected).toBe(false)
+      expect((badLora.body.blockers as Array<{ id: string }>).map((item) => item.id)).toContain('adapters')
+
+      // Unread Worker model inventory adds the worker-models blocker.
+      live.workerModels = null
+      const unread = await run('studio.board.diagnose', { canvasId: 'a' })
+      expect(unread.body.ready).toBe(false)
+      expect((unread.body.blockers as Array<{ id: string }>).map((item) => item.id)).toContain('worker-models')
+
+      // Model-aware Worker with empty or all-uninstalled models also blocks generation with bundleId: null.
+      for (const empty of [
+        { models: [], components: [] },
+        { models: [{ id: 'gone', name: 'Gone', installed: false }], components: [] },
+      ] as RemoteWorkerModelInventory[]) {
+        live.workerModels = empty
+        const blockedEmpty = await run('studio.board.diagnose', { canvasId: 'a' })
+        expect(blockedEmpty.body).toMatchObject({ ready: false, bundleId: null })
+        expect((blockedEmpty.body.blockers as Array<{ id: string }>).map((item) => item.id)).toContain('worker-models')
+      }
+    } finally {
+      dispose()
+    }
   })
 })
