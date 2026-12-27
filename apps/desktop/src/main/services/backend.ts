@@ -19,6 +19,7 @@ let child: UtilityProcess | null = null
 let info: BackendInfo = { ready: false, url: null, token: null }
 let unsubscribe: (() => void) | null = null
 let stopping = false
+const inflightRpc = new Map<string, AbortController>()
 
 function handleRpc(message: Record<string, unknown>): void {
   const id = String(message['id'] ?? '')
@@ -31,11 +32,13 @@ function handleRpc(message: Record<string, unknown>): void {
       // child gone
     }
   }
+  const controller = method === 'startEngineJob' ? new AbortController() : undefined
+  if (controller) inflightRpc.set(id, controller)
   void (async () => {
     try {
       if (method === 'startEngineJob') {
         // LoRA ids are resolved and image inputs validated (paths, limits, engine support).
-        respond(await startRequestedEngineJob(params))
+        respond(await startRequestedEngineJob(params, controller?.signal))
       } else if (method === 'importImage') {
         // The LAN web UI uploads the picture's bytes (it has no local path).
         respond(await importImageBytes(String(params['projectId'] ?? ''), Buffer.from(String(params['base64'] ?? ''), 'base64')))
@@ -75,6 +78,8 @@ function handleRpc(message: Record<string, unknown>): void {
       }
     } catch (error) {
       respond(null, error instanceof Error ? error.message : String(error), errorCode(error))
+    } finally {
+      if (controller && inflightRpc.get(id) === controller) inflightRpc.delete(id)
     }
   })()
 }
@@ -109,8 +114,15 @@ export async function startBackend(): Promise<BackendInfo> {
         return
       }
       if (payload?.['type'] === 'rpc') handleRpc(payload)
+      else if (payload?.['type'] === 'rpc-abort') {
+        const id = String(payload['id'] ?? '')
+        inflightRpc.get(id)?.abort()
+        inflightRpc.delete(id)
+      }
     })
     child.on('exit', (code) => {
+      for (const controller of inflightRpc.values()) controller.abort()
+      inflightRpc.clear()
       const unexpected = !stopping && code !== 0
       info = { ready: false, url: null, token: null, error: `backend exited (${code})` }
       if (unexpected) {
@@ -162,6 +174,8 @@ export function getBackendInfo(): BackendInfo {
 
 export function stopBackend(): void {
   stopping = true
+  for (const controller of inflightRpc.values()) controller.abort()
+  inflightRpc.clear()
   unsubscribe?.()
   unsubscribe = null
   try {

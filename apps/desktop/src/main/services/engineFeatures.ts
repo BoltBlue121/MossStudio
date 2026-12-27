@@ -74,13 +74,16 @@ function localCliKind(deviceUuid?: string): CliEngineKind | null {
   return engines[0]!.package.kind as CliEngineKind
 }
 
-export async function getEngineFeatures(target: { deviceUuid?: string; hostId?: string } = {}): Promise<EngineFeatures | null> {
+export async function getEngineFeatures(
+  target: { deviceUuid?: string; hostId?: string } = {},
+  options?: { signal?: AbortSignal },
+): Promise<EngineFeatures | null> {
   if (target.hostId) {
     const host = getTrainingHost(getSettings(), target.hostId)
     if (!host || host.kind !== 'ssh') return null
     // A Worker daemon is asked what it supports; it does not speak the MossInfer protocol over SSH.
     if (isWorkerDaemonHost(host)) return workerEngineFeatures(host)
-    const hello = await remoteEngineHello(host)
+    const hello = await (options?.signal ? remoteEngineHello(host, { signal: options.signal }) : remoteEngineHello(host))
     if (!hello || !protocolCompatible(hello)) return null
     // Input pictures are uploaded to the host; control adapters and live
     // previews are not carried over SSH yet.

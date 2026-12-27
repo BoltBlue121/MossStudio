@@ -162,6 +162,8 @@ export interface ParamsPanelProps {
   } | null
   /** The LoRA of the Worker host picked as 运行位置 (null while unknown); absent for this computer and SSH hosts. */
   workerAdapters?: readonly WorkerAdapterEntry[] | null
+  /** Scanned catalog adapters on a pure-SSH host; null while loading/failed, undefined when local. */
+  sshAdapters?: readonly AdapterEntry[] | null
   settings: Settings | null
   gpuInventory: GpuInventorySnapshot | null
   hosts: ManagedHost[]
@@ -225,6 +227,7 @@ function CanvasParams({
   bundle,
   workerModels,
   workerAdapters,
+  sshAdapters,
   settings,
   gpuInventory,
   hosts,
@@ -502,7 +505,8 @@ function CanvasParams({
                   <LoraSection
                     adapters={adapters}
                     catalog={catalog}
-                    entries={workerHost ? workerAdapters : undefined}
+                    entries={workerHost ? workerAdapters : sshAdapters}
+                    entriesUnknown={workerHost ? workerAdapters === null || workerAdapters?.length === 0 : sshAdapters === null}
                     readOnly={readOnly}
                     unsupported={loraUnsupported}
                     description={description}
@@ -887,6 +891,7 @@ export function LoraSection({
   adapters,
   catalog,
   entries,
+  entriesUnknown,
   readOnly = false,
   unsupported = false,
   hint,
@@ -897,8 +902,10 @@ export function LoraSection({
 }: {
   adapters: ReturnType<typeof normalizeCanvasAdapters>
   catalog: Catalog | null
-  /** The Worker host's LoRA instead of this computer's library; null while unknown (rows then never show as missing). */
-  entries?: readonly WorkerAdapterEntry[] | null
+  /** Remote host's LoRA entries instead of this computer's library; null while unknown. */
+  entries?: readonly AdapterEntry[] | null
+  /** When true, remote LoRA availability is not known yet so rows are not flagged missing. */
+  entriesUnknown?: boolean
   readOnly?: boolean
   /** The engine has no LoRA: nothing to add; rows already there stay so they can be removed. */
   unsupported?: boolean
@@ -911,10 +918,8 @@ export function LoraSection({
 }): React.JSX.Element | null {
   const profiles = useLoraProfiles()
   const library: readonly AdapterEntry[] | undefined = entries === undefined ? catalog?.adapters : (entries ?? undefined)
-  const adapterRows = adapterStatuses(adapters, library).map((row) =>
-    // Not read from the Worker yet: unknown, not missing.
-    entries === null || (entries && !entries.length) ? { ...row, installed: true } : row,
-  )
+  const unknown = entriesUnknown ?? (entries === null || Boolean(entries && !entries.length))
+  const adapterRows = adapterStatuses(adapters, library).map((row) => (unknown ? { ...row, installed: true } : row))
   const loraUnsupported = unsupported
   const setAdapters = onChange
   return (
@@ -1025,6 +1030,7 @@ function StylePanel({
   canvas,
   catalog,
   workerAdapters,
+  sshAdapters,
   inputs,
   onChange,
   onOpenAdapters,
@@ -1061,7 +1067,8 @@ function StylePanel({
           <LoraSection
             adapters={normalizeCanvasAdapters(canvas.adapters)}
             catalog={catalog}
-            entries={workerAdapters}
+            entries={workerAdapters !== undefined ? workerAdapters : sshAdapters}
+            entriesUnknown={workerAdapters !== undefined ? workerAdapters === null || workerAdapters.length === 0 : sshAdapters === null}
             unsupported={loraUnsupported}
             description={canvas.prompt}
             onDescriptionChange={(update) => onChange((current) => withDescription(current, update(current.prompt)))}

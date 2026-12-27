@@ -96,7 +96,8 @@ describe('scanRemoteModels', () => {
     expect(inventory.root).toBe('/models')
     expect(inventory.files).toBe(remoteFiles.length)
     expect(inventory.models.find((model) => model.id === 'moss-sft-dit')!.path).toBe(snapshot)
-    expect(state.commands[0]).toContain("test -d '/models' && find '/models' -maxdepth 8")
+    expect(state.commands[0]).toContain("r='/models'")
+    expect(state.commands[0]).toContain('find -H "$r" -maxdepth 8')
   })
 
   it('falls back to the host or default models root', async () => {

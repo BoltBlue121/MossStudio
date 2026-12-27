@@ -42,6 +42,14 @@ function mount(
     held?: boolean
     catalog?: Catalog
     remoteHost?: ManagedHost | null
+    remoteInventory?: {
+      root: string
+      files: number
+      models: Array<{ id: string; installed: boolean; path?: string }>
+      adapters: Array<{ id: string; installed: boolean; path?: string }>
+    } | null
+    remoteInventoryStatus?: 'loading' | 'error' | 'ready'
+    remoteInventoryError?: string | null
     workerAdapters?: readonly WorkerAdapterEntry[] | null
     /** What the Worker daemon lists; an older daemon's answer unless given. */
     workerModels?: RemoteWorkerModelInventory | null
@@ -91,6 +99,9 @@ function mount(
       catalog: options.catalog ?? catalogFixture({ installed: SFT_BUNDLE_IDS }),
       preferredBundleId: null,
       remoteHost: options.remoteHost ?? null,
+      remoteInventory: options.remoteInventory,
+      remoteInventoryStatus: options.remoteInventoryStatus,
+      remoteInventoryError: options.remoteInventoryError,
       workerAdapters: options.workerAdapters,
       workerModels: options.workerModels === undefined ? { models: [], components: [], unsupported: true } : options.workerModels,
       workerModelPick: options.workerModelPick,
@@ -389,5 +400,201 @@ describe('studio/useGenerate on a Worker host', () => {
     uninstall?.()
     const sshRun = mount([scene()], { remoteHost: ssh })
     expect((await sshRun.api().generate('scene')).error).toBe('「render-box」还没有设置模型位置，请到 设置 › 设备与引擎 填写')
+  })
+
+  it('submits installed catalog LoRAs on a pure-SSH host and refuses missing, local-only or unread remote LoRAs', async () => {
+    const ssh = worker({ id: 'h-ssh', name: 'Colab GPU', remoteBackend: 'moss-ssh', modelPath: '/models/sft' })
+    const cat = catalogFixture({ installed: SFT_BUNDLE_IDS })
+    cat.adapters = [
+      ...cat.adapters.map((entry) => ({ ...entry, installed: entry.id === 'lora-destripe' })),
+      {
+        id: 'lora-local-import',
+        name: 'My Local LoRA',
+        provider: 'local',
+        repo: '',
+        revision: '',
+        kind: 'lora',
+        license: '',
+        files: ['local.safetensors'],
+        sizeBytes: 1,
+        tags: ['local-file'],
+        installed: false,
+        installedBytes: 0,
+      },
+    ]
+
+    const ok = mount(
+      [
+        scene({
+          adapters: [
+            { id: 'lora-destripe', strength: 0.75 },
+            { id: 'lora-local-import', strength: 0 },
+          ],
+        }),
+      ],
+      {
+        catalog: cat,
+        remoteHost: ssh,
+        remoteInventoryStatus: 'ready',
+      },
+    )
+    expect(await ok.api().generate('scene')).toMatchObject({ queued: true })
+    expect(ok.sent[0]).toMatchObject({ hostId: 'h-ssh', adapters: [{ id: 'lora-destripe', strength: 0.75 }] })
+
+    act(() => root?.unmount())
+    uninstall?.()
+    const missing = mount([scene({ adapters: [{ id: 'lora-beauty', strength: 1 }] })], {
+      catalog: cat,
+      remoteHost: ssh,
+      remoteInventoryStatus: 'ready',
+    })
+    expect(await missing.api().generate('scene')).toMatchObject({
+      queued: false,
+      error: expect.stringContaining('「Colab GPU」上还没有下载 LoRA'),
+    })
+    expect(missing.sent).toHaveLength(0)
+
+    act(() => root?.unmount())
+    uninstall?.()
+    const localOnly = mount([scene({ adapters: [{ id: 'lora-local-import', strength: 1 }] })], {
+      catalog: cat,
+      remoteHost: ssh,
+      remoteInventoryStatus: 'ready',
+    })
+    expect(await localOnly.api().generate('scene')).toMatchObject({
+      queued: false,
+      error: 'LoRA 「My Local LoRA」仅在本机可用，暂不支持在「Colab GPU」上使用，请移除',
+    })
+
+    act(() => root?.unmount())
+    uninstall?.()
+    const loading = mount([scene({ adapters: [{ id: 'lora-destripe', strength: 1 }] })], {
+      catalog: cat,
+      remoteHost: ssh,
+      remoteInventoryStatus: 'loading',
+    })
+    expect(await loading.api().generate('scene')).toMatchObject({
+      queued: false,
+      error: '正在读取「Colab GPU」上的 LoRA 列表…',
+    })
+    expect(loading.sent).toHaveLength(0)
+
+    // Style-node-only LoRA, duplicate canvas/style ID, and strength 0 on a pure-SSH host.
+    act(() => root?.unmount())
+    uninstall?.()
+    const styleNode = canvas({
+      id: 'style-1',
+      kind: 'style',
+      title: '水彩风格',
+      prompt: '水彩质感',
+      adapters: [
+        { id: 'lora-destripe', strength: 0.6 },
+        { id: 'lora-beauty', strength: 0 },
+      ],
+    })
+    const fromStyle = mount([scene({ inputs: { styles: { links: [{ canvasId: 'style-1' }] } } }), styleNode], {
+      catalog: cat,
+      remoteHost: ssh,
+      remoteInventoryStatus: 'ready',
+    })
+    expect(await fromStyle.api().generate('scene')).toMatchObject({ queued: true })
+    expect(fromStyle.sent[0]).toMatchObject({ hostId: 'h-ssh', adapters: [{ id: 'lora-destripe', strength: 0.6 }] })
+
+    // When both canvas and style carry the same LoRA id, the canvas's strength takes precedence without duplication.
+    act(() => root?.unmount())
+    uninstall?.()
+    const dedup = mount(
+      [
+        scene({
+          adapters: [{ id: 'lora-destripe', strength: 1.1 }],
+          inputs: { styles: { links: [{ canvasId: 'style-1' }] } },
+        }),
+        styleNode,
+      ],
+      { catalog: cat, remoteHost: ssh, remoteInventoryStatus: 'ready' },
+    )
+    expect(await dedup.api().generate('scene')).toMatchObject({ queued: true })
+    expect(dedup.sent[0]).toMatchObject({ hostId: 'h-ssh', adapters: [{ id: 'lora-destripe', strength: 1.1 }] })
+
+    // If a slow submit times out after main already queued a job for that canvas, useGenerate cancels the orphan.
+    act(() => root?.unmount())
+    uninstall?.()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const slow = mount([scene({ adapters: [{ id: 'lora-destripe', strength: 1 }] })], {
+        held: true,
+        catalog: cat,
+        remoteHost: ssh,
+        remoteInventoryStatus: 'ready',
+      })
+      const pending = slow.api().generate('scene')
+      const placeholder = slow.board.current.find((item) => item.kind === 'result')!
+      slow.backend.state.jobs = [
+        {
+          id: 'job-orphan-1',
+          instanceId: 'engine',
+          instanceName: 'SFT',
+          workspace: 'clover',
+          projectId: 'project-1',
+          canvasId: placeholder.id,
+          kind: 'inference',
+          mode: 'runner',
+          engine: 'mossinfer',
+          state: 'starting',
+          stage: 'idle',
+          params: { prompt: '海边的灯塔', negativePrompt: '', width: 1024, height: 1024, steps: 20, cfg: 4, seed: 1, profile: 'base' },
+          progress: { stage: 'idle', current: 0, total: 20, percent: 0 },
+          startedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ]
+      await vi.advanceTimersByTimeAsync(SUBMIT_TIMEOUT_MS)
+      expect(await pending).toMatchObject({ queued: false })
+      expect(slow.backend.callsTo(Ipc.jobCancel)).toContainEqual({ id: 'job-orphan-1' })
+
+      // Abort during response.json() body read must still count as timeout and cancel any orphan job.
+      act(() => root?.unmount())
+      uninstall?.()
+      const bodyAbort = mount([scene({ adapters: [{ id: 'lora-destripe', strength: 1 }] })], {
+        catalog: cat,
+        remoteHost: ssh,
+        remoteInventoryStatus: 'ready',
+      })
+      vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => ({
+        ok: true,
+        status: 200,
+        json: () =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true })
+          }),
+      }))
+      const pendingBody = bodyAbort.api().generate('scene')
+      const bodyPlaceholder = bodyAbort.board.current.find((item) => item.kind === 'result')!
+      bodyAbort.backend.state.jobs = [
+        {
+          id: 'job-orphan-body',
+          instanceId: 'engine',
+          instanceName: 'SFT',
+          workspace: 'clover',
+          projectId: 'project-1',
+          canvasId: bodyPlaceholder.id,
+          kind: 'inference',
+          mode: 'runner',
+          engine: 'mossinfer',
+          state: 'starting',
+          stage: 'idle',
+          params: { prompt: '海边的灯塔', negativePrompt: '', width: 1024, height: 1024, steps: 20, cfg: 4, seed: 1, profile: 'base' },
+          progress: { stage: 'idle', current: 0, total: 20, percent: 0 },
+          startedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ]
+      await vi.advanceTimersByTimeAsync(SUBMIT_TIMEOUT_MS)
+      expect(await pendingBody).toMatchObject({
+        queued: false,
+        error: '生成服务没有回应，这一张没有发出去，请再试一次',
+      })
+      expect(bodyAbort.backend.callsTo(Ipc.jobCancel)).toContainEqual({ id: 'job-orphan-body' })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

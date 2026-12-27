@@ -54,7 +54,7 @@ import {
 } from './nodes'
 import { withDescription } from './prompt'
 import type { Rect } from './boardLayout'
-import { deriveReadiness, isWorkerRun, resolveBundle } from './readiness'
+import { deriveReadiness, isBundleInRemoteInventory, isWorkerRun, resolveBundle, type RemoteModelInventoryView } from './readiness'
 import {
   boardCanvases,
   canDropRun,
@@ -93,6 +93,10 @@ export interface StudioCapabilityDeps {
   remoteHost: ManagedHost | null
   /** True when the selected catalog bundle is completely installed on the picked pure-SSH host. */
   remoteBundleInstalled?: boolean
+  /** Scanned pure-SSH inventory so `studio.board.diagnose` checks whichever canvas is queried. */
+  remoteInventory?: RemoteModelInventoryView | null
+  remoteInventoryStatus?: 'loading' | 'error' | 'ready'
+  remoteInventoryError?: string | null
   boardFeatures: EngineFeatures | null | undefined
   controlAdapters: readonly ControlAdapterEntry[]
   controlAdaptersLoaded: boolean
@@ -202,9 +206,23 @@ export function registerStudioCapabilities(
       engine: deps.engineReadiness,
       setupDone: deps.settings ? deps.settings.onboardingState === 'completed' || deps.settings.onboardingState === 'dismissed' : true,
       remote: deps.remoteHost
-        ? { name: deps.remoteHost.name, modelPath: deps.remoteHost.modelPath, remoteBackend: deps.remoteHost.remoteBackend }
+        ? {
+            id: deps.remoteHost.id,
+            name: deps.remoteHost.name,
+            modelPath: deps.remoteHost.modelPath,
+            remoteBackend: deps.remoteHost.remoteBackend,
+          }
         : null,
-      remoteBundleInstalled: deps.remoteBundleInstalled,
+      remoteBundleInstalled:
+        deps.remoteInventory !== undefined
+          ? Boolean(
+              deps.remoteHost &&
+              deps.remoteHost.remoteBackend !== 'worker-daemon' &&
+              isBundleInRemoteInventory(bundle.bundle, deps.remoteInventory),
+            )
+          : deps.remoteBundleInstalled,
+      remoteInventoryStatus: deps.remoteInventoryStatus,
+      remoteInventoryError: deps.remoteInventoryError,
       inputBlockers,
       update: deps.update,
       features,

@@ -272,7 +272,14 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
   const [gpuInventory, setGpuInventory] = useState<GpuInventorySnapshot | null>(null)
   const [hosts, setHosts] = useState<ManagedHost[]>([])
   const [remoteHostId, setRemoteHostId] = useState(() => readStorage(HOST_KEY) ?? '')
-  const [remoteInventory, setRemoteInventory] = useState<{ hostId: string; data: RemoteModelInventoryView } | null>(null)
+  const [remoteInventory, setRemoteInventory] = useState<{
+    key: string
+    loading: boolean
+    error: string | null
+    data: RemoteModelInventoryView | null
+  } | null>(null)
+  const [remoteInventoryRound, setRemoteInventoryRound] = useState(0)
+  const reloadRemoteInventory = useCallback(() => setRemoteInventoryRound((value) => value + 1), [])
   // The model picked on each Worker host, kept apart from the 画面's own (see canvasModelForWorkerPick).
   const [workerPicks, setWorkerPicks] = useState(() => parseWorkerModelPicks(readStorage(WORKER_MODEL_KEY)))
   useEffect(() => writeStorage(LEGACY_WORKER_MODEL_KEY, null), [])
@@ -324,7 +331,21 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
   // A Worker daemon picked as 运行位置 reports its own detected models and registered LoRAs.
   const workerHost = isWorkerDaemonHost(remoteHost) ? remoteHost : null
   const sshRemoteHost = remoteHost && !workerHost ? remoteHost : null
-  const activeRemoteInventory = sshRemoteHost && remoteInventory?.hostId === sshRemoteHost.id ? remoteInventory.data : null
+  const sshRemoteKey = sshRemoteHost
+    ? [sshRemoteHost.id, sshRemoteHost.host, sshRemoteHost.port ?? '', sshRemoteHost.user, sshRemoteHost.modelsRoot ?? ''].join('\0')
+    : ''
+  const currentRemoteInventory = sshRemoteHost && remoteInventory?.key === sshRemoteKey ? remoteInventory : null
+  const activeRemoteInventory = currentRemoteInventory?.data ?? null
+  const remoteInventoryStatus: 'loading' | 'error' | 'ready' | undefined = sshRemoteHost
+    ? !currentRemoteInventory || currentRemoteInventory.loading
+      ? 'loading'
+      : currentRemoteInventory.error
+        ? 'error'
+        : currentRemoteInventory.data
+          ? 'ready'
+          : 'loading'
+    : undefined
+  const remoteInventoryError = sshRemoteHost ? (currentRemoteInventory?.error ?? null) : null
   const hasManualRemotePath = Boolean(sshRemoteHost?.modelPath?.trim())
   const effectiveCatalog = useMemo(
     () =>
@@ -332,6 +353,10 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
         ? (catalogWithRemoteInventory(catalog, activeRemoteInventory, hasManualRemotePath) ?? null)
         : catalog,
     [catalog, sshRemoteHost, activeRemoteInventory, hasManualRemotePath],
+  )
+  const sshAdapters = useMemo(
+    () => (sshRemoteHost ? (remoteInventoryStatus === 'ready' ? (effectiveCatalog?.adapters ?? []) : null) : undefined),
+    [sshRemoteHost, remoteInventoryStatus, effectiveCatalog],
   )
   const workerModels = useWorkerModels(workerHost?.id ?? null)
   const workerModelPick = workerHost ? (workerPicks.get(workerHost.id) ?? null) : null
@@ -352,7 +377,10 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
     () => (workerHost && workerModels.inventory ? workerModelBundles(workerModels.inventory.models) : []),
     [workerHost, workerModels.inventory],
   )
-  const localInstalledLoraCount = useMemo(() => catalog?.adapters.filter((a) => a.installed).length ?? 0, [catalog])
+  const installedLoraCount = useMemo(() => {
+    if (sshRemoteHost) return sshAdapters ? sshAdapters.filter((a) => a.installed && a.kind !== 'dmd').length : 0
+    return catalog?.adapters.filter((a) => a.installed).length ?? 0
+  }, [sshRemoteHost, sshAdapters, catalog])
   const botWorkspace = useMossBotWorkspace({
     enabled: mossBotEnabled,
     botMode,
@@ -462,7 +490,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
       activeBundle: bundle.bundle,
       bundles: workerHost ? workerAvailableBundles : localInstalledBundles,
       isWorker: Boolean(workerHost),
-      loraCount: workerHost ? (workerAdapters?.length ?? 0) : localInstalledLoraCount,
+      loraCount: workerHost ? (workerAdapters?.length ?? 0) : installedLoraCount,
       onSelectHost: selectRemoteHost,
       onTestHost: async (id) => {
         try {
@@ -539,8 +567,12 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
     engine: engineReadiness,
     // While first-run preparation is still going ('active'), its page is where progress shows.
     setupDone: settings ? settings.onboardingState === 'completed' || settings.onboardingState === 'dismissed' : true,
-    remote: remoteHost ? { name: remoteHost.name, modelPath: remoteHost.modelPath, remoteBackend: remoteHost.remoteBackend } : null,
+    remote: remoteHost
+      ? { id: remoteHost.id, name: remoteHost.name, modelPath: remoteHost.modelPath, remoteBackend: remoteHost.remoteBackend }
+      : null,
     remoteBundleInstalled,
+    remoteInventoryStatus,
+    remoteInventoryError,
     // Until a Worker's model list is read, a run would quietly go to the daemon's default model.
     inputBlockers:
       workerHost && !workerModels.inventory
@@ -584,6 +616,8 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
     preferredBundleId,
     remoteHost,
     remoteInventory: activeRemoteInventory,
+    remoteInventoryStatus,
+    remoteInventoryError,
     workerModels: workerHost ? workerModels.inventory : null,
     workerModelPick,
     workerAdapters,
@@ -637,17 +671,28 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
     }
   }, [remoteEnabled])
 
-  // Pure-SSH machines scan their installed catalog bundles so generation needs no duplicate local weights.
+  // Pure-SSH machines scan their installed catalog bundles and LoRAs so generation needs no duplicate local weights.
   useEffect(() => {
     const hostId = sshRemoteHost?.id
-    if (!hostId) return
+    if (!hostId || !sshRemoteKey) return
     let alive = true
+    let seq = 0
     const load = (): void => {
+      const currentSeq = ++seq
+      setRemoteInventory((prev) =>
+        prev?.key === sshRemoteKey
+          ? { ...prev, loading: true, error: null }
+          : { key: sshRemoteKey, loading: true, error: null, data: null },
+      )
       void call<RemoteModelInventoryView>(Ipc.modelsRemoteInventory, { hostId })
         .then((data) => {
-          if (alive) setRemoteInventory({ hostId, data })
+          if (alive && seq === currentSeq) setRemoteInventory({ key: sshRemoteKey, loading: false, error: null, data })
         })
-        .catch(() => undefined)
+        .catch((reason: unknown) => {
+          if (!alive || seq !== currentSeq) return
+          const message = reason instanceof Error ? reason.message : String(reason)
+          setRemoteInventory({ key: sshRemoteKey, loading: false, error: message, data: null })
+        })
     }
     load()
     const stopHosts = onEvent(Events.hostsChanged, (payload: unknown) => {
@@ -663,7 +708,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
       stopHosts()
       stopModels()
     }
-  }, [sshRemoteHost?.id])
+  }, [sshRemoteHost?.id, sshRemoteKey, remoteInventoryRound])
 
   // `project` is a new object every render; its refs and actions are stable.
   // Effects depend on those, so a job progress tick does not re-run them.
@@ -1020,6 +1065,9 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
     update,
     remoteHost,
     remoteBundleInstalled,
+    remoteInventory: activeRemoteInventory,
+    remoteInventoryStatus,
+    remoteInventoryError,
     boardFeatures,
     controlAdapters,
     controlAdaptersLoaded,
@@ -1487,7 +1535,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
           <div className="flex min-h-0 flex-1 flex-col">
             <ParamsPanel
               canvas={selected}
-              catalog={catalog}
+              catalog={effectiveCatalog}
               bundle={bundle}
               workerModels={
                 workerHost
@@ -1501,6 +1549,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
                   : null
               }
               workerAdapters={workerHost ? workerAdapters : undefined}
+              sshAdapters={sshAdapters}
               settings={settings}
               gpuInventory={gpuInventory}
               hosts={hosts}
@@ -1691,11 +1740,12 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
           }}
           describeModel={(canvas) => {
             if (workerHost) return { label: `远端主机 · ${workerHost.name}`, ready: true }
-            if (!catalog) return null
-            const choice = resolveBundle(catalog, canvas.modelBundleId, preferredBundleId)
+            const activeCatalog = effectiveCatalog ?? catalog
+            if (!activeCatalog) return null
+            const choice = resolveBundle(activeCatalog, canvas.modelBundleId, preferredBundleId)
             if (!choice.bundle) return { label: choice.unavailable ? '找不到选的模型' : '没有模型', ready: false }
-            // A remote host's models are checked when the job starts there.
-            const ready = choice.installed || Boolean(remoteHost)
+            // On a pure-SSH host with a scanned inventory and no manual path, readiness follows the scanned catalog.
+            const ready = choice.installed || Boolean(remoteHost && (!activeRemoteInventory || hasManualRemotePath))
             return { label: ready ? choice.bundle.name : `${choice.bundle.name} · 未下载`, ready }
           }}
           onChangeDescription={(canvasId, text) => project.updateCanvas(canvasId, (canvas) => withDescription(canvas, text))}
@@ -1848,7 +1898,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
       <AdapterPicker
         open={adapterPickerOpen}
         selected={normalizeCanvasAdapters(selected?.adapters)}
-        catalog={workerHost ? workerAdapters : catalog?.adapters}
+        catalog={workerHost ? workerAdapters : sshRemoteHost ? sshAdapters : catalog?.adapters}
         remoteWorker={
           workerHost
             ? {
@@ -1856,6 +1906,20 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
                 loading: workerLoras.loading,
                 error: workerLoras.error,
                 onChanged: workerLoras.reload,
+              }
+            : undefined
+        }
+        remoteHost={
+          sshRemoteHost
+            ? {
+                host: { id: sshRemoteHost.id, name: sshRemoteHost.name },
+                loading: remoteInventoryStatus === 'loading',
+                error: remoteInventoryError,
+                onRetry: reloadRemoteInventory,
+                onManageModels: () => {
+                  setAdapterPickerOpen(false)
+                  void navigate(`/models?tab=lora&hostId=${encodeURIComponent(sshRemoteHost.id)}`)
+                },
               }
             : undefined
         }

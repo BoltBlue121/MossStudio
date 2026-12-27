@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { AdapterEntry, Catalog, EngineReadiness, ModelBundle, ModelEntry } from '@shared/types'
 import {
   bundleInstalled,
+  catalogWithRemoteInventory,
   deriveReadiness,
   inputsUnavailableReason,
   installedBundles,
@@ -200,11 +201,28 @@ describe('studio/readiness deriveReadiness', () => {
     expect(deriveReadiness(input({ remote: { name: 'gpu-box', remoteBackend: 'moss-ssh' } })).blockers.map((item) => item.id)).toEqual([
       'remote-path',
     ])
+    // A local-only adapter is still refused on an SSH host, while an installed remote catalog LoRA is allowed.
     expect(
-      deriveReadiness(input({ canvas: withLora, remote: { name: 'gpu-box', modelPath: '/m', remoteBackend: 'moss-ssh' } })).blockers.map(
-        (item) => item.id,
-      ),
-    ).toEqual(['remote-adapters'])
+      deriveReadiness(input({ canvas: withLora, remote: { id: 'gpu-1', name: 'gpu-box', modelPath: '/m', remoteBackend: 'moss-ssh' } }))
+        .blockers,
+    ).toEqual([{ id: 'remote-adapters', message: 'LoRA 「LoRA style」仅在本机可用，暂不支持在「gpu-box」上使用，请移除' }])
+    const remoteCat = catalog({
+      adapters: [
+        { ...adapter('destripe', true), provider: 'hf', repo: 'org/destripe', files: ['loras/destripe.safetensors'] },
+        { ...adapter('absent', false), provider: 'hf', repo: 'org/absent', files: ['a.safetensors'] },
+      ],
+    })
+    expect(
+      deriveReadiness(
+        input({
+          catalog: remoteCat,
+          bundle: resolveBundle(remoteCat, undefined, null),
+          canvas: canvas({ prompt: 'x', adapters: [{ id: 'destripe', strength: 0.8 }] }),
+          remote: { id: 'gpu-1', name: 'gpu-box', modelPath: '/m', remoteBackend: 'moss-ssh' },
+          remoteInventoryStatus: 'ready',
+        }),
+      ).blockers,
+    ).toEqual([])
     expect(deriveReadiness(input({ canvas: withLora, features: cliEngineFeatures('vulkan') })).blockers.map((item) => item.id)).toEqual([
       'lora-unsupported',
     ])
@@ -264,7 +282,7 @@ describe('studio/readiness deriveReadiness', () => {
     ).toBe('model-none')
   })
 
-  it('names missing LoRAs and refuses LoRAs on remote runs', () => {
+  it('names missing LoRAs locally and checks SSH remote catalog LoRAs, loading, and errors', () => {
     const withLora = canvas({
       prompt: 'x',
       adapters: [
@@ -275,10 +293,86 @@ describe('studio/readiness deriveReadiness', () => {
     const local = deriveReadiness(input({ canvas: withLora })).blockers
     expect(local.map((item) => item.id)).toEqual(['adapters'])
     expect(local[0]!.message).toContain('「LoRA gone」')
-    const remote = deriveReadiness(
-      input({ canvas: canvas({ prompt: 'x', adapters: [{ id: 'style', strength: 1 }] }), remote: { name: 'r', modelPath: '/m' } }),
-    ).blockers
-    expect(remote.map((item) => item.id)).toEqual(['remote-adapters'])
+
+    const sshCat = catalog({
+      adapters: [
+        { ...adapter('destripe', false), provider: 'hf', repo: 'org/destripe', files: ['loras/destripe.safetensors'] },
+        { ...adapter('dmd-8', true), provider: 'hf', kind: 'dmd', repo: 'org/dmd', files: ['lora.safetensors'] },
+        adapter('local-only', true),
+      ],
+    })
+    const ssh = { id: 'h-ssh', name: 'r', modelPath: '/m', remoteBackend: 'moss-ssh' as const }
+    // Even an installed DMD adapter from an old project is refused as a manual LoRA on SSH.
+    expect(
+      deriveReadiness(
+        input({
+          catalog: sshCat,
+          bundle: resolveBundle(sshCat, undefined, null),
+          canvas: canvas({ prompt: 'x', adapters: [{ id: 'dmd-8', strength: 1 }] }),
+          remote: ssh,
+          remoteInventoryStatus: 'ready',
+        }),
+      ).blockers,
+    ).toEqual([{ id: 'remote-adapters', message: '「LoRA dmd-8」是加速组件，不能作为 LoRA 手动加载，请移除' }])
+    // Missing catalog LoRA on SSH directs to that host's LoRA tab.
+    expect(
+      deriveReadiness(
+        input({
+          catalog: sshCat,
+          bundle: resolveBundle(sshCat, undefined, null),
+          canvas: canvas({ prompt: 'x', adapters: [{ id: 'destripe', strength: 1 }] }),
+          remote: ssh,
+          remoteInventoryStatus: 'ready',
+        }),
+      ).blockers,
+    ).toEqual([
+      {
+        id: 'adapters',
+        message: '「r」上还没有下载 LoRA 「LoRA destripe」，请先下载或移除',
+        action: { label: '去下载', to: '/models?tab=lora&hostId=h-ssh' },
+      },
+    ])
+    // While SSH remote inventory is loading or failed, never fall back to local adapter flags.
+    expect(
+      deriveReadiness(
+        input({
+          catalog: sshCat,
+          bundle: resolveBundle(sshCat, undefined, null),
+          canvas: canvas({ prompt: 'x', adapters: [{ id: 'destripe', strength: 1 }] }),
+          remote: ssh,
+          remoteInventoryStatus: 'loading',
+        }),
+      ).blockers,
+    ).toEqual([{ id: 'remote-adapters', message: '正在读取「r」上的 LoRA 列表…' }])
+    expect(
+      deriveReadiness(
+        input({
+          catalog: sshCat,
+          bundle: resolveBundle(sshCat, undefined, null),
+          canvas: canvas({ prompt: 'x', adapters: [{ id: 'destripe', strength: 1 }] }),
+          remote: ssh,
+          remoteInventoryStatus: 'error',
+          remoteInventoryError: 'ssh timeout',
+        }),
+      ).blockers,
+    ).toEqual([{ id: 'remote-adapters', message: '没能读取「r」上的 LoRA 列表：ssh timeout' }])
+    // catalogWithRemoteInventory never leaks local adapter flags even when manual modelPath is set.
+    const overlaid = catalogWithRemoteInventory(
+      catalog({
+        adapters: [
+          { ...adapter('remote-ok', false), provider: 'hf', repo: 'org/ok', files: ['ok.safetensors'] },
+          { ...adapter('local-hf', true), provider: 'hf', repo: 'org/local-hf', files: ['l.safetensors'] },
+          adapter('local-only', true),
+        ],
+      }),
+      { root: '/m', files: 1, models: [], adapters: [{ id: 'remote-ok', installed: true, path: '/m/ok' }] },
+      true,
+    )!
+    expect(overlaid.adapters.map((item) => [item.id, item.installed])).toEqual([
+      ['remote-ok', true],
+      ['local-hf', false],
+      ['local-only', false],
+    ])
   })
 
   it('never requires a LoRA at strength 0, here or on another computer', () => {
@@ -413,11 +507,21 @@ describe('studio/readiness on a CLI engine (兼容模式 / AMD 原生)', () => {
     expect(deriveReadiness(input({ canvas: lora, features: null })).blockers).toEqual([])
   })
 
-  it('a remote run keeps its own LoRA message', () => {
+  it('blocks an SSH run when the remote engine reports lora unsupported', () => {
+    const sshCat = catalog({
+      adapters: [{ ...adapter('style', true), provider: 'hf', repo: 'org/style', files: ['style.safetensors'] }],
+    })
     const { blockers } = deriveReadiness(
-      input({ canvas: lora, features: cliEngineFeatures('vulkan'), remote: { name: 'Lab', modelPath: '/m' } }),
+      input({
+        catalog: sshCat,
+        bundle: resolveBundle(sshCat, undefined, null),
+        canvas: lora,
+        features: { ...engineFeaturesFixture(), lora: false },
+        remote: { name: 'Lab', modelPath: '/m' },
+        remoteInventoryStatus: 'ready',
+      }),
     )
-    expect(blockers.map((blocker) => blocker.id)).toEqual(['remote-adapters'])
+    expect(blockers).toEqual([{ id: 'lora-unsupported', message: '远端引擎不支持 LoRA，请移除 LoRA 后再生成' }])
   })
 
   it('blocks a bundle that is not a bf16 diffusers folder, with where to fix it', () => {
