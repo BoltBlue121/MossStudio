@@ -1,7 +1,7 @@
 import { act, createElement, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import type { ProjectLayer } from '@shared/types'
+import type { ManagedHost, ProjectCanvas, ProjectLayer, Settings } from '@shared/types'
 import { loadStore } from '../../helpers/renderer'
 import { canvas, layer } from './fixtures'
 
@@ -122,5 +122,135 @@ describe('Studio region panel layout stability', () => {
       root = null
       container = null
     }
+  })
+
+  it('surfaces #studio-location persistently at the top of ParamsPanel across all card states when remote hosts are configured', async () => {
+    await loadStore('ready')
+
+    const hosts: ManagedHost[] = [
+      {
+        id: 'ssh-worker-1',
+        name: 'A Very Long Remote GPU Worker Name For Narrow Sidebars',
+        kind: 'ssh',
+        remoteBackend: 'worker-daemon',
+        trainerRoot: '',
+        status: 'ok',
+        devices: [],
+      },
+      {
+        id: 'ssh-offline',
+        name: 'Offline Box',
+        kind: 'ssh',
+        remoteBackend: 'moss-ssh',
+        trainerRoot: '',
+        status: 'error',
+        devices: [],
+      },
+    ]
+
+    const renderPanel = async (opts: {
+      canvas: ProjectCanvas | null
+      settings: Settings | null
+      hosts: ManagedHost[]
+      remoteHostId?: string
+      onRemoteHostChange?: (id: string) => void
+    }) => {
+      act(() => root?.unmount())
+      container?.remove()
+      container = document.createElement('div')
+      document.body.append(container)
+      root = createRoot(container)
+      await act(async () => {
+        root!.render(
+          createElement(
+            ToastProviderComponent,
+            null,
+            createElement(ParamsPanelComponent, {
+              canvas: opts.canvas,
+              catalog: null,
+              bundle: { bundle: null, installed: false, unavailable: false },
+              settings: opts.settings,
+              gpuInventory: null,
+              hosts: opts.hosts,
+              remoteHostId: opts.remoteHostId ?? '',
+              onRemoteHostChange: opts.onRemoteHostChange ?? (() => undefined),
+              blockers: [],
+              prompt: null,
+              blocked: false,
+              going: false,
+              queued: 0,
+              full: false,
+              onChange: () => undefined,
+              onPickBundle: () => undefined,
+              onOpenAdapters: () => undefined,
+              onGenerate: () => undefined,
+              onCopyAsLayout: () => undefined,
+              onAddCanvas: () => undefined,
+              onNavigate: () => undefined,
+            }),
+          ),
+        )
+      })
+    }
+
+    const enabled = { remoteHostsEnabled: true } as unknown as Settings
+    const disabled = { remoteHostsEnabled: false } as unknown as Settings
+
+    // Hidden when feature flag is off or no hosts are configured.
+    await renderPanel({ canvas: canvas(), settings: disabled, hosts })
+    expect(container!.querySelector('#studio-location')).toBeNull()
+    await renderPanel({ canvas: canvas(), settings: enabled, hosts: [] })
+    expect(container!.querySelector('#studio-location')).toBeNull()
+
+    // Visible and enabled across empty, image, style, read-only result, and layout cards on default tab.
+    const states: Array<ProjectCanvas | null> = [
+      null,
+      canvas({ id: 'img1', kind: 'image', imagePath: 'p/a.png' }),
+      canvas({ id: 'sty1', kind: 'style', title: '风格 1', layers: [] }),
+      canvas({ id: 'res1', kind: 'result', title: '结果 1' }),
+      canvas({ id: 'lay1', kind: 'layout', title: '画面 1' }),
+    ]
+    for (const currentCanvas of states) {
+      const picked: string[] = []
+      await renderPanel({
+        canvas: currentCanvas,
+        settings: enabled,
+        hosts,
+        remoteHostId: 'ssh-offline',
+        onRemoteHostChange: (id) => picked.push(id),
+      })
+      const selects = container!.querySelectorAll<HTMLSelectElement>('#studio-location')
+      expect(selects).toHaveLength(1)
+      const select = selects[0]!
+      expect(select.disabled).toBe(false)
+      expect(select.value).toBe('ssh-offline')
+      expect([...select.options].map((o) => o.textContent)).toEqual([
+        '这台电脑',
+        'A Very Long Remote GPU Worker Name For Narrow Sidebars',
+        'Offline Box（连接不上）',
+      ])
+      expect(select.parentElement?.className).toContain('min-w-0')
+      expect(select.parentElement?.className).toContain('flex-1')
+
+      // Selecting another host or local invokes onRemoteHostChange directly without opening Advanced.
+      await act(async () => {
+        select.value = 'ssh-worker-1'
+        select.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      await act(async () => {
+        select.value = ''
+        select.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      expect(picked).toEqual(['ssh-worker-1', ''])
+    }
+
+    // Never duplicated when opening the 生成设置 tab and 高级设置 accordion.
+    const summaryBtn = container!.querySelector<HTMLButtonElement>('[data-settings-summary]')
+    expect(summaryBtn).not.toBeNull()
+    await act(async () => summaryBtn!.click())
+    const advBtn = [...container!.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('高级设置'))
+    expect(advBtn).toBeDefined()
+    await act(async () => advBtn!.click())
+    expect(container!.querySelectorAll('#studio-location')).toHaveLength(1)
   })
 })

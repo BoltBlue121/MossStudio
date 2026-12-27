@@ -804,6 +804,44 @@ describe('studio', () => {
       expect(job).toMatchObject({ steps: 8, cfg: 1 })
     })
   })
+
+  it('lets the user switch the inference host directly from the default inspector tab in both themes', async () => {
+    for (const theme of ['light', 'dark'] as const) {
+      const page = await app.open({
+        scenario: 'remoteHost',
+        route: '/studio',
+        defer: true,
+        theme,
+        settings: { remoteHostsEnabled: true },
+      })
+      await page.evaluate(() => {
+        const { state, fixtures } = window.__mock
+        state.hosts = [
+          fixtures.sshHostFixture({
+            id: 'ssh-long-gpu',
+            name: 'Remote Studio Workstation GPU 01 (RTX 4090)',
+            modelPath: '/srv/models/moss',
+            status: 'ok',
+          }),
+        ]
+      })
+      await app.start()
+      await openStudio(page)
+      await describeCanvas(page, '雨夜的霓虹街道')
+
+      // Visible immediately on the default 创作内容 tab without expanding 生成设置 or 高级设置.
+      const location = page.locator('#studio-location')
+      await expect.poll(() => location.isVisible()).toBe(true)
+      await location.selectOption('ssh-long-gpu')
+      await expectVisualRules(page, `studio persistent host switcher (${theme})`)
+
+      const generate = page.locator('[data-studio-generate]')
+      await expect.poll(() => generate.isEnabled()).toBe(true)
+      await generate.click()
+      const [job] = await submitted(page, 1)
+      expect(job).toMatchObject({ hostId: 'ssh-long-gpu' })
+    }
+  })
 })
 
 describe('studio on a laptop whose 2 GB card is too small for the model', () => {
