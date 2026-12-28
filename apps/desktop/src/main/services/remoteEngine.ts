@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import { dirname, extname } from 'node:path'
 import type { JobParams, RemoteCudaProbe, RemoteEngineInfo, TrainingHost } from '@shared/types'
-import { decodeEngineHello, ENGINE_PROTOCOL_VERSION, protocolCompatible, type EngineHello } from '@shared/engineProtocol'
+import { decodeEngineHello, ENGINE_PROTOCOL_VERSION, engineFeaturesOf, protocolCompatible, type EngineHello } from '@shared/engineProtocol'
+import { codedError, errorCode } from '../lib/codedError'
 import { buildGenerateParams, jobInputFiles, outputSizeOf, rewriteJobInputPaths } from './generateParams'
 import { LineSplitter } from './parsers'
 import { posixQuote, remoteAbsolute, scpFrom, sshArgs, sshCommand, sshExec, sshEnv, sshWriteFile } from './ssh'
@@ -115,27 +116,58 @@ export function invalidateRemoteHello(host: TrainingHost): void {
   helloCache.delete(hostKey(host))
 }
 
+function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise
+  if (signal.aborted) return Promise.reject(codedError('E_CANCELED', '请求已取消'))
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(codedError('E_CANCELED', '请求已取消'))
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
+}
+
 /**
  * The hello of the engine on an SSH host: the last one a job saw, or a one-off
  * `hello` over SSH (cached for ten minutes; a failure for 30 seconds, so a host
  * that is off does not cost an SSH timeout on every question). null = not usable.
  */
-export async function remoteEngineHello(host: TrainingHost): Promise<EngineHello | null> {
+export async function remoteEngineHello(
+  host: TrainingHost,
+  options?: { signal?: AbortSignal; timeoutMs?: number },
+): Promise<EngineHello | null> {
+  const signal = options?.signal
+  if (signal?.aborted) throw codedError('E_CANCELED', '请求已取消')
   const key = hostKey(host)
   const cached = helloCache.get(key)
   if (cached && Date.now() - cached.at < (cached.hello ? HELLO_TTL_MS : HELLO_FAILURE_TTL_MS)) return cached.hello
   const running = helloRequests.get(key)
-  if (running) return running
+  if (running) return raceWithSignal(running, signal)
   const promise = (async (): Promise<EngineHello | null> => {
     try {
-      const root = (await remoteAbsolute(host, rootOf(host))).replace(/\/$/, '')
+      const root = (await remoteAbsolute(host, rootOf(host), signal)).replace(/\/$/, '')
       const lines = [
         { id: 'probe', method: 'hello', params: { client: 'MossStudio', protocol_version: ENGINE_PROTOCOL_VERSION } },
         { id: 'bye', method: 'shutdown', params: {} },
       ]
         .map((line) => JSON.stringify(line))
         .join('\n')
-      const result = await sshExec(host, `cd ${posixQuote(root)} && exec ./bin/moss-server`, 45_000, `${lines}\n`)
+      const result = await sshExec(
+        host,
+        `cd ${posixQuote(root)} && exec ./bin/moss-server`,
+        options?.timeoutMs ?? 45_000,
+        `${lines}\n`,
+        signal,
+      )
+      if (result.aborted || signal?.aborted) throw codedError('E_CANCELED', '请求已取消')
       for (const line of result.stdout.split(/\r?\n/)) {
         if (!line.trim().startsWith('{')) continue
         try {
@@ -146,17 +178,18 @@ export async function remoteEngineHello(host: TrainingHost): Promise<EngineHello
         }
       }
       return null
-    } catch {
+    } catch (error) {
+      if (signal?.aborted || errorCode(error) === 'E_CANCELED') throw error
       return null
     }
   })()
-  helloRequests.set(key, promise)
+  if (!signal) helloRequests.set(key, promise)
   try {
     const hello = await promise
     helloCache.set(key, { at: Date.now(), hello })
     return hello
   } finally {
-    helloRequests.delete(key)
+    if (!signal && helloRequests.get(key) === promise) helloRequests.delete(key)
   }
 }
 
@@ -473,6 +506,9 @@ export async function runRemoteEngineJob(host: TrainingHost, opts: RemoteEngineO
     const hello = decodeEngineHello(await request('hello', { client: 'MossStudio', protocol_version: 2, devices: true }))
     if (!protocolCompatible(hello)) throw new Error('远端 moss-server 协议不兼容，需要 protocol 2（MossInfer ≥ 2.0）')
     rememberRemoteHello(host, hello)
+    if (opts.params.adapters?.length && !engineFeaturesOf(hello).lora) {
+      throw codedError('E_NOT_SUPPORTED', '远端引擎不支持 LoRA，请移除 LoRA 后再生成')
+    }
     sink.event({ type: 'hello', protocol: 1, runner_version: `mossinfer-remote-${hello.version ?? ''}` })
     const device =
       opts.device ??
@@ -503,10 +539,15 @@ export async function runRemoteEngineJob(host: TrainingHost, opts: RemoteEngineO
         })
       : opts.params
     if (finished) return
-    await request('generate', buildGenerateParams(params, { output: remoteOutput }))
+    await request('generate', buildGenerateParams(params, { output: remoteOutput, loras: params.adapters }))
   } catch (error) {
     if (finished) return
-    sink.event({ type: 'error', code: 'E_REMOTE', message: String(error instanceof Error ? error.message : error), fatal: true })
+    sink.event({
+      type: 'error',
+      code: errorCode(error) ?? 'E_REMOTE',
+      message: String(error instanceof Error ? error.message : error),
+      fatal: true,
+    })
     try {
       child.kill('SIGKILL')
     } catch {

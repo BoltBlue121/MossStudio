@@ -14,6 +14,7 @@ import { bundleGpusProblem, bundleWeightProblem, isFileBundle, isLocalOnlyBundle
 import { adapterStatuses, normalizeCanvasAdapters } from '@shared/adapters'
 import { CLI_ENGINE_LABEL, cliBundleProblem } from '@shared/cliEngine'
 import { lostFile, lostFileText } from '@shared/modelImport'
+import { isSharedModelId } from '@shared/sharedModels'
 import { compileCanvasPrompt, type CompiledPrompt, type LoraTriggerProfiles } from './prompt'
 import { isWorkerDaemonHost, missingWorkerAdapters, type WorkerAdapterEntry } from './remoteWorkerLoras'
 
@@ -106,9 +107,9 @@ export function isBundleInRemoteInventory(
 
 /**
  * Overlay a pure-SSH remote host's scanned inventory onto catalog `installed` flags
- * so remote catalog bundles work without duplicate local weights.
- * When a legacy manual `host.modelPath` is configured, union with local flags so
- * existing manual-path setups remain routable even when the managed remote cache is empty.
+ * so remote catalog bundles and LoRAs work without duplicate local weights.
+ * When a legacy manual `host.modelPath` is configured, union with local flags for
+ * base models only — never treat local adapters as installed on a remote SSH host.
  */
 export function catalogWithRemoteInventory(
   catalog: Catalog | null | undefined,
@@ -126,7 +127,7 @@ export function catalogWithRemoteInventory(
     })),
     adapters: catalog.adapters.map((adapter) => ({
       ...adapter,
-      installed: preserveLocalWhenManualPath ? adapter.installed || remoteAdapters.has(adapter.id) : remoteAdapters.has(adapter.id),
+      installed: !isSharedModelId(adapter.id) && adapter.provider !== 'local' && remoteAdapters.has(adapter.id),
     })),
   }
 }
@@ -140,9 +141,12 @@ export interface ReadinessInput {
   /** True once first-run setup has been completed or dismissed. */
   setupDone: boolean
   /** The SSH machine this run goes to, when remote hosts are enabled and one is picked. */
-  remote: { name: string; modelPath?: string; remoteBackend?: RemoteHostBackend } | null
+  remote: { id?: string; name: string; modelPath?: string; remoteBackend?: RemoteHostBackend } | null
   /** True when the selected catalog bundle is completely installed on the picked pure-SSH host. */
   remoteBundleInstalled?: boolean
+  /** Scan status of the picked pure-SSH host's remote inventory (guards LoRA checks while loading/failed). */
+  remoteInventoryStatus?: 'loading' | 'error' | 'ready'
+  remoteInventoryError?: string | null
   /** What is wrong with the canvas's pictures and sampling (from `resolveJobInputs`). */
   inputBlockers?: readonly Blocker[]
   /** The app update state: this version may be too old to generate (main refuses it too). */
@@ -186,6 +190,49 @@ export interface Readiness {
 export function updateRequiredReason(update: ReadinessInput['update']): string | null {
   if (!update?.required) return null
   return update.minimumVersion ? `必须更新到 ${update.minimumVersion} 才能继续生成` : '必须更新后才能继续生成'
+}
+
+/**
+ * Check active LoRAs on a pure-SSH host against its scanned remote catalog.
+ * Shared by `deriveReadiness` and `useGenerate` so both report identical reasons.
+ */
+export function sshAdapterBlockers(
+  adapters: readonly CanvasAdapter[],
+  catalogAdapters: readonly AdapterEntry[] | null | undefined,
+  remote: { id?: string; name: string },
+  status?: 'loading' | 'error' | 'ready',
+  error?: string | null,
+): Blocker[] {
+  if (!adapters.length) return []
+  if (status === 'loading') return [{ id: 'remote-adapters', message: `正在读取「${remote.name}」上的 LoRA 列表…` }]
+  if (status === 'error') {
+    return [{ id: 'remote-adapters', message: `没能读取「${remote.name}」上的 LoRA 列表：${error || '请检查连接'}` }]
+  }
+  if (!catalogAdapters) return []
+  const byId = new Map(catalogAdapters.map((entry) => [entry.id, entry]))
+  const dmd: string[] = []
+  const localOnly: string[] = []
+  const missingOnHost: string[] = []
+  for (const row of adapterStatuses(adapters, catalogAdapters)) {
+    const entry = byId.get(row.adapter.id)
+    if (entry?.kind === 'dmd') dmd.push(row.name)
+    else if (isSharedModelId(row.adapter.id) || entry?.provider === 'local') localOnly.push(row.name)
+    else if (!row.installed) missingOnHost.push(row.name)
+  }
+  const quote = (list: readonly string[]): string => list.map((name) => `「${name}」`).join('')
+  const blockers: Blocker[] = []
+  if (dmd.length) blockers.push({ id: 'remote-adapters', message: `${quote(dmd)}是加速组件，不能作为 LoRA 手动加载，请移除` })
+  if (localOnly.length)
+    blockers.push({ id: 'remote-adapters', message: `LoRA ${quote(localOnly)}仅在本机可用，暂不支持在「${remote.name}」上使用，请移除` })
+  if (missingOnHost.length) {
+    const to = remote.id ? `/models?tab=lora&hostId=${encodeURIComponent(remote.id)}` : '/models?tab=lora'
+    blockers.push({
+      id: 'adapters',
+      message: `「${remote.name}」上还没有下载 LoRA ${quote(missingOnHost)}，请先下载或移除`,
+      action: { label: '去下载', to },
+    })
+  }
+  return blockers
 }
 
 export function deriveReadiness(input: ReadinessInput): Readiness {
@@ -279,15 +326,18 @@ export function deriveReadiness(input: ReadinessInput): Readiness {
 
   // Strength 0 turns a LoRA off: it is neither required nor sent.
   const adapters = normalizeCanvasAdapters(input.canvas?.adapters).filter((adapter) => adapter.strength > 0)
+  const sshRemote = Boolean(input.remote && !worker)
   // Until the library has loaded nothing is known to be missing.
   // On a Worker host its own list decides, never this computer's library.
-  const missing = workerHost
-    ? missingWorkerAdapters(adapters, input.workerAdapters).map((adapter) => ({
-        name: input.workerAdapters?.find((entry) => entry.id === adapter.id)?.name ?? adapter.path ?? adapter.id,
-      }))
-    : input.catalog
-      ? adapterStatuses(adapters, input.catalog.adapters).filter((item) => !item.installed)
-      : []
+  const missing = sshRemote
+    ? []
+    : workerHost
+      ? missingWorkerAdapters(adapters, input.workerAdapters).map((adapter) => ({
+          name: input.workerAdapters?.find((entry) => entry.id === adapter.id)?.name ?? adapter.path ?? adapter.id,
+        }))
+      : input.catalog
+        ? adapterStatuses(adapters, input.catalog.adapters).filter((item) => !item.installed)
+        : []
   if (missing.length) {
     const names = missing.map((item) => `「${item.name}」`).join('')
     blockers.push(
@@ -296,11 +346,13 @@ export function deriveReadiness(input: ReadinessInput): Readiness {
         : { id: 'adapters', message: `LoRA ${names}找不到了，请移除或重新安装`, action: { label: '去模型库', to: '/models' } },
     )
   }
-  // A Worker applies LoRA itself.
-  if (!worker && input.remote && adapters.length) {
-    blockers.push({ id: 'remote-adapters', message: '在其他电脑上运行时暂不支持 LoRA，请移除 LoRA 或改回这台电脑' })
-  } else if (!worker && adapters.length && input.features && !input.features.lora) {
-    const engine = input.features.cli ? `${CLI_ENGINE_LABEL[input.features.cli]}引擎` : '这台设备上的引擎'
+  if (sshRemote) {
+    blockers.push(
+      ...sshAdapterBlockers(adapters, input.catalog?.adapters, input.remote!, input.remoteInventoryStatus, input.remoteInventoryError),
+    )
+  }
+  if (!worker && adapters.length && input.features && !input.features.lora) {
+    const engine = input.features.cli ? `${CLI_ENGINE_LABEL[input.features.cli]}引擎` : input.remote ? '远端引擎' : '这台设备上的引擎'
     blockers.push({ id: 'lora-unsupported', message: `${engine}不支持 LoRA，请移除 LoRA 后再生成` })
   }
 

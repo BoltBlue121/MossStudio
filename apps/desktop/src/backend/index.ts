@@ -29,18 +29,31 @@ class RpcError extends Error {
 const MAX_UPLOAD_BYTES = 80 * 1024 * 1024
 let nextId = 0
 
-function rpc<T>(method: string, params?: unknown): Promise<T> {
+function rpc<T>(method: string, params?: unknown, signal?: AbortSignal): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    if (!parentPort) {
-      reject(new Error('backend is not running inside Electron'))
-      return
-    }
+    if (!parentPort) return reject(new Error('backend is not running inside Electron'))
+    if (signal?.aborted) return reject(new RpcError('请求已取消', 'E_CANCELED'))
     const id = `rpc-${++nextId}`
+    const onAbort = (): void => {
+      const entry = pending.get(id)
+      if (!entry) return
+      pending.delete(id)
+      clearTimeout(entry.timer)
+      parentPort.postMessage({ type: 'rpc-abort', id })
+      reject(new RpcError('请求已取消', 'E_CANCELED'))
+    }
     const timer = setTimeout(() => {
       pending.delete(id)
+      signal?.removeEventListener('abort', onAbort)
+      parentPort.postMessage({ type: 'rpc-abort', id })
       reject(new Error(`backend rpc timeout: ${method}`))
     }, 120_000)
-    pending.set(id, { resolve: resolve as (value: unknown) => void, reject, timer })
+    pending.set(id, {
+      resolve: (v) => (signal?.removeEventListener('abort', onAbort), resolve(v as T)),
+      reject: (e) => (signal?.removeEventListener('abort', onAbort), reject(e)),
+      timer,
+    })
+    signal?.addEventListener('abort', onAbort, { once: true })
     parentPort.postMessage({ type: 'rpc', id, method, params })
   })
 }
@@ -207,7 +220,18 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       return
     }
     if (req.method === 'POST' && url.pathname === '/api/engine-jobs') {
-      send(res, 200, await rpc('startEngineJob', await readBody(req)))
+      const body = await readBody(req)
+      const abort = new AbortController()
+      const onClose = (): void => {
+        if (!res.writableEnded) abort.abort()
+      }
+      res.on('close', onClose)
+      try {
+        const result = await rpc('startEngineJob', body, abort.signal)
+        if (!res.writableEnded) send(res, 200, result)
+      } finally {
+        res.off('close', onClose)
+      }
       return
     }
     if (req.method === 'POST' && url.pathname.endsWith('/cancel') && url.pathname.startsWith('/api/jobs/')) {
@@ -223,6 +247,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     }
     send(res, 404, { error: 'not found' })
   } catch (error) {
+    if (res.writableEnded) return
     const code = error instanceof RpcError ? error.code : undefined
     // A request main refused for what it asked (E_INPUT*, E_IMAGE*, E_NOT_SUPPORTED, E_GPU_TOO_SMALL) is the client's to fix.
     const status = code && /^E_(INPUT|IMAGE|NOT_SUPPORTED|GPU_TOO_SMALL)/.test(code) ? 400 : 500

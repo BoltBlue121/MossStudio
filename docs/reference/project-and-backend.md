@@ -72,7 +72,7 @@ Known gap: the LAN page still posts to `POST /api/jobs` (`renderer/src/web/main.
 | Model | `modelBinding` (`ModelBinding`: `bundleId`, `dit`, `textEncoder`, `vae`), `modelName` | Local jobs resolve the bundle's files from the binding |
 | Device | `deviceUuid` (local), or `hostId` + `remoteModelPath` + `deviceId` (远程主机) | A remote job needs both `hostId` and `remoteModelPath` |
 | Picture | `prompt`, `negativePrompt`, `width`, `height`, `steps`, `cfg`, `seed`, `profile: 'base' \| 'dmd8'` | `prompt` must be non-empty; `profile` defaults to `base` |
-| LoRA | `adapters: CanvasAdapter[]` (`id`, `strength`) | Ids are resolved to files in main (`adapterResolution.ts`); refused with `hostId` |
+| LoRA | `adapters: CanvasAdapter[]` (`id`, `strength`) | Ids are resolved to files in main (`adapterResolution.ts`): locally via `resolveAdapterFile`, on a Worker host via `resolveRemoteWorkerAdapters`, and on a pure-SSH host to installed catalog LoRAs verified over SSH (local-only, shared, imported, trained and `dmd` adapters are refused) |
 | Inputs | `initImage`, `mask`, `control`, `references`, `sampling` | `JobInitImage`, `JobMask`, `JobControl`, `JobReferences`, `JobSampling` in `shared/types.ts` |
 
 `startRequestedEngineJob` is the one path from a request to a queued job, for HTTP and IPC alike:

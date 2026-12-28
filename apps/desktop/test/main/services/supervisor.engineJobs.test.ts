@@ -16,6 +16,7 @@ vi.mock('@main/services/workerHostManager', () => ({
   connectWorkerHost: vi.fn(async () => ({ id: 'render', hostId: 'h1', kind: 'worker-daemon' })),
   isWorkerDaemonHost: (host?: { remoteBackend?: string }) => host?.remoteBackend === 'worker-daemon',
   listActiveWorkerProfiles: () => [],
+  workerProfileWith: vi.fn(async () => null),
 }))
 
 const emit = vi.hoisted(() => vi.fn())
@@ -40,7 +41,12 @@ vi.mock('@main/services/mossInfer', () => ({
 }))
 vi.mock('@main/services/remoteEngine', () => ({ runRemoteEngineJob, cancelRemoteEngineJob }))
 vi.mock('@main/services/trainingHosts', () => ({ getTrainingHost }))
-vi.mock('@main/services/ssh', () => ({ remoteAbsolute: async (_host: unknown, path: string) => path, sshExec: vi.fn() }))
+const sshExec = vi.hoisted(() => vi.fn())
+vi.mock('@main/services/ssh', () => ({
+  posixQuote: (value: string) => `'${value.replace(/'/g, `'\\''`)}'`,
+  remoteAbsolute: async (_host: unknown, path: string) => path,
+  sshExec,
+}))
 vi.mock('@main/services/modelBundles', () => ({ prepareModelSource }))
 vi.mock('@main/services/models', async (importOriginal) => ({ ...(await importOriginal<object>()), getCatalog }))
 vi.mock('@main/services/weightPrecision', () => ({ jobWeightPrecisions }))
@@ -853,5 +859,318 @@ describe('engine jobs: cancel', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('engine jobs: pure-SSH inventory reuse and mid-queue config change', () => {
+  it('reuses scanned inventory on immediate start and re-resolves queued LoRAs when host modelsRoot changes', async () => {
+    const { remoteHostConfigKey } = await import('@main/services/remoteModels')
+    const oldHost = { id: 'h1', name: 'Lab', kind: 'ssh' as const, host: 'gpu.lab', user: 'me', modelsRoot: '/old', outputRoot: '/out' }
+    const newHost = { ...oldHost, modelsRoot: '/new' }
+    getTrainingHost.mockReturnValue(oldHost)
+    getCatalog.mockResolvedValue({
+      bundles: [
+        {
+          id: 'moss-sft',
+          name: 'SFT',
+          support: 'sup-1',
+          components: { dit: 'dit-1', textEncoder: 'te-1', vae: 'vae-1' },
+        },
+      ],
+      models: [
+        {
+          id: 'sup-1',
+          name: 'sup',
+          provider: 'hf',
+          repo: 'org/sft',
+          revision: 'main',
+          role: 'support',
+          format: 'diffusers',
+          precision: 'bf16',
+          files: ['model_index.json'],
+          sizeBytes: 1,
+          license: 'apache-2.0',
+          tags: [],
+          installed: false,
+          installedBytes: 0,
+        },
+        {
+          id: 'dit-1',
+          name: 'dit',
+          provider: 'hf',
+          repo: 'org/sft',
+          revision: 'main',
+          role: 'dit',
+          format: 'diffusers',
+          precision: 'bf16',
+          subfolder: 'transformer',
+          files: ['transformer/*'],
+          sizeBytes: 1,
+          license: 'apache-2.0',
+          tags: [],
+          installed: false,
+          installedBytes: 0,
+        },
+        {
+          id: 'te-1',
+          name: 'te',
+          provider: 'hf',
+          repo: 'org/sft',
+          revision: 'main',
+          role: 'text_encoder',
+          format: 'diffusers',
+          precision: 'bf16',
+          subfolder: 'text_encoder',
+          files: ['text_encoder/*', 'tokenizer/*'],
+          sizeBytes: 1,
+          license: 'apache-2.0',
+          tags: [],
+          installed: false,
+          installedBytes: 0,
+        },
+        {
+          id: 'vae-1',
+          name: 'vae',
+          provider: 'hf',
+          repo: 'org/sft',
+          revision: 'main',
+          role: 'vae',
+          format: 'diffusers',
+          precision: 'bf16',
+          subfolder: 'vae',
+          files: ['vae/*'],
+          sizeBytes: 1,
+          license: 'apache-2.0',
+          tags: [],
+          installed: false,
+          installedBytes: 0,
+        },
+      ],
+      adapters: [
+        {
+          id: 'lora-destripe',
+          name: 'Destripe',
+          provider: 'hf',
+          repo: 'nynxz/MOSS-Image',
+          revision: 'main',
+          kind: 'lora',
+          license: 'apache-2.0',
+          files: ['loras/destripe.safetensors'],
+          sizeBytes: 100,
+          tags: [],
+          installed: false,
+          installedBytes: 0,
+        },
+      ],
+    })
+    sshExec.mockReset().mockResolvedValueOnce({ code: 0, stdout: '', stderr: '', timedOut: false })
+    const bundleSnap = '/old/hf/hub/models--org--sft/snapshots/s0'
+    const first = await supervisor.startEngineJob(
+      request('first', {
+        deviceUuid: undefined,
+        hostId: 'h1',
+        modelBinding: { bundleId: 'moss-sft', dit: 'dit-1', textEncoder: 'te-1', vae: 'vae-1', support: 'sup-1' },
+        adapters: [{ path: '/old/hf/hub/models--nynxz--MOSS-Image/snapshots/s1/loras/destripe.safetensors', strength: 0.8 }],
+        remoteHostKey: remoteHostConfigKey(oldHost),
+        remoteRawAdapters: [{ id: 'lora-destripe', strength: 0.8 }],
+        remoteInventory: {
+          root: '/old',
+          files: 5,
+          models: [
+            { id: 'sup-1', installed: true, path: bundleSnap },
+            { id: 'dit-1', installed: true, path: bundleSnap },
+            { id: 'te-1', installed: true, path: bundleSnap },
+            { id: 'vae-1', installed: true, path: bundleSnap },
+          ],
+          adapters: [{ id: 'lora-destripe', installed: true, path: '/old/hf/hub/models--nynxz--MOSS-Image/snapshots/s1' }],
+        },
+      }),
+    )
+    // Immediate start with a real catalog bundle reuses remoteInventory (only symlink materialization runs, zero find scans).
+    expect(sshExec).toHaveBeenCalledTimes(1)
+    expect(String(sshExec.mock.calls[0]![1])).toContain('ln -sfn')
+    expect(String(sshExec.mock.calls[0]![1])).not.toContain('find -H')
+    expect(runRemoteEngineJob).toHaveBeenCalledTimes(1)
+    const firstOpts = runRemoteEngineJob.mock.calls[0]![1] as { model: string }
+    expect(firstOpts.model).toMatch(/^\/old\/bundles\//)
+    sshExec.mockReset()
+
+    // Queue a second job while the first is still running on host:h1.
+    const second = await supervisor.startEngineJob(
+      request('second', {
+        deviceUuid: undefined,
+        hostId: 'h1',
+        remoteModelPath: '/models/moss',
+        modelBinding: undefined,
+        adapters: [{ path: '/old/hf/hub/models--nynxz--MOSS-Image/snapshots/s1/loras/destripe.safetensors', strength: 0.9 }],
+        remoteHostKey: remoteHostConfigKey(oldHost),
+        remoteRawAdapters: [{ id: 'lora-destripe', strength: 0.9 }],
+      }),
+    )
+    expect(second.state).toBe('queued')
+
+    // Change modelsRoot before the queued job dequeues.
+    getTrainingHost.mockReturnValue(newHost)
+    const newSnap = '/new/hf/hub/models--nynxz--MOSS-Image/snapshots/s2'
+    sshExec
+      .mockResolvedValueOnce({ code: 0, stdout: `${newSnap}/loras/destripe.safetensors\n`, stderr: '', timedOut: false })
+      .mockResolvedValueOnce({ code: 0, stdout: '', stderr: '', timedOut: false })
+
+    // Complete first job so second dequeues and re-resolves against /new.
+    sinks.get(first.id)!.event({ type: 'result', images: [{ path: '/o.png', width: 1024, height: 1024, seed: 1 }] })
+    sinks.get(first.id)!.done(0)
+
+    await vi.waitFor(() => expect(runRemoteEngineJob).toHaveBeenCalledTimes(2))
+    expect(String(sshExec.mock.calls[0]![1])).toContain("r='/new'")
+    const secondOpts = runRemoteEngineJob.mock.calls[1]![1] as { params: { adapters?: Array<{ path: string; strength: number }> } }
+    expect(secondOpts.params.adapters).toEqual([{ path: `${newSnap}/loras/destripe.safetensors`, strength: 0.9 }])
+  })
+
+  it('fails a queued pure-SSH job cleanly when mid-queue re-scan against the new modelsRoot fails', async () => {
+    const { remoteHostConfigKey } = await import('@main/services/remoteModels')
+    const oldHost = { id: 'h1', name: 'Lab', kind: 'ssh' as const, host: 'gpu.lab', user: 'me', modelsRoot: '/old', outputRoot: '/out' }
+    const newHost = { ...oldHost, modelsRoot: '/broken-new' }
+    getTrainingHost.mockReturnValue(oldHost)
+    getCatalog.mockResolvedValue({
+      bundles: [],
+      models: [],
+      adapters: [
+        {
+          id: 'lora-destripe',
+          name: 'Destripe',
+          provider: 'hf',
+          repo: 'nynxz/MOSS-Image',
+          revision: 'main',
+          kind: 'lora',
+          license: 'apache-2.0',
+          files: ['loras/destripe.safetensors'],
+          sizeBytes: 100,
+          tags: [],
+          installed: false,
+          installedBytes: 0,
+        },
+      ],
+    })
+    sshExec.mockReset()
+    const first = await supervisor.startEngineJob(
+      request('first', {
+        deviceUuid: undefined,
+        hostId: 'h1',
+        remoteModelPath: '/models/moss',
+        modelBinding: undefined,
+        remoteBackend: 'moss-ssh',
+      }),
+    )
+    const second = await supervisor.startEngineJob(
+      request('second', {
+        deviceUuid: undefined,
+        hostId: 'h1',
+        remoteModelPath: '/models/moss',
+        modelBinding: undefined,
+        remoteBackend: 'moss-ssh',
+        adapters: [{ path: '/old/loras/destripe.safetensors', strength: 0.9 }],
+        remoteHostKey: remoteHostConfigKey(oldHost),
+        remoteRawAdapters: [{ id: 'lora-destripe', strength: 0.9 }],
+      }),
+    )
+    expect(second.state).toBe('queued')
+
+    getTrainingHost.mockReturnValue(newHost)
+    sshExec.mockResolvedValueOnce({ code: 2, stdout: '', stderr: '远端模型目录不可读：/broken-new', timedOut: false })
+
+    sinks.get(first.id)!.event({ type: 'result', images: [{ path: '/o.png', width: 1024, height: 1024, seed: 1 }] })
+    sinks.get(first.id)!.done(0)
+
+    await vi.waitFor(() => expect(updates(second.id).at(-1)?.state).toBe('failed'))
+    expect(String(sshExec.mock.calls[0]![1])).toContain("r='/broken-new'")
+    expect(updates(second.id).at(-1)?.error?.message).toContain('不可读')
+    expect(runRemoteEngineJob).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses queued jobs when the host switches between pure-SSH and Worker modes mid-queue', async () => {
+    const { remoteHostConfigKey } = await import('@main/services/remoteModels')
+    const sshHost = {
+      id: 'h1',
+      name: 'Lab',
+      kind: 'ssh' as const,
+      remoteBackend: 'moss-ssh' as const,
+      host: 'gpu.lab',
+      user: 'me',
+      modelsRoot: '/old',
+      outputRoot: '/out',
+    }
+    const workerHost = { ...sshHost, remoteBackend: 'worker-daemon' as const }
+
+    // 1) Submitted as pure SSH, switched to Worker before dequeue: must fail with E_REMOTE and never hand SSH paths to Worker.
+    getTrainingHost.mockReturnValue(sshHost)
+    const sshFirst = await supervisor.startEngineJob(
+      request('ssh-1', {
+        deviceUuid: undefined,
+        hostId: 'h1',
+        remoteModelPath: '/models/moss',
+        modelBinding: undefined,
+        remoteBackend: 'moss-ssh',
+      }),
+    )
+    const sshQueued = await supervisor.startEngineJob(
+      request('ssh-2', {
+        deviceUuid: undefined,
+        hostId: 'h1',
+        remoteModelPath: '/models/moss',
+        modelBinding: undefined,
+        remoteBackend: 'moss-ssh',
+        adapters: [{ path: '/old/loras/destripe.safetensors', strength: 0.8 }],
+        remoteHostKey: remoteHostConfigKey(sshHost),
+        remoteRawAdapters: [{ id: 'lora-destripe', strength: 0.8 }],
+      }),
+    )
+    expect(sshQueued.state).toBe('queued')
+
+    getTrainingHost.mockReturnValue(workerHost)
+    sinks.get(sshFirst.id)!.event({ type: 'result', images: [{ path: '/o.png', width: 1024, height: 1024, seed: 1 }] })
+    sinks.get(sshFirst.id)!.done(0)
+
+    await vi.waitFor(() => expect(updates(sshQueued.id).at(-1)?.state).toBe('failed'))
+    expect(updates(sshQueued.id).at(-1)?.error).toMatchObject({
+      code: 'E_REMOTE',
+      message: expect.stringContaining('运行模式在排队期间已切换'),
+    })
+    expect(runRemoteWorkerJob).not.toHaveBeenCalled()
+    expect(runRemoteEngineJob).toHaveBeenCalledTimes(1)
+
+    // 2) Submitted as Worker, switched to pure SSH before dequeue: must fail with E_REMOTE and never run on pure SSH.
+    let resolveWorker!: (code: number) => void
+    runRemoteWorkerJob.mockImplementationOnce(() => new Promise<number>((resolve) => (resolveWorker = resolve)))
+    getTrainingHost.mockReturnValue(workerHost)
+    await supervisor.startEngineJob(
+      request('worker-1', {
+        deviceUuid: undefined,
+        hostId: 'h1',
+        modelBinding: { bundleId: 'worker-model-a' },
+        remoteBackend: 'worker-daemon',
+      }),
+    )
+    const workerQueued = await supervisor.startEngineJob(
+      request('worker-2', {
+        deviceUuid: undefined,
+        hostId: 'h1',
+        remoteModelPath: '/models/moss',
+        modelBinding: { bundleId: 'worker-model-a' },
+        remoteBackend: 'worker-daemon',
+        adapters: [{ path: 'destripe.safetensors', strength: 0.8 }],
+      }),
+    )
+    expect(workerQueued.state).toBe('queued')
+
+    getTrainingHost.mockReturnValue(sshHost)
+    resolveWorker(0)
+
+    await vi.waitFor(() => expect(updates(workerQueued.id).at(-1)?.state).toBe('failed'))
+    expect(updates(workerQueued.id).at(-1)?.error).toMatchObject({
+      code: 'E_REMOTE',
+      message: expect.stringContaining('运行模式在排队期间已切换'),
+    })
+    expect(runRemoteEngineJob).toHaveBeenCalledTimes(1)
+    expect(runRemoteWorkerJob).toHaveBeenCalledTimes(1)
   })
 })

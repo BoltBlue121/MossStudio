@@ -254,6 +254,62 @@ describe('runRemoteEngineJob', () => {
     })
     expect(sshExec.mock.calls.some((call) => String(call[1]).startsWith('rm -rf'))).toBe(false)
   })
+
+  it('forwards resolved LoRAs in order to remote generate params', async () => {
+    const loras = [
+      { path: '/home/me/.mossstudio/models/a.safetensors', strength: 0.75 },
+      { path: '/home/me/.mossstudio/models/b.safetensors', strength: 1.2 },
+    ]
+    const code = await new Promise<number>((resolve) => {
+      void remote.runRemoteEngineJob(
+        host,
+        {
+          model: '/models/moss',
+          output: '/home/me/out/lora.png',
+          localOutput: join(dir(), 'lora.png'),
+          mode: 'balanced',
+          tier: 'high',
+          jobId: 'job-lora',
+          params: { ...params, adapters: loras },
+        },
+        { event: () => undefined, stderr: () => undefined, done: resolve },
+      )
+    })
+    expect(code).toBe(0)
+    const generate = child.requests.find((request) => request.method === 'generate')!
+    expect(generate.params['loras']).toEqual(loras)
+  })
+
+  it('refuses LoRAs before load when the remote hello reports capabilities.lora === false', async () => {
+    spawn.mockImplementationOnce(() => {
+      child = new FakeSsh((request, c) => {
+        c.send({
+          id: request.id,
+          result: request.method === 'hello' ? { ...helloResult, capabilities: { ...helloResult.capabilities, lora: false } } : {},
+        })
+      })
+      return child
+    })
+    const events: Array<Record<string, unknown>> = []
+    const code = await new Promise<number>((resolve) => {
+      void remote.runRemoteEngineJob(
+        host,
+        {
+          model: '/models/moss',
+          output: '/home/me/out/nolora.png',
+          localOutput: join(dir(), 'nolora.png'),
+          mode: 'balanced',
+          tier: 'high',
+          jobId: 'job-nolora',
+          params: { ...params, adapters: [{ path: '/m/a.safetensors', strength: 1 }] },
+        },
+        { event: (event) => events.push(event), stderr: () => undefined, done: resolve },
+      )
+    })
+    expect(code).toBe(1)
+    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'E_NOT_SUPPORTED', message: '远端引擎不支持 LoRA，请移除 LoRA 后再生成' })
+    expect(child.requests.map((request) => request.method)).toEqual(['hello', 'shutdown'])
+  })
 })
 
 describe('runRemoteEngineJob: ended during the upload', () => {
@@ -541,6 +597,24 @@ describe('remoteEngineHello', () => {
     sshExec.mockResolvedValue({ code: 255, stdout: '', stderr: 'connection refused', timedOut: false })
     expect(await remote.remoteEngineHello(other)).toBeNull()
     expect(await remote.remoteEngineHello(other)).toBeNull()
+    expect(sshExec).toHaveBeenCalledTimes(2)
+  })
+
+  it('propagates abort signal cancellation without poisoning the hello cache', async () => {
+    const controller = new AbortController()
+    sshExec.mockImplementationOnce(async (_h: TrainingHost, _cmd: string, _t?: number, _in?: string, sig?: AbortSignal) => {
+      controller.abort()
+      return { code: -1, stdout: '', stderr: '', timedOut: false, aborted: Boolean(sig?.aborted) }
+    })
+    await expect(remote.remoteEngineHello(host, { signal: controller.signal })).rejects.toMatchObject({ code: 'E_CANCELED' })
+
+    sshExec.mockResolvedValueOnce({
+      code: 0,
+      stdout: `${JSON.stringify({ id: 'probe', result: helloResult })}\n`,
+      stderr: '',
+      timedOut: false,
+    })
+    expect((await remote.remoteEngineHello(host))?.version).toBe('2.2.0')
     expect(sshExec).toHaveBeenCalledTimes(2)
   })
 })

@@ -4,7 +4,16 @@ import { existsSync } from 'node:fs'
 import { appendFile, mkdir, readFile, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Events } from '@shared/channels'
-import type { JobLogLine, JobParams, JobRecord, JobStage, ModelBinding, ModelBundle, GpuInventoryDevice } from '@shared/types'
+import type {
+  CanvasAdapter,
+  JobLogLine,
+  JobParams,
+  JobRecord,
+  JobStage,
+  ModelBinding,
+  ModelBundle,
+  GpuInventoryDevice,
+} from '@shared/types'
 import { cliUnsupported } from '../lib/cliProtocol'
 import { codedError, errorCode } from '../lib/codedError'
 import { emit } from '../lib/events'
@@ -44,8 +53,16 @@ import {
 import { isSharedModelId } from '@shared/sharedModels'
 import { probeLocalEngineGpuCompatibility } from './engines'
 import { getTrainingHost } from './trainingHosts'
+import { resolveRemoteSshAdaptersFromInventory } from './adapterResolution'
 import { cancelRemoteEngineJob, runRemoteEngineJob } from './remoteEngine'
-import { resolveRemoteBundleSource, resolveRemoteBundleTier, scanRemoteModels, type RemoteBundleSource } from './remoteModels'
+import {
+  remoteHostConfigKey,
+  resolveRemoteBundleSource,
+  resolveRemoteBundleTier,
+  scanRemoteModels,
+  type RemoteBundleSource,
+  type RemoteModelInventory,
+} from './remoteModels'
 import { remoteAbsolute } from './ssh'
 import { connectWorkerHost, isWorkerDaemonHost } from './workerHostManager'
 import { runRemoteWorkerJob, cancelRemoteWorkerJob } from './remoteWorker'
@@ -554,6 +571,16 @@ export interface StartEngineJobInput extends Pick<
   deviceId?: string
   hostId?: string
   remoteModelPath?: string
+  /** Scanned SSH inventory from job start, reused on immediate start when host config still matches. */
+  remoteInventory?: RemoteModelInventory
+  /** Host config fingerprint when SSH LoRAs were resolved, used to re-resolve if changed while queued. */
+  remoteHostKey?: string
+  /** Validated LoRA ids/strengths for re-resolution if the SSH host config changed while queued. */
+  remoteRawAdapters?: CanvasAdapter[]
+  /** Remote backend mode validated at submit time; rejects cross-backend switches while queued. */
+  remoteBackend?: 'moss-ssh' | 'worker-daemon'
+  /** In-flight HTTP submit signal for immediate-start preflight; stripped before queueing. */
+  submitSignal?: AbortSignal
 }
 
 interface QueuedEngineJob {
@@ -985,7 +1012,8 @@ async function scheduleEngineJob(input: StartEngineJobInput): Promise<JobRecord>
       logs.set(job.id, [])
       seqs.set(job.id, 0)
       update(job, {})
-      queue.push({ input: assignedInput, job })
+      const { submitSignal: _submitSignal, ...queuedInput } = assignedInput
+      queue.push({ input: queuedInput, job })
       engineQueues.set(slot, queue)
       refreshQueuePositions(slot)
       if (!activeEngineSlots.has(slot)) scheduleEngineQueue(slot)
@@ -1057,6 +1085,13 @@ async function startEngineJobNow(input: StartEngineJobInput, queuedJob?: JobReco
   let modelBundle: ModelBundle | undefined
   const host = input.hostId ? getTrainingHost(settings, input.hostId) : undefined
   const workerHost = isWorkerDaemonHost(host)
+  const expectedBackend = input.remoteBackend ?? (input.remoteHostKey ? 'moss-ssh' : undefined)
+  if (input.hostId && host?.kind === 'ssh' && expectedBackend) {
+    const currentBackend = workerHost ? 'worker-daemon' : 'moss-ssh'
+    if (currentBackend !== expectedBackend) {
+      throw codedError('E_REMOTE', `远端主机「${host.name}」的运行模式在排队期间已切换，请重新提交`)
+    }
+  }
   const cliEngine = input.hostId ? null : cliEngineOf(input.deviceUuid)
   if (input.modelBinding && !workerHost) {
     // A combination saved before 自己组合 stopped offering fp16 main models would fail at load
@@ -1070,19 +1105,31 @@ async function startEngineJobNow(input: StartEngineJobInput, queuedJob?: JobReco
   }
   let remoteBundle: RemoteBundleSource | null = null
   let remoteTier = settings.mossInferTier
+  let resolvedAdapters = input.adapters
+  let remoteInventory: RemoteModelInventory | null = null
+  let remoteScanError: unknown
+  const sshConfigChanged = Boolean(
+    input.hostId && !workerHost && host?.kind === 'ssh' && input.remoteHostKey && input.remoteHostKey !== remoteHostConfigKey(host),
+  )
   if (input.hostId && input.modelBinding && !workerHost && host?.kind === 'ssh') {
     const catalog = await getCatalog(settings)
     const bundle = catalog.bundles.find((item) => item.id === input.modelBinding!.bundleId)
     if (bundle && !isRemoteWorkerBundleId(bundle.id)) {
       modelBundle = bundle
       remoteTier = resolveRemoteBundleTier(settings.mossInferTier, bundle, catalog.models)
-      let inventory: Awaited<ReturnType<typeof scanRemoteModels>> | null = null
+      let inventory: Awaited<ReturnType<typeof scanRemoteModels>> | null =
+        !queuedJob && !sshConfigChanged && input.remoteInventory ? input.remoteInventory : null
       let scanError: unknown
-      try {
-        inventory = await scanRemoteModels(host, catalog)
-      } catch (error) {
-        scanError = error
+      if (!inventory) {
+        try {
+          inventory = await scanRemoteModels(host, catalog, undefined, input.submitSignal ? { signal: input.submitSignal } : undefined)
+        } catch (error) {
+          if (input.submitSignal?.aborted || errorCode(error) === 'E_CANCELED') throw error
+          scanError = error
+        }
       }
+      remoteInventory = inventory
+      remoteScanError = scanError
       if (scanError !== undefined && !input.remoteModelPath?.trim()) {
         throw codedError(
           'E_REMOTE',
@@ -1096,7 +1143,7 @@ async function startEngineJobNow(input: StartEngineJobInput, queuedJob?: JobReco
         )
       }
       if (inventory) {
-        remoteBundle = await resolveRemoteBundleSource(host, bundle, catalog.models, inventory)
+        remoteBundle = await resolveRemoteBundleSource(host, bundle, catalog.models, inventory, input.submitSignal)
       }
       if (!remoteBundle) {
         const fileBundle = isFileBundle(bundle, catalog.models)
@@ -1140,6 +1187,14 @@ async function startEngineJobNow(input: StartEngineJobInput, queuedJob?: JobReco
         }
       }
     }
+  }
+  if (sshConfigChanged && host?.kind === 'ssh' && (input.remoteRawAdapters?.length || input.adapters?.length)) {
+    if (!input.remoteRawAdapters?.length) throw codedError('E_REMOTE', `远端主机「${host.name}」配置在排队期间已变更，请重新提交`)
+    if (remoteScanError !== undefined) throw remoteScanError
+    const catalog = await getCatalog(settings)
+    const inv =
+      remoteInventory ?? (await scanRemoteModels(host, catalog, undefined, input.submitSignal ? { signal: input.submitSignal } : undefined))
+    resolvedAdapters = await resolveRemoteSshAdaptersFromInventory(host, catalog, input.remoteRawAdapters, inv, input.submitSignal)
   }
   if (!input.hostId) {
     if (input.modelBinding && cliEngine) {
@@ -1217,10 +1272,11 @@ async function startEngineJobNow(input: StartEngineJobInput, queuedJob?: JobReco
       : undefined
     if (workerId && !isWorkerDaemonHost(host)) throw codedError('E_WORKER_CONFIG', '所选主机不是远端服务')
     if (!workerHost && !remoteBundle && !input.remoteModelPath?.trim()) throw new Error('远端模型路径未配置')
-    const outputRoot = workerHost ? '' : await remoteAbsolute(host, host.outputRoot ?? '~/.mossstudio/outputs')
+    const outputRoot = workerHost ? '' : await remoteAbsolute(host, host.outputRoot ?? '~/.mossstudio/outputs', input.submitSignal)
+    if (input.submitSignal?.aborted) throw codedError('E_CANCELED', '请求已取消')
     const remoteOutput = `${outputRoot.replace(/\/$/, '')}/${Date.now().toString(36)}-${randomUUID().slice(0, 6)}.png`
     const localOutput = join(paths.outputs(), `${channelSafe(host.id)}-${Date.now().toString(36)}.png`)
-    const params = paramsOf(input)
+    const params = paramsOf(resolvedAdapters === input.adapters ? input : { ...input, adapters: resolvedAdapters })
     const job: JobRecord = queuedJob ?? {
       id: `job-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`,
       instanceId: 'engine',

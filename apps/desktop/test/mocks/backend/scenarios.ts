@@ -134,6 +134,16 @@ export interface MockBackendState {
   engineReleases: MossInferRelease[]
   trainerVersions: TrainerVersion[]
   hosts: ManagedHost[]
+  /** Per-SSH-host scanned inventory (`models:remote-inventory`). */
+  remoteInventories?: Record<
+    string,
+    {
+      root: string
+      files: number
+      models: Array<{ id: string; installed: boolean; path?: string }>
+      adapters: Array<{ id: string; installed: boolean; path?: string }>
+    }
+  >
   gallery: GalleryItem[]
   projects: ProjectDocument[]
   /** 漫画 series (manga:*); a new one also gets a backing project in `projects`, as main does. */

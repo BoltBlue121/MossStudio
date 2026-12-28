@@ -841,3 +841,166 @@ describe('studio on a laptop whose 2 GB card is too small for the model', () => 
       ])
   })
 })
+
+describe('studio on a pure-SSH host with installed catalog LoRAs', () => {
+  const app = useApp()
+
+  it('picks a remotely installed catalog LoRA and submits it with the SSH host', async () => {
+    for (const theme of ['light', 'dark'] as const) {
+      const page = await app.open({
+        scenario: 'remoteHost',
+        route: '/studio',
+        theme,
+        defer: true,
+        settings: { remoteHostsEnabled: true },
+      })
+      await page.evaluate(() => {
+        const { state, fixtures } = window.__mock
+        state.remoteInventories = {
+          'ssh-gpu': {
+            root: '/home/moss/.mossstudio/models',
+            files: 5,
+            models: fixtures.SFT_BUNDLE_IDS.map((id) => ({ id, installed: true, path: `/home/moss/.mossstudio/models/${id}` })),
+            adapters: [
+              {
+                id: 'lora-destripe',
+                installed: true,
+                path: '/home/moss/.mossstudio/models/hf/hub/models--nynxz--MOSS-Image/snapshots/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+              },
+            ],
+          },
+        }
+      })
+      await app.start()
+      await openStudio(page)
+      await describeCanvas(page, '雨夜的霓虹街道')
+      await page.locator('[data-settings-summary]').click()
+      await page.getByRole('button', { name: /高级/ }).first().click()
+      await page.locator('#studio-location').selectOption('ssh-gpu')
+
+      await page.locator('[data-adapter-picker]').click()
+      const dialog = page.getByRole('dialog', { name: '选择 LoRA · Linux GPU' })
+      await dialog.waitFor()
+      expect(await dialog.getByRole('button', { name: '导入文件' }).count()).toBe(0)
+      expect(await dialog.locator('[data-ssh-lora-models]').isVisible()).toBe(true)
+      const option = dialog.locator('[data-adapter-option="lora-destripe"]')
+      await expect.poll(() => option.isVisible()).toBe(true)
+      await option.click()
+      await expectVisualRules(page, `ssh adapter picker (${theme})`)
+      await dialog.getByRole('button', { name: '完成' }).click()
+      await expect.poll(() => dialog.count()).toBe(0)
+
+      const generate = page.locator('[data-studio-generate]')
+      await expect.poll(() => generate.isEnabled()).toBe(true)
+      await generate.click()
+      const [job] = await submitted(page, 1)
+      expect(job).toMatchObject({
+        hostId: 'ssh-gpu',
+        adapters: [{ id: 'lora-destripe', strength: 1 }],
+      })
+    }
+  })
+
+  it('recovers from an SSH scan error via Retry and invalidates LoRAs across host switch and modelsRoot change', async () => {
+    const page = await app.open({
+      scenario: 'remoteHost',
+      route: '/studio',
+      defer: true,
+      settings: { remoteHostsEnabled: true },
+    })
+    await page.evaluate(() => {
+      const { state, fixtures, Ipc } = window.__mock
+      state.hosts = [
+        fixtures.sshHostFixture({ id: 'ssh-a', name: 'Host A', modelsRoot: '/models-a' }),
+        fixtures.sshHostFixture({ id: 'ssh-b', name: 'Host B', modelsRoot: '/models-b' }),
+      ]
+      const inventoriesByRoot: Record<string, { id: string; path: string }[]> = {
+        '/models-a': [
+          {
+            id: 'lora-destripe',
+            path: '/models-a/hf/hub/models--nynxz--MOSS-Image/snapshots/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          },
+        ],
+        '/models-b': [
+          {
+            id: 'lora-beauty',
+            path: '/models-b/hf/hub/models--axiomofmind--Moss-image-beauty-lora/snapshots/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+          },
+        ],
+        '/models-b-new': [
+          {
+            id: 'lora-4step',
+            path: '/models-b-new/hf/hub/models--akhaliq--MOSS-Image-SFT-4-steps/snapshots/cccccccccccccccccccccccccccccccccccccccc',
+          },
+        ],
+      }
+      window.__mock.handle(Ipc.modelsRemoteInventory, (payload, { state: s }) => {
+        const hostId = (payload as { hostId?: string } | undefined)?.hostId
+        const host = s.hosts.find((item) => item.id === hostId)
+        const root = host?.modelsRoot || '/models-default'
+        return {
+          root,
+          files: 5,
+          models: fixtures.SFT_BUNDLE_IDS.map((id) => ({ id, installed: true, path: `${root}/${id}` })),
+          adapters: (inventoriesByRoot[root] ?? []).map((entry) => ({ ...entry, installed: true })),
+        }
+      })
+      // First inventory scan fails, subsequent calls succeed against the host's live modelsRoot.
+      window.__mock.fail(Ipc.modelsRemoteInventory, { message: 'SSH 连接超时' }, { times: 1 })
+    })
+    await app.start()
+    await openStudio(page)
+    await describeCanvas(page, '雨夜的霓虹街道')
+    await page.locator('[data-settings-summary]').click()
+    await page.getByRole('button', { name: /高级/ }).first().click()
+    await page.locator('#studio-location').selectOption('ssh-a')
+
+    // Picker surfaces the scan failure, recovers on Retry, and lets the user select Host A's LoRA.
+    await page.locator('[data-adapter-picker]').click()
+    const dialogA = page.getByRole('dialog', { name: '选择 LoRA · Host A' })
+    await dialogA.waitFor()
+    await expect.poll(() => dialogA.getByText(/SSH 连接超时/).isVisible()).toBe(true)
+    await dialogA.getByRole('button', { name: '重试' }).click()
+    const optionA = dialogA.locator('[data-adapter-option="lora-destripe"]')
+    await expect.poll(() => optionA.isVisible()).toBe(true)
+    await optionA.click()
+    await dialogA.getByRole('button', { name: '完成' }).click()
+    await expect.poll(() => dialogA.count()).toBe(0)
+
+    const generate = page.locator('[data-studio-generate]')
+    await expect.poll(() => generate.isEnabled()).toBe(true)
+
+    // Switching from Host A to Host B while Host A's LoRA is selected blocks generation until changed, and lists only Host B's LoRA.
+    await page.locator('#studio-location').selectOption('ssh-b')
+    await expect.poll(() => generate.isEnabled()).toBe(false)
+    await page.locator('[data-adapter-picker]').click()
+    const dialogB = page.getByRole('dialog', { name: '选择 LoRA · Host B' })
+    await dialogB.waitFor()
+    await expect.poll(() => dialogB.locator('[data-adapter-option="lora-beauty"]').isVisible()).toBe(true)
+    expect(await dialogB.locator('[data-adapter-option="lora-destripe"]').count()).toBe(0)
+
+    const scansBeforeRootChange = await page.evaluate(
+      () =>
+        window.__mock.callsTo(window.__mock.Ipc.modelsRemoteInventory).filter((p) => (p as { hostId?: string })?.hostId === 'ssh-b').length,
+    )
+
+    // Changing Host B's modelsRoot triggers a real fresh inventory scan against /models-b-new and updates available LoRAs.
+    await page.evaluate(() => {
+      const { state, Events } = window.__mock
+      state.hosts = state.hosts.map((host) => (host.id === 'ssh-b' ? { ...host, modelsRoot: '/models-b-new' } : host))
+      window.__mock.emit(Events.hostsChanged, { id: 'ssh-b' })
+    })
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            window.__mock.callsTo(window.__mock.Ipc.modelsRemoteInventory).filter((p) => (p as { hostId?: string })?.hostId === 'ssh-b')
+              .length,
+        ),
+      )
+      .toBeGreaterThan(scansBeforeRootChange)
+    await expect.poll(() => dialogB.locator('[data-adapter-option="lora-4step"]').isVisible()).toBe(true)
+    expect(await dialogB.locator('[data-adapter-option="lora-beauty"]').count()).toBe(0)
+    await dialogB.getByRole('button', { name: '完成' }).click()
+  })
+})

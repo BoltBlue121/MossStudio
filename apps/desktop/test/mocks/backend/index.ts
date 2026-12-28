@@ -870,7 +870,11 @@ function defaultHandlers(): Map<string, Handler> {
       }
     return null
   })
-  h.set(Ipc.modelsRemoteInventory, () => ({ root: '/fixture/models', files: 0, models: [], adapters: [] }))
+  h.set(Ipc.modelsRemoteInventory, (payload, { state }) => {
+    const hostId = p<{ hostId?: string }>(payload).hostId
+    if (hostId && state.remoteInventories?.[hostId]) return state.remoteInventories[hostId]
+    return { root: '/fixture/models', files: 0, models: [], adapters: [] }
+  })
   h.set(Ipc.modelsRemoteDelete, (payload) => ({
     removed: p<{ ids: string[] }>(payload).ids.map((id) => `/fixture/models/${id}`),
     kept: [],

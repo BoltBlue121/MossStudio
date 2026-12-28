@@ -16,7 +16,7 @@ import { resolveJobInputs } from './jobInputs'
 import { compileCanvasPrompt } from './prompt'
 import { loraProfileStore } from '../../components/studio/loraProfilesClient'
 import type { RemoteWorkerModelInventory } from '@shared/remoteWorker'
-import { isBundleInRemoteInventory, isWorkerRun, resolveBundle, type RemoteModelInventoryView } from './readiness'
+import { isBundleInRemoteInventory, isWorkerRun, resolveBundle, sshAdapterBlockers, type RemoteModelInventoryView } from './readiness'
 import {
   isWorkerDaemonHost,
   missingWorkerAdapters,
@@ -100,6 +100,8 @@ export function useGenerate(options: {
   remoteHost: ManagedHost | null
   /** Scanned catalog inventory on a pure-SSH remote host (clears `remote-path` when a bundle is installed remotely). */
   remoteInventory?: RemoteModelInventoryView | null
+  remoteInventoryStatus?: 'loading' | 'error' | 'ready'
+  remoteInventoryError?: string | null
   /** Real models detected on the picked Worker host (`unsupported` for an older daemon); null while not read. */
   workerModels?: RemoteWorkerModelInventory | null
   /** The model last picked on the picked Worker host; the 画面 keeps a model of this computer's library. */
@@ -170,8 +172,6 @@ export function useGenerate(options: {
       const adapters = normalizeCanvasAdapters(generating.adapters).filter((adapter) => adapter.strength > 0)
       // A 风格's LoRA count too; the message says where they come from.
       const fromStyles = styleLoraNote(source, canvases)
-      if (remoteHost && !worker && adapters.length)
-        return { error: `在其他电脑上运行时暂不支持 LoRA，请移除 LoRA 或改回这台电脑${fromStyles}` }
       if (workerHost) {
         // Checked against the Worker's own list; unknown is left to the Worker when the job starts.
         const entries = latest.current.workerAdapters
@@ -180,6 +180,15 @@ export function useGenerate(options: {
           const names = absent.map((item) => `「${entries?.find((entry) => entry.id === item.id)?.name ?? item.path ?? item.id}」`)
           return { error: `「${workerHost.name}」上没有登记 LoRA ${names.join('')}，请移除或在 LoRA 列表里登记${fromStyles}` }
         }
+      } else if (remoteHost && !worker && adapters.length) {
+        const [problem] = sshAdapterBlockers(
+          adapters,
+          catalog?.adapters,
+          remoteHost,
+          latest.current.remoteInventoryStatus,
+          latest.current.remoteInventoryError,
+        )
+        if (problem) return { error: `${problem.message}${fromStyles}` }
       } else {
         const missing = adapterStatuses(adapters, catalog?.adapters).filter((item) => !item.installed)
         if (missing.length)
@@ -264,6 +273,7 @@ export function useGenerate(options: {
       const submitStart = Date.now()
       let submitHttpStatus: number | undefined
       let submitTimedOut = false
+      let savedProjectId: string | undefined
       try {
         // Pictures and sampling choices are checked against the engine this run goes to.
         const worker = isWorkerRun(run.bundle, remoteHost)
@@ -283,6 +293,7 @@ export function useGenerate(options: {
         if (!present()) return { queued: false, error: '已取消' }
         const saved = await project.saveNow({ canvases: project.canvasesRef.current, selectedCanvasId: project.selectedRef.current })
         if (!saved) throw new Error('项目没有保存成功，请稍后再试')
+        savedProjectId = saved.id
 
         let info = backend.current
         if (!info?.ready) {
@@ -327,7 +338,11 @@ export function useGenerate(options: {
               mode: 'runner',
             }),
           })
-          body = await response.json().catch(() => null)
+          body = await response.json().catch(() => {
+            if (controller.signal.aborted) throw new Error('abort')
+            return null
+          })
+          if (controller.signal.aborted) throw new Error('abort')
         } catch (error) {
           if (controller.signal.aborted) {
             submitTimedOut = true
@@ -368,6 +383,15 @@ export function useGenerate(options: {
         return { queued: true, canvasId: taskId, jobId }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
+        if (submitTimedOut && savedProjectId) {
+          // Reconcile against main in case a job was accepted right as the HTTP request timed out.
+          const created = await call<JobRecord[]>(Ipc.jobList)
+            .then((list) =>
+              list.find((job) => job.projectId === savedProjectId && job.canvasId === taskId && ACTIVE_JOB_STATES.has(job.state)),
+            )
+            .catch(() => undefined)
+          if (created) await call(Ipc.jobCancel, { id: created.id }).catch(() => undefined)
+        }
         if (present()) {
           const statusClass = httpStatusClass(submitHttpStatus)
           void call(Ipc.feedbackReportRendererError, {

@@ -22,9 +22,10 @@ vi.mock('@main/services/trainingHosts', () => ({
 vi.mock('@main/services/remoteWorker', () => ({ resolveRemoteWorkerAdapters }))
 
 const startEngineJob = vi.hoisted(() => vi.fn())
+const cancelJob = vi.hoisted(() => vi.fn(async () => null))
 const getEngineFeatures = vi.hoisted(() => vi.fn())
 const resolveCanvasAdapters = vi.hoisted(() => vi.fn())
-vi.mock('@main/services/supervisor', () => ({ startEngineJob }))
+vi.mock('@main/services/supervisor', () => ({ startEngineJob, cancelJob }))
 vi.mock('@main/services/engineFeatures', () => ({ getEngineFeatures }))
 vi.mock('@main/services/adapterResolution', () => ({ resolveCanvasAdapters }))
 
@@ -55,6 +56,7 @@ beforeEach(async () => {
   workerEngineFeatures.mockReset().mockResolvedValue({ ...features, values: { sampler: ['euler'], scheduler: ['moss'] } })
   resolveRemoteWorkerAdapters.mockReset()
   startEngineJob.mockReset().mockImplementation(async (input: unknown) => ({ id: 'job-1', input }))
+  cancelJob.mockReset().mockResolvedValue(null)
   getEngineFeatures.mockReset().mockResolvedValue(features)
   resolveCanvasAdapters.mockReset().mockResolvedValue([{ path: '/m/lora.safetensors', strength: 1 }])
   mkdirSync(join(dataRoot(), 'outputs'), { recursive: true })
@@ -246,7 +248,111 @@ describe('startRequestedEngineJob', () => {
     await expect(start.startRequestedEngineJob({ ...base, control })).rejects.toMatchObject({ code: 'E_INPUT_PATH' })
     getEngineFeatures.mockResolvedValue({ ...features, control: false })
     await expect(start.startRequestedEngineJob({ ...base, hostId: 'h1', control })).rejects.toMatchObject({ code: 'E_NOT_SUPPORTED' })
-    expect(getEngineFeatures).toHaveBeenLastCalledWith({ deviceUuid: undefined, hostId: 'h1' })
+    expect(getEngineFeatures).toHaveBeenLastCalledWith(
+      { deviceUuid: undefined, hostId: 'h1' },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
+  })
+
+  it('resolves and forwards LoRAs on an SSH host, passes remote metadata, and refuses when the remote engine lacks lora support', async () => {
+    const inv = { root: '/remote/models', files: 1, models: [], adapters: [{ id: 'lora', installed: true, path: '/remote/models/a' }] }
+    resolveCanvasAdapters.mockImplementationOnce(async (_settings, _input, opts?: { onRemoteResolved?: (info: unknown) => void }) => {
+      opts?.onRemoteResolved?.({ hostKey: 'hk-1', inventory: inv, adapters: [{ id: 'lora', strength: 0.75 }] })
+      return [{ path: '/remote/models/lora.safetensors', strength: 0.75 }]
+    })
+    await start.startRequestedEngineJob({ ...base, hostId: 'h1', deviceUuid: 'GPU-local' })
+    expect(resolveCanvasAdapters).toHaveBeenCalledWith(expect.anything(), base.adapters, expect.objectContaining({ hostId: 'h1' }))
+    expect(getEngineFeatures).toHaveBeenCalledWith(
+      { deviceUuid: undefined, hostId: 'h1' },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
+    expect(startEngineJob).toHaveBeenCalledWith(
+      expect.objectContaining({
+        hostId: 'h1',
+        remoteBackend: 'moss-ssh',
+        submitSignal: expect.any(AbortSignal),
+        adapters: [{ path: '/remote/models/lora.safetensors', strength: 0.75 }],
+        remoteInventory: inv,
+        remoteHostKey: 'hk-1',
+        remoteRawAdapters: [{ id: 'lora', strength: 0.75 }],
+      }),
+    )
+
+    startEngineJob.mockClear()
+    getEngineFeatures.mockResolvedValue({ ...features, lora: false })
+    await expect(start.startRequestedEngineJob({ ...base, hostId: 'h1' })).rejects.toMatchObject({
+      code: 'E_NOT_SUPPORTED',
+      message: '远端引擎不支持 LoRA，请移除 LoRA 后再生成',
+    })
+    expect(startEngineJob).not.toHaveBeenCalled()
+  })
+
+  it('aborts without queueing, cancels an in-flight job on signal abort, and enforces the unified remote submit budget', async () => {
+    const preAborted = new AbortController()
+    preAborted.abort()
+    await expect(start.startRequestedEngineJob({ ...base, hostId: 'h1' }, preAborted.signal)).rejects.toMatchObject({ code: 'E_CANCELED' })
+    expect(startEngineJob).not.toHaveBeenCalled()
+
+    const midFlight = new AbortController()
+    startEngineJob.mockImplementationOnce(async () => {
+      midFlight.abort()
+      return { id: 'job-orphan', state: 'starting' }
+    })
+    await expect(start.startRequestedEngineJob({ ...base, hostId: 'h1' }, midFlight.signal)).rejects.toMatchObject({ code: 'E_CANCELED' })
+    expect(cancelJob).toHaveBeenCalledWith('job-orphan')
+
+    // Enforces ENGINE_JOB_SUBMIT_BUDGET_MS across cumulative SSH steps (e.g. hanging remote hello) with E_TIMEOUT.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      startEngineJob.mockClear()
+      let capturedSignal: AbortSignal | undefined
+      getEngineFeatures.mockImplementationOnce(async (_target: unknown, opts?: { signal?: AbortSignal }) => {
+        capturedSignal = opts?.signal
+        return new Promise((_resolve, reject) => {
+          opts?.signal?.addEventListener('abort', () => reject(codedError('E_CANCELED', '请求已取消')), { once: true })
+        })
+      })
+      const pending = start.startRequestedEngineJob({ ...base, hostId: 'h1' })
+      const expectation = expect(pending).rejects.toMatchObject({ code: 'E_TIMEOUT' })
+      await vi.advanceTimersByTimeAsync(start.ENGINE_JOB_SUBMIT_BUDGET_MS)
+      await expectation
+      expect(capturedSignal?.aborted).toBe(true)
+      expect(startEngineJob).not.toHaveBeenCalled()
+
+      // Worker connects/probes that never resolve must also settle immediately on the 50s budget with E_TIMEOUT.
+      connectWorkerHost.mockImplementationOnce(() => new Promise(() => undefined))
+      const workerPending = start.startRequestedEngineJob({
+        ...base,
+        hostId: workerHost.id,
+        modelBinding: { bundleId: 'remote-worker:render' },
+      })
+      const workerExpectation = expect(workerPending).rejects.toMatchObject({ code: 'E_TIMEOUT' })
+      await vi.advanceTimersByTimeAsync(start.ENGINE_JOB_SUBMIT_BUDGET_MS)
+      await workerExpectation
+      expect(startEngineJob).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('strips spoofed internal scheduling metadata from external requests', async () => {
+    resolveCanvasAdapters.mockResolvedValueOnce([])
+    await start.startRequestedEngineJob({
+      ...base,
+      hostId: 'h1',
+      adapters: [],
+      remoteInventory: { root: '/spoofed', files: 99, models: [], adapters: [] },
+      remoteHostKey: 'spoofed-key',
+      remoteRawAdapters: [{ id: 'lora', strength: 1 }],
+      remoteBackend: 'worker-daemon',
+      submitSignal: new AbortController().signal,
+    })
+    const forwarded = startEngineJob.mock.calls[0]![0] as Record<string, unknown>
+    expect(forwarded['remoteInventory']).toBeUndefined()
+    expect(forwarded['remoteHostKey']).toBeUndefined()
+    expect(forwarded['remoteRawAdapters']).toBeUndefined()
+    expect(forwarded['remoteBackend']).toBe('moss-ssh')
+    expect(forwarded['submitSignal']).toBeInstanceOf(AbortSignal)
   })
 })
 

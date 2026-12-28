@@ -2,6 +2,7 @@ import { homedir } from 'node:os'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { TrainingHost } from '@shared/types'
+import { codedError } from '../lib/codedError'
 import { run, runStream, type RunResult } from '../lib/run'
 import { paths } from '../lib/paths'
 import { getSshPassword } from './sshCredentials'
@@ -174,15 +175,23 @@ export async function scpTo(
   return run(scpCommand(), scpToArgs(host, localPath, remotePath, recursive), { timeoutMs, env: sshEnv(host) })
 }
 
-export async function remoteAbsolute(host: TrainingHost, path: string): Promise<string> {
+export async function remoteAbsolute(host: TrainingHost, path: string, signal?: AbortSignal): Promise<string> {
   if (!path.startsWith('~/')) return path
-  const home = await sshExec(host, 'printf %s "$HOME"', 15_000)
+  const home = await sshExec(host, 'printf %s "$HOME"', 15_000, undefined, signal)
+  if (home.aborted || signal?.aborted) throw codedError('E_CANCELED', '请求已取消')
+  if (home.timedOut) throw new Error('读取远端 HOME 超时')
   if (home.code !== 0) throw new Error(home.stderr.trim() || '无法读取远端 HOME')
   return `${home.stdout.trim()}/${path.slice(2)}`
 }
 
-export async function sshExec(host: TrainingHost, command: string, timeoutMs = 60_000, input?: string): Promise<RunResult> {
-  return run(sshCommand(), sshArgs(host, command), { timeoutMs, env: sshEnv(host), input })
+export async function sshExec(
+  host: TrainingHost,
+  command: string,
+  timeoutMs = 60_000,
+  input?: string,
+  signal?: AbortSignal,
+): Promise<RunResult> {
+  return run(sshCommand(), sshArgs(host, command), { timeoutMs, env: sshEnv(host), input, signal })
 }
 
 /**

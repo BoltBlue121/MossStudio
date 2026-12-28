@@ -1,4 +1,4 @@
-import { Check, FilePlus2, ListChecks, Search } from 'lucide-react'
+import { Check, Download, FilePlus2, ListChecks, RefreshCw, Search } from 'lucide-react'
 import { Notice } from '../common/Notice'
 import { useEffect, useMemo, useState } from 'react'
 import type { AdapterEntry, CanvasAdapter } from '@shared/types'
@@ -23,6 +23,19 @@ interface Props {
    * LoRA (`catalog` then holds them) and 管理登记 replaces 导入文件.
    */
   remoteWorker?: RemoteWorkerSource
+  /**
+   * The pure-SSH host picked as 运行位置: the list is the official catalog LoRAs
+   * installed on that host, and local file import is replaced by a link to 模型页.
+   */
+  remoteHost?: RemoteHostSource
+}
+
+export interface RemoteHostSource {
+  host: { id: string; name: string }
+  loading: boolean
+  error: string | null
+  onRetry: () => void
+  onManageModels: () => void
 }
 
 export interface RemoteWorkerSource {
@@ -37,7 +50,16 @@ export interface RemoteWorkerSource {
  * Multi-select over the model library. Selection applies immediately, so the
  * sampler row behind the dialog always shows what the next job will send.
  */
-export function AdapterPicker({ open, selected, catalog, onClose, onToggle, onImport, remoteWorker }: Props): React.JSX.Element {
+export function AdapterPicker({
+  open,
+  selected,
+  catalog,
+  onClose,
+  onToggle,
+  onImport,
+  remoteWorker,
+  remoteHost,
+}: Props): React.JSX.Element {
   const [query, setQuery] = useState('')
   const [importing, setImporting] = useState(false)
   const [managing, setManaging] = useState(false)
@@ -50,8 +72,8 @@ export function AdapterPicker({ open, selected, catalog, onClose, onToggle, onIm
   const hiddenDmd = useMemo(() => (catalog ?? []).filter((entry) => entry.installed && entry.kind === 'dmd').length, [catalog])
   // A project can reference adapters that were uninstalled later; surface them so
   // the user can drop them instead of hunting for a missing entry.
-  // A Worker list not read yet (or empty) says nothing about what is missing.
-  const known = !remoteWorker || Boolean(catalog?.length)
+  // A remote list not read yet (or a Worker empty list) says nothing about what is missing.
+  const known = remoteWorker ? Boolean(catalog?.length) : remoteHost ? !remoteHost.loading && !remoteHost.error && catalog !== null : true
   const orphans = useMemo(
     () => (known ? adapterStatuses(selected, catalog).filter((row) => !row.installed) : []),
     [known, selected, catalog],
@@ -81,11 +103,13 @@ export function AdapterPicker({ open, selected, catalog, onClose, onToggle, onIm
   return (
     <Modal
       open={open}
-      title={remoteWorker ? `选择 LoRA · ${remoteWorker.host.name}` : '选择 LoRA'}
+      title={remoteWorker ? `选择 LoRA · ${remoteWorker.host.name}` : remoteHost ? `选择 LoRA · ${remoteHost.host.name}` : '选择 LoRA'}
       description={
         remoteWorker
           ? `用「${remoteWorker.host.name}」上已登记的 LoRA；强度在左侧面板里逐个调整。`
-          : '给这个画面叠加 LoRA；强度在左侧面板里逐个调整。'
+          : remoteHost
+            ? `用「${remoteHost.host.name}」上已下载的模型库 LoRA；强度在左侧面板里逐个调整。`
+            : '给这个画面叠加 LoRA；强度在左侧面板里逐个调整。'
       }
       onClose={onClose}
       width="max-w-xl"
@@ -95,6 +119,11 @@ export function AdapterPicker({ open, selected, catalog, onClose, onToggle, onIm
             <Button tone="secondary" size="md" onClick={() => setManaging((value) => !value)} data-worker-lora-manage>
               <ListChecks className="size-4" strokeWidth={1.6} />
               {managing ? '返回选择' : '管理登记'}
+            </Button>
+          ) : remoteHost ? (
+            <Button tone="secondary" size="md" onClick={remoteHost.onManageModels} data-ssh-lora-models>
+              <Download className="size-4" strokeWidth={1.6} />
+              去模型页下载
             </Button>
           ) : (
             <Button tone="secondary" size="md" onClick={() => void importFiles()} disabled={importing}>
@@ -130,14 +159,26 @@ export function AdapterPicker({ open, selected, catalog, onClose, onToggle, onIm
           <div className="max-h-[46vh] min-h-24 overflow-y-auto rounded-xl bg-panel p-1.5">
             {visible.length === 0 ? (
               <div className="px-4 py-8 text-center text-ui text-ink-2">
-                {remoteWorker && remoteWorker.loading && !catalog ? (
+                {(remoteWorker && remoteWorker.loading && !catalog) || (remoteHost && remoteHost.loading && !catalog) ? (
                   <Spinner className="mx-auto size-4" />
                 ) : remoteWorker && remoteWorker.error && !catalog ? (
                   <>
                     没能读取「{remoteWorker.host.name}」上的 LoRA：{remoteWorker.error}
                   </>
+                ) : remoteHost && remoteHost.error && !catalog ? (
+                  <div className="flex flex-col items-center gap-2">
+                    <span>
+                      没能读取「{remoteHost.host.name}」上的 LoRA：{remoteHost.error}
+                    </span>
+                    <Button tone="secondary" size="xs" onClick={remoteHost.onRetry}>
+                      <RefreshCw className="size-3.5" strokeWidth={1.6} />
+                      重试
+                    </Button>
+                  </div>
                 ) : selectable.length === 0 && remoteWorker ? (
                   <>「{remoteWorker.host.name}」上还没有登记 LoRA。用下面的「管理登记」把它上面的 .safetensors 文件登记进来。</>
+                ) : selectable.length === 0 && remoteHost ? (
+                  <>「{remoteHost.host.name}」上还没有下载模型库中的 LoRA。点下面的「去模型页下载」为这台主机下载。</>
                 ) : selectable.length === 0 ? (
                   <>模型库里还没有 LoRA。用下面的「导入文件」把电脑上的 .safetensors 文件加进来。</>
                 ) : (
@@ -188,7 +229,9 @@ export function AdapterPicker({ open, selected, catalog, onClose, onToggle, onIm
                 <span>
                   {remoteWorker
                     ? `下面的 LoRA 没有在「${remoteWorker.host.name}」上登记，生成前需要移除：`
-                    : '下面的 LoRA 已经不在模型库里，生成前需要移除：'}
+                    : remoteHost
+                      ? `下面的 LoRA 在「${remoteHost.host.name}」上不可用，生成前需要移除：`
+                      : '下面的 LoRA 已经不在模型库里，生成前需要移除：'}
                 </span>
                 <div className="flex flex-wrap gap-1.5">
                   {orphans.map((row) => (

@@ -17,6 +17,8 @@ export interface RunResult {
   stderr: string
   timedOut: boolean
   aborted?: boolean
+  stdoutTruncated?: boolean
+  stderrTruncated?: boolean
 }
 
 export function run(command: string, args: string[], options: RunOptions = {}): Promise<RunResult> {
@@ -37,6 +39,8 @@ export function run(command: string, args: string[], options: RunOptions = {}): 
     let stdout = ''
     let stderr = ''
     let timedOut = false
+    let stdoutTruncated = false
+    let stderrTruncated = false
     const timer = setTimeout(() => {
       timedOut = true
       child?.kill('SIGKILL')
@@ -49,18 +53,29 @@ export function run(command: string, args: string[], options: RunOptions = {}): 
     const done = (result: RunResult): void => {
       clearTimeout(timer)
       options.signal?.removeEventListener('abort', abort)
-      resolve(options.signal?.aborted ? { ...result, aborted: true } : result)
+      resolve({
+        ...result,
+        ...(stdoutTruncated ? { stdoutTruncated: true } : {}),
+        ...(stderrTruncated ? { stderrTruncated: true } : {}),
+        ...(options.signal?.aborted ? { aborted: true } : {}),
+      })
     }
 
     child.stdout?.setEncoding('utf8')
     child.stderr?.setEncoding('utf8')
     child.stdout?.on('data', (chunk: string) => {
       stdout += chunk
-      if (stdout.length > 4_000_000) stdout = stdout.slice(-2_000_000)
+      if (stdout.length > 4_000_000) {
+        stdout = stdout.slice(-2_000_000)
+        stdoutTruncated = true
+      }
     })
     child.stderr?.on('data', (chunk: string) => {
       stderr += chunk
-      if (stderr.length > 4_000_000) stderr = stderr.slice(-2_000_000)
+      if (stderr.length > 4_000_000) {
+        stderr = stderr.slice(-2_000_000)
+        stderrTruncated = true
+      }
     })
     child.on('error', (error) => done({ code: -1, stdout, stderr: stderr || String(error), timedOut }))
     child.on('close', (code) => done({ code: code ?? -1, stdout, stderr, timedOut }))

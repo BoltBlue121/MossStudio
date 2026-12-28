@@ -309,7 +309,7 @@ describe('studio.projects.import_image', () => {
 })
 
 describe('pure-SSH remote catalog readiness', () => {
-  it('clears remote-path and local-only blockers when the bundle is installed on the SSH host', () => {
+  it('clears remote-path and local-only blockers when the bundle is installed on the SSH host', async () => {
     const baseCatalog = {
       models: [
         {
@@ -388,6 +388,69 @@ describe('pure-SSH remote catalog readiness', () => {
     )!
     expect(resolveBundle(manualOverlaid, 'moss-sft-int4', null).installed).toBe(true)
     expect(isBundleInRemoteInventory(choice.bundle, { root: '/root/.mossstudio/models', files: 0, models: [], adapters: [] })).toBe(false)
+
+    // `studio.board.diagnose({ canvasId })` evaluates remote bundle installation for the target canvas, not the selected one.
+    const twoBundleCatalog = {
+      ...baseCatalog,
+      models: [
+        ...baseCatalog.models,
+        {
+          id: 'dit-other',
+          name: 'Other DiT',
+          role: 'dit',
+          format: 'comfyui',
+          repo: 'org/other',
+          files: ['o.safetensors'],
+          tags: [],
+          installed: false,
+        },
+      ],
+      bundles: [
+        ...baseCatalog.bundles,
+        {
+          id: 'moss-other',
+          name: 'Other Bundle',
+          description: 'other',
+          components: { dit: 'dit-other', textEncoder: 'te-1', vae: 'vae-1' },
+          support: 'cfg-1',
+        },
+      ],
+    } as unknown as Catalog
+    const inv = {
+      root: '/root/.mossstudio/models',
+      files: 4,
+      models: [
+        { id: 'dit-int4', installed: true, path: '/r/dit' },
+        { id: 'te-1', installed: true, path: '/r/te' },
+        { id: 'vae-1', installed: true, path: '/r/vae' },
+        { id: 'cfg-1', installed: true, path: '/r/cfg' },
+      ],
+      adapters: [],
+    }
+    const capHost = createRendererCapabilityHost()
+    const live = deps(
+      [
+        canvas({ id: 'c-ready', prompt: '灯塔', modelBundleId: 'moss-sft-int4' }),
+        canvas({ id: 'c-missing', prompt: '灯塔', modelBundleId: 'moss-other' }),
+      ],
+      'c-ready',
+    )
+    live.catalog = catalogWithRemoteInventory(twoBundleCatalog, inv) ?? null
+    live.remoteHost = { id: 'ssh-1', name: 'Colab L4', kind: 'ssh', modelPath: '' } as unknown as ManagedHost
+    live.remoteBundleInstalled = true
+    live.remoteInventory = inv
+    live.remoteInventoryStatus = 'ready'
+    const dispose = registerStudioCapabilities(() => live, capHost)
+    const readyRes = JSON.parse(
+      (await capHost.execute({ id: 'd1', name: 'studio.board.diagnose', arguments: JSON.stringify({ canvasId: 'c-ready' }) })).content,
+    ) as { ready: boolean; blockers: Array<{ id: string }> }
+    const missingRes = JSON.parse(
+      (await capHost.execute({ id: 'd2', name: 'studio.board.diagnose', arguments: JSON.stringify({ canvasId: 'c-missing' }) })).content,
+    ) as { ready: boolean; blockers: Array<{ id: string }> }
+    expect(readyRes.ready).toBe(true)
+    expect(missingRes.ready).toBe(false)
+    expect(missingRes.blockers.map((b) => b.id)).toContain('remote-path')
+    dispose()
   })
 
   it('keeps new native cards, re-runs, and beside spots clear of extraOccupied sticky obstacles', () => {
