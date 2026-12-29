@@ -436,9 +436,21 @@ export async function readGalleryFile(file: string): Promise<{ base64: string; m
 }
 
 export async function revealInFolder(file: string): Promise<void> {
-  const roots = await galleryRoots()
-  if (!roots.some((root) => isInside(root, file))) throw new Error('文件不在画廊目录中')
-  await revealInFileManager(file)
+  const real = await realpath(file).catch(() => null)
+  if (!real) throw new Error('文件不在画廊目录中')
+  const roots = await Promise.all((await galleryRoots()).map((root) => realpath(root).catch(() => resolve(root))))
+  const listed = roots.some((root) => isInside(root, real) && real !== root)
+  if (!listed) {
+    const projects = await realpath(projectsRootDir()).catch(() => null)
+    const asset =
+      projects &&
+      isInside(projects, real) &&
+      isProjectAssetPath(join(projectsRootDir(), relative(projects, real))) &&
+      IMAGE_EXT.has(extname(real).toLowerCase()) &&
+      (await stat(real).catch(() => null))?.isFile()
+    if (!asset) throw new Error('文件不在画廊目录中')
+  }
+  await revealInFileManager(real)
 }
 
 /** The picture types clover:// hands out from the Studio folders (assets may hold other copied files). */

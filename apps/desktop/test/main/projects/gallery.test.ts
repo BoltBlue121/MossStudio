@@ -202,6 +202,23 @@ describe('readGalleryFile / revealInFolder', () => {
     await gallery.revealInFolder(file)
     expect(reveal).toHaveBeenCalledWith(file)
   })
+
+  it('reveals a project asset picture and refuses non-pictures or links out of assets', async () => {
+    const asset = put(join(dataRoot(), 'projects', 'project-1', 'assets', 'card.png'), 'x')
+    const projectJson = put(join(dataRoot(), 'projects', 'project-1', 'project.json'), '{}')
+    const notes = put(join(dataRoot(), 'projects', 'project-1', 'assets', 'notes.txt'), 'x')
+    put(join(external(), 'secret', 'escape.png'), 'x')
+    symlinkSync(join(external(), 'secret'), join(dataRoot(), 'projects', 'project-1', 'assets', 'linked'), 'junction')
+    await expect(gallery.revealInFolder(projectJson)).rejects.toThrow('文件不在画廊目录中')
+    await expect(gallery.revealInFolder(notes)).rejects.toThrow('文件不在画廊目录中')
+    await expect(gallery.revealInFolder(join(dataRoot(), 'projects', 'project-1', 'assets', 'linked', 'escape.png'))).rejects.toThrow(
+      '文件不在画廊目录中',
+    )
+    if (process.platform === 'win32') return
+    const reveal = vi.spyOn(electron.shell, 'showItemInFolder')
+    await gallery.revealInFolder(asset)
+    expect(reveal).toHaveBeenCalledWith(asset)
+  })
 })
 
 describe('registerGalleryProtocol', () => {

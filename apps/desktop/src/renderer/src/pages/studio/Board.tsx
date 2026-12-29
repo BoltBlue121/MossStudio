@@ -8,7 +8,7 @@ import type {
   ProjectLayer,
   ProjectLayerKind,
 } from '@shared/types'
-import { cn } from '../../components/ui'
+import { cn, useToast } from '../../components/ui'
 import {
   CARD_HEADER,
   boardBounds,
@@ -457,7 +457,13 @@ export function Board(props: BoardProps): React.JSX.Element {
     if (at.x >= rect.x && at.x <= rect.x + rect.w && at.y >= rect.y && at.y <= rect.y + rect.h) return
     latest.current.onPinRun(run.id, { x: at.x - cardWidth(run) / 2, y: at.y - CARD_HEADER / 2 })
   })
+  const toast = useToast()
   const pictures = usePictureActions()
+  const copyPicture = (path: string): Promise<boolean> =>
+    pictures.copy(path).then((done) => {
+      if (done) toast.push('已复制图片', 'success')
+      return done
+    })
   const dragOutRef = useRef((path: string) => pictures.dragOut([path]))
   dragOutRef.current = (path: string) => pictures.dragOut([path])
   const runDrag = useRunDrag({ viewport, view: viewRef, onShow: showRef, onDrop: dropRef, onDragOut: dragOutRef })
@@ -635,6 +641,18 @@ export function Board(props: BoardProps): React.JSX.Element {
       const ids = readingOrder(onBoard).map((canvas) => canvas.id)
       setGroup(ids)
       if (ids[0] && !ids.includes(props.selectedCanvasId ?? '')) props.onSelectCanvas(ids[0])
+      return
+    }
+    if ((event.ctrlKey || event.metaKey) && key === 'c' && !event.altKey && !event.shiftKey) {
+      if (window.getSelection()?.toString() || multi || !selected) return
+      const cardEl = Array.from(viewport.current.querySelectorAll<HTMLElement>('article[data-canvas-card]')).find(
+        (element) => element.dataset.canvasCard === selected.id,
+      )
+      const shown = shownOf(selected)
+      const path = cardEl ? cardEl.dataset.picturePath : cardPicturePath(selected, shown.run, shown.item)
+      if (!path) return
+      event.preventDefault()
+      if (!event.repeat) void copyPicture(path)
       return
     }
     if (event.ctrlKey || event.metaKey || event.altKey) return
@@ -949,6 +967,17 @@ export function Board(props: BoardProps): React.JSX.Element {
     return { run: (item && film?.runs.find((run) => run.id === item.runId)) || canvas, item, film }
   }
 
+  /** The exportable picture path currently shown by a card (output or imported image). */
+  const cardPicturePath = (canvas: ProjectCanvas, run: ProjectCanvas, item: StripItem | undefined): string | undefined => {
+    if (canvas.kind === 'layout') return item?.path
+    if (canvas.kind === 'image') return canvas.imagePath
+    if (canvas.kind === 'result') {
+      const job = run.jobId ? props.jobs.find((entry) => entry.id === run.jobId) : undefined
+      return cardJobView(run, job, props.jobs).outputs[0]?.path
+    }
+    return undefined
+  }
+
   /** Whether a card can run (once more); a 画面's queue counts. */
   const runCheck = (canvas: ProjectCanvas, film: Filmstrip | null): RerunCheck =>
     rerunEligibility(canvas, {
@@ -988,8 +1017,24 @@ export function Board(props: BoardProps): React.JSX.Element {
   /** A card's menu, the same under its ⋯ and on right-click. */
   const editEntries = (path?: string): BoardMenuEntry[] =>
     path && props.onEditPicture ? [{ label: '外接重绘…', onSelect: () => props.onEditPicture?.(path) }] : []
-  const cardMenu = (canvas: ProjectCanvas, run: ProjectCanvas, item: StripItem | undefined, film: Filmstrip | null): BoardMenuEntry[] => {
+  const pictureMenuEntries = (path?: string): BoardMenuEntry[] =>
+    path
+      ? [
+          { label: '复制图片', onSelect: () => void copyPicture(path) },
+          { label: '另存为…', onSelect: () => void pictures.saveAs(path) },
+          { label: '在文件夹中显示', onSelect: () => pictures.reveal(path) },
+          { gap: true },
+        ]
+      : []
+  const cardMenu = (
+    canvas: ProjectCanvas,
+    run: ProjectCanvas,
+    item: StripItem | undefined,
+    film: Filmstrip | null,
+    pictureOverride?: string,
+  ): BoardMenuEntry[] => {
     const actions = cardActions(canvas, run, item)
+    const picture = pictureOverride ?? cardPicturePath(canvas, run, item)
     const botEntries = props.botCardActions?.(canvas, Boolean(item?.path || givesPicture(canvas, props.canvases))) ?? []
     const danger = (entry: BoardMenuEntry): boolean => !('gap' in entry) && entry.tone === 'danger'
     const jobId = run.jobId ?? canvas.jobId
@@ -1000,6 +1045,7 @@ export function Board(props: BoardProps): React.JSX.Element {
       ...botEntries,
       ...(botEntries.length ? [{ gap: true as const }] : []),
       ...runEntries(canvas, run, film),
+      ...pictureMenuEntries(picture),
       ...actions.filter((entry) => !danger(entry)),
       ...(traceable ? [{ label: '描图…', onSelect: () => props.onUnderlay(canvas.id, true) }] : []),
       ...(traceable && canvas.backgroundPath ? [{ label: '不用描图', onSelect: () => props.onUnderlay(canvas.id, false) }] : []),
@@ -1153,7 +1199,11 @@ export function Board(props: BoardProps): React.JSX.Element {
       props.onBoardBackgroundClick?.()
       if (card.id !== props.selectedCanvasId) props.onSelectCanvas(card.id)
       const { run, item, film } = shownOf(card)
-      setContextMenu({ at, label: `${card.title} 操作`, entries: [...editEntries(face.editPath), ...cardMenu(card, run, item, film)] })
+      setContextMenu({
+        at,
+        label: `${card.title} 操作`,
+        entries: [...editEntries(face.editPath), ...cardMenu(card, run, item, film, face.picturePath)],
+      })
       return
     }
     const wireId =
@@ -1354,10 +1404,13 @@ export function Board(props: BoardProps): React.JSX.Element {
           // The card keeps the same functions across renders; each calls this render's closure (see useStableCallbacks).
           const on = bind(canvas.id, {
             hover: (hovering: boolean) => setHoveredCard((current) => (hovering ? canvas.id : current === canvas.id ? null : current)),
-            menuSelect: (label: string) => {
-              const entry = cardMenu(canvas, shownRun, item, film).find((option) => !('gap' in option) && option.label === label)
+            menuSelect: (label: string, picturePath?: string) => {
+              const entry = cardMenu(canvas, shownRun, item, film, picturePath).find(
+                (option) => !('gap' in option) && option.label === label,
+              )
               if (entry && !('gap' in entry) && !entry.disabled) entry.onSelect()
             },
+            copyPicture: (path: string) => copyPicture(path),
             stripShow: (index: number) => showRef.current(canvas.id, film!.items[index]!),
             stripOpen: (index: number) => props.onOpenViewer(film!.items[index]!.runId, film!.items[index]!.output),
             stripPointerDown: (index: number, event: React.PointerEvent<HTMLButtonElement>) =>
@@ -1448,6 +1501,7 @@ export function Board(props: BoardProps): React.JSX.Element {
                 return shown
               })}
               onMenuSelect={on.menuSelect}
+              onCopyPicture={on.copyPicture}
               onEditPicture={props.onEditPicture}
               // While a box is drawn, only the cards it will pick are ringed.
               selected={isSelected && (!boxPick || picked.has(canvas.id))}

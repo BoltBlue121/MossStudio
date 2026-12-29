@@ -1,5 +1,5 @@
 import { Check, ChevronLeft, ChevronRight, Copy } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Catalog, JobRecord, ProjectCanvas } from '@shared/types'
 import { Ipc } from '@shared/channels'
 import { PromptBlock } from '../../components/common/PromptBlock'
@@ -34,16 +34,6 @@ export function OutputViewer({
   const current = outputs[Math.min(Math.max(0, index), Math.max(0, count - 1))]
   const open = Boolean(canvas && current)
 
-  useEffect(() => {
-    if (!open || count < 2) return
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'ArrowRight') onIndex((index + 1) % count)
-      if (event.key === 'ArrowLeft') onIndex((index - 1 + count) % count)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [open, index, count, onIndex])
-
   const pictures = usePictureActions()
   const well = useRef<HTMLDivElement>(null)
   const [menu, setMenu] = useState<{ at: { x: number; y: number }; bounds: { width: number; height: number } } | null>(null)
@@ -59,11 +49,41 @@ export function OutputViewer({
   const openPath = (path: string): void => {
     void call(Ipc.openPath, { path }).catch((error: unknown) => toast.push(error instanceof Error ? error.message : String(error), 'error'))
   }
-  const copy = (path: string): void => {
-    void pictures.copy(path).then((done) => {
-      if (done) setCopied(path)
-    })
-  }
+  const copy = useCallback(
+    (path: string): void => {
+      void pictures.copy(path).then((done) => {
+        if (done) setCopied(path)
+      })
+    },
+    [pictures],
+  )
+
+  useEffect(() => {
+    if (!open || !current) return
+    const onKey = (event: KeyboardEvent): void => {
+      const target = event.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
+      if (count >= 2 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        if (event.key === 'ArrowRight') {
+          onIndex((index + 1) % count)
+          return
+        }
+        if (event.key === 'ArrowLeft') {
+          onIndex((index - 1 + count) % count)
+          return
+        }
+      }
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'c') {
+        if (window.getSelection()?.toString()) return
+        const dialogs = document.querySelectorAll('dialog[open]')
+        if (dialogs.length && well.current?.closest('dialog') !== dialogs[dialogs.length - 1]) return
+        event.preventDefault()
+        if (!event.repeat) copy(current.path)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open, current, index, count, onIndex, copy])
   const quality = canvas ? qualityFor(canvas.steps) : 'custom'
   const model = canvas?.modelBundleId
     ? (catalog?.bundles.find((bundle) => bundle.id === canvas.modelBundleId)?.name ?? canvas.modelBundleId)

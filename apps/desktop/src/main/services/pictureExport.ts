@@ -1,7 +1,7 @@
 import { ClipboardItem, app, clipboard, nativeImage } from 'electron'
 import { constants, existsSync, readFileSync } from 'node:fs'
 import { copyFile, lstat, realpath, stat, unlink } from 'node:fs/promises'
-import { basename, extname, join, resolve } from 'node:path'
+import { basename, extname, join, relative, resolve } from 'node:path'
 import type { GalleryExportProgress, GalleryExportResult, GallerySaveResult } from '@shared/types'
 import { codedError } from '../lib/codedError'
 import { showOpenDialogFor, showSaveDialogFor } from '../lib/dialogs'
@@ -9,6 +9,7 @@ import { isInside } from '../lib/paths'
 import { galleryRoots } from './gallery'
 import { recordUsageFeature } from './feedback'
 import { GALLERY_IMAGE_EXT, sidecarPath, sidecarsToTrash } from './galleryMeta'
+import { isProjectAssetPath, projectsRootDir } from './projects'
 
 /**
  * Getting pictures out of MossStudio: the clipboard, 另存为…, 导出到文件夹…
@@ -20,11 +21,11 @@ import { GALLERY_IMAGE_EXT, sidecarPath, sidecarsToTrash } from './galleryMeta'
 const DRAG_ICON_EDGE = 96
 
 /**
- * The symlink-resolved path of a picture inside a gallery root, or a coded
- * error. The check runs on the resolved path and callers read that path, so a
- * link cannot hand out a file from elsewhere.
+ * The symlink-resolved path of a picture inside a gallery root or a project's
+ * assets folder, or a coded error. The check runs on the resolved path and
+ * callers read that path, so a link cannot hand out a file from elsewhere.
  */
-export async function galleryPicture(file: string, roots?: readonly string[]): Promise<string> {
+export async function galleryPicture(file: string, roots?: readonly string[], projectsReal?: string | null): Promise<string> {
   let real: string
   try {
     real = await realpath(file)
@@ -32,11 +33,22 @@ export async function galleryPicture(file: string, roots?: readonly string[]): P
     throw codedError('E_NOT_FOUND', '找不到这张图片，可能已被移动或删除')
   }
   const listed = (roots ?? (await realGalleryRoots())).some((root) => isInside(root, real) && real !== root)
-  if (!listed || !GALLERY_IMAGE_EXT.has(extname(real).toLowerCase())) {
+  const asset = !listed && isRealProjectAsset(real, projectsReal !== undefined ? projectsReal : await realProjectsRoot())
+  if ((!listed && !asset) || !GALLERY_IMAGE_EXT.has(extname(real).toLowerCase())) {
     throw codedError('E_NOT_GALLERY', '这张图片不在作品目录中')
   }
   if (!(await stat(real)).isFile()) throw codedError('E_NOT_GALLERY', '这张图片不在作品目录中')
   return real
+}
+
+function isRealProjectAsset(real: string, projectsReal: string | null): boolean {
+  if (!projectsReal || !isInside(projectsReal, real)) return false
+  // Re-anchor on the lexical root so the `<id>/assets/` shape is checked on the resolved path.
+  return isProjectAssetPath(join(projectsRootDir(), relative(projectsReal, real)))
+}
+
+async function realProjectsRoot(): Promise<string | null> {
+  return realpath(projectsRootDir()).catch(() => null)
 }
 
 /** The gallery roots, symlinks resolved; an export reads them once for all its pictures. */
@@ -158,10 +170,11 @@ export async function exportPictures(
   let exported = 0
   let failed = 0
   const roots = await realGalleryRoots()
+  const projectsReal = await realProjectsRoot()
   onProgress({ done: 0, total })
   for (const file of files) {
     try {
-      const real = await galleryPicture(file, roots)
+      const real = await galleryPicture(file, roots, projectsReal)
       // The sidecars that belong to this picture: the same ones deleting it takes along.
       const sidecars = withParams ? sidecarsToTrash(real, existsSync, readJson) : []
       await copyWithoutReplacing(real, folder, sidecars)
@@ -187,7 +200,8 @@ function dragIcon(file: string): Electron.NativeImage {
 /** Hands the pictures to the OS drag that the pointer is already making, so another app can take them. */
 export async function startPictureDrag(sender: Electron.WebContents, files: readonly string[]): Promise<true> {
   const roots = await realGalleryRoots()
-  const real = await Promise.all(files.map((file) => galleryPicture(file, roots)))
+  const projectsReal = await realProjectsRoot()
+  const real = await Promise.all(files.map((file) => galleryPicture(file, roots, projectsReal)))
   sender.startDrag({ file: real[0]!, files: real, icon: dragIcon(real[0]!) })
   return true
 }

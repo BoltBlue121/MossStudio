@@ -1,5 +1,5 @@
 import { openImagePreview } from '../../components/common/ImageLightbox'
-import { ChevronRight, Copy, Image as ImageIcon, MoreHorizontal, Palette, PenLine, SlidersHorizontal, ZoomIn } from 'lucide-react'
+import { Check, ChevronRight, Copy, Image as ImageIcon, MoreHorizontal, Palette, PenLine, SlidersHorizontal, ZoomIn } from 'lucide-react'
 import { memo, useEffect, useRef, useState } from 'react'
 import type { ImageResizeMode, ProjectCanvas, ProjectLayer } from '@shared/types'
 import { Button, IconButton, Pill, cn } from '../../components/ui'
@@ -89,7 +89,8 @@ export interface CanvasCardProps {
    * Data only, so the memoized card compares it by value; `onMenuSelect` runs the entry with that label.
    */
   menu?: readonly CardMenuEntry[]
-  onMenuSelect?: (label: string) => void
+  onMenuSelect?: (label: string, picturePath?: string) => void
+  onCopyPicture?: (path: string) => Promise<boolean> | void
   onEditPicture?: (path: string) => void
   /**
    * While a wire is out and this card can take it: the inputs it could fill,
@@ -296,9 +297,16 @@ function CanvasCardView(props: CanvasCardProps): React.JSX.Element {
   const image = isImage && canvas.imagePath ? { path: canvas.imagePath } : null
   const background = canvas.backgroundPath ? { path: canvas.backgroundPath } : null
   const face = preview ?? (painting ? props.initPicture : current) ?? image ?? props.initPicture ?? background
-  const editPath = !preview && !painting && props.onEditPicture ? (current?.path ?? (isImage ? canvas.imagePath : undefined)) : undefined
+  const picturePath = !preview && !painting ? (current?.path ?? (isImage ? canvas.imagePath : undefined)) : undefined
+  const editPath = props.onEditPicture ? picturePath : undefined
   const pictureSize = usePictureSize(props.mask ? props.initPicture?.path : undefined, props.initPicture?.size ?? null)
   const [editing, setEditing] = useState(false)
+  const [copiedPath, setCopiedPath] = useState<string | null>(null)
+  useEffect(() => {
+    if (!copiedPath) return
+    const timer = window.setTimeout(() => setCopiedPath(null), 1600)
+    return () => window.clearTimeout(timer)
+  }, [copiedPath])
   const body = useRef<HTMLDivElement>(null)
   const draw = useRegionDraw(canvas, (bbox) => {
     const region = newRegion('object', bbox)
@@ -327,6 +335,7 @@ function CanvasCardView(props: CanvasCardProps): React.JSX.Element {
   return (
     <article
       data-canvas-card={canvas.id}
+      data-picture-path={picturePath}
       data-edit-path={editPath}
       data-canvas-kind={canvas.kind}
       data-node={canvas.upscale ? 'upscale' : undefined}
@@ -372,6 +381,23 @@ function CanvasCardView(props: CanvasCardProps): React.JSX.Element {
         ) : null}
         {/* A menu choice acts on its own; the click must not reach the card and select it again. */}
         <div className="contents" onClick={(event) => event.stopPropagation()}>
+          {picturePath && props.onCopyPicture ? (
+            <IconButton
+              label={`复制图片：${canvas.title}`}
+              className={cn('size-6', !selected && 'opacity-0 focus-visible:opacity-100 [article:hover_&]:opacity-100')}
+              onClick={() => {
+                void Promise.resolve(props.onCopyPicture?.(picturePath)).then((done) => {
+                  if (done !== false) setCopiedPath(picturePath)
+                })
+              }}
+            >
+              {copiedPath === picturePath ? (
+                <Check className="size-4 text-ok" strokeWidth={1.6} />
+              ) : (
+                <Copy className="size-4" strokeWidth={1.6} />
+              )}
+            </IconButton>
+          ) : null}
           {face && !painting ? (
             <IconButton
               label={`放大预览：${canvas.title}`}
@@ -431,7 +457,7 @@ function CanvasCardView(props: CanvasCardProps): React.JSX.Element {
                       hint={action.hint}
                       onSelect={() => {
                         close()
-                        props.onMenuSelect?.(action.label)
+                        props.onMenuSelect?.(action.label, picturePath)
                       }}
                     >
                       {action.label}

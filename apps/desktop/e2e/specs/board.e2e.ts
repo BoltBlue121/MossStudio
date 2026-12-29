@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import type { Page } from 'playwright-core'
-import type { CanvasInputs, EngineFeatures, JobRecord } from '@shared/types'
+import type { CanvasInputs, EngineFeatures, JobRecord, ProjectCanvas } from '@shared/types'
 import { settle, useApp, type E2eApp } from '../support/app'
 import { expectVisualRules } from '../support/visual'
 
@@ -345,11 +345,19 @@ describe('studio board', () => {
     await page.mouse.click(picture.x, picture.y, { button: 'right' })
     const menu = page.getByRole('menu', { name: '线稿 操作' })
     await menu.waitFor()
-    expect(await menu.getByRole('menuitem').allTextContents()).toEqual(['用作起始图', '放大', '复制', '删除'])
+    expect(await menu.getByRole('menuitem').allTextContents()).toEqual([
+      '复制图片',
+      '另存为…',
+      '在文件夹中显示',
+      '用作起始图',
+      '放大',
+      '复制',
+      '删除',
+    ])
     // The card is selected, as with a click.
     expect(await page.locator('article[data-canvas-card="img-2"]').getAttribute('aria-current')).toBe('true')
     await app.screenshot('board-card-menu-light')
-    await menu.getByRole('menuitem', { name: '复制' }).click()
+    await menu.getByRole('menuitem', { name: '复制', exact: true }).click()
     await expect.poll(() => page.locator('article[data-canvas-kind="image"]').count()).toBe(3)
 
     await page.locator('article[data-canvas-card="canvas-1"]').hover()
@@ -1136,9 +1144,9 @@ describe('filmstrip, 用作起始图 and recipes', () => {
    * canvas-1 as an older project saved it: two runs as result cards of their
    * own (now folded into its filmstrip) and one pinned to the board.
    */
-  async function openWithRuns(theme: 'light' | 'dark' = 'light'): Promise<Page> {
+  async function openWithRuns(theme: 'light' | 'dark' = 'light', layers: ProjectCanvas['layers'] = []): Promise<Page> {
     const page = await app.open({ scenario: 'ready', route: '/studio', defer: true, theme })
-    await page.evaluate(() => {
+    await page.evaluate((initialLayers) => {
       const { canvasFixture, projectFixture, engineFeaturesFixture } = window.__mock.fixtures
       const picture = canvasFixture({
         id: 'img-1',
@@ -1152,13 +1160,21 @@ describe('filmstrip, 用作起始图 and recipes', () => {
         height: 768,
         steps: 1,
       })
-      const layout = canvasFixture({ id: 'canvas-1', title: '画面 1', prompt: '一只橘猫坐在窗台上', x: 420, y: 0 })
+      const layout = canvasFixture({
+        id: 'canvas-1',
+        title: '画面 1',
+        prompt: '一只橘猫坐在窗台上',
+        x: 420,
+        y: 0,
+        layers: initialLayers,
+      })
       const run = (id: string, y: number, extra: object = {}) =>
         canvasFixture({
           id,
           kind: 'result',
           title: '画面 1 · 结果',
           prompt: '一只橘猫坐在窗台上',
+          layers: initialLayers,
           x: 420,
           y,
           sourceCanvasId: 'canvas-1',
@@ -1176,7 +1192,7 @@ describe('filmstrip, 用作起始图 and recipes', () => {
       ]
       window.__mock.state.engineFeatures = engineFeaturesFixture({})
       window.__mock.state.controlAdapters = []
-    })
+    }, layers)
     await app.start()
     await card(page).waitFor()
     await settle(page, 150)
@@ -1282,6 +1298,70 @@ describe('filmstrip, 用作起始图 and recipes', () => {
     await page.keyboard.press('Escape')
     await expect.poll(() => viewer.getByRole('menu', { name: '图片操作' }).count()).toBe(0)
     expect(await viewer.isVisible()).toBe(true)
+
+    // Ctrl+C in OutputViewer copies the viewed picture too.
+    await page.keyboard.press('Control+c')
+    await expect
+      .poll(() => app.calls('gallery:copy-image'))
+      .toEqual([
+        { path: '/fixture/outputs/run-1-1024x1024.png' },
+        { path: '/fixture/outputs/run-2-1024x1024.png' },
+        { path: '/fixture/outputs/run-2-1024x1024.png' },
+      ])
+    await expect.poll(() => viewer.getByRole('button', { name: '已复制' }).isVisible()).toBe(true)
+  })
+
+  it('quick-copies a card picture from its header, menu and Ctrl+C even when regions cover the face', async () => {
+    const fullRegion: ProjectCanvas['layers'] = [
+      { id: 'full-box', kind: 'object', caption: 'Full sheet', bbox: [0, 0, 1024, 1024], visible: true, locked: false, opacity: 1 },
+    ]
+    for (const theme of ['light', 'dark'] as const) {
+      const page = await openWithRuns(theme, fullRegion)
+      const layout = card(page)
+      await layout.locator('[data-filmstrip]').getByRole('button', { name: '第 2 张' }).click()
+      await expect.poll(() => layout.getAttribute('data-picture-path')).toBe('/fixture/outputs/run-2-1024x1024.png')
+      await expectVisualRules(page, `board quick-copy (${theme})`)
+      if (theme === 'dark') continue
+
+      // 1. Header quick-copy button works in one click even with regions covering the face.
+      await layout.locator('header').getByRole('button', { name: '复制图片：画面 1' }).click()
+      await expect.poll(() => app.calls('gallery:copy-image')).toEqual([{ path: '/fixture/outputs/run-2-1024x1024.png' }])
+      await expect.poll(() => page.getByText('已复制图片').isVisible()).toBe(true)
+
+      // 2. Card ⋯ menu offers 复制图片, 另存为… and 在文件夹中显示.
+      await layout.getByRole('button', { name: '画面 1 更多操作' }).click()
+      const menu = page.getByRole('menu', { name: '画面 1 操作' })
+      await menu.getByRole('menuitem', { name: '复制图片' }).click()
+      await expect.poll(() => app.calls('gallery:copy-image')).toHaveLength(2)
+
+      await layout.getByRole('button', { name: '画面 1 更多操作' }).click()
+      await page.getByRole('menu', { name: '画面 1 操作' }).getByRole('menuitem', { name: '另存为…' }).click()
+      await expect.poll(() => app.calls('gallery:save-as')).toEqual([{ path: '/fixture/outputs/run-2-1024x1024.png' }])
+
+      // 3. Ctrl+C copies the selected card's picture even when a region on it was clicked.
+      await layout.locator('[data-region-id="full-box"]').click()
+      await page.keyboard.press('Control+c')
+      await expect.poll(() => app.calls('gallery:copy-image')).toHaveLength(3)
+      expect((await app.calls<{ path: string }>('gallery:copy-image')).at(-1)).toEqual({
+        path: '/fixture/outputs/run-2-1024x1024.png',
+      })
+
+      // 4. Imported image card also supports quick-copy via Ctrl+C.
+      await card(page, 'img-1').locator('[data-card-body]').click()
+      await page.keyboard.press('Control+c')
+      await expect.poll(() => app.calls('gallery:copy-image')).toHaveLength(4)
+      expect((await app.calls<{ path: string }>('gallery:copy-image')).at(-1)).toEqual({
+        path: '/fixture/projects/project-1/assets/cat-1600x1200.png',
+      })
+
+      // 5. Typing in the description field keeps Ctrl+C for text instead of copying the card picture.
+      const promptField = page.getByRole('textbox', { name: '描述', exact: true })
+      await card(page).locator('header button').first().click()
+      await promptField.click()
+      await page.keyboard.press('Control+c')
+      await settle(page, 150)
+      expect(await app.calls('gallery:copy-image')).toHaveLength(4)
+    }
   })
 
   it('用作起始图: a new 画面 to the right, wired from the picture on the face', async () => {

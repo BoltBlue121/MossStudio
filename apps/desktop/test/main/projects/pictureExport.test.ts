@@ -58,6 +58,25 @@ describe('galleryPicture', () => {
     await expect(service.galleryPicture(join(outputs(), 'gone.png'))).rejects.toMatchObject({ code: 'E_NOT_FOUND' })
   })
 
+  it('accepts a picture in a project assets folder and rejects non-assets or escaping links', async () => {
+    const asset = put(join(dataRoot(), 'projects', 'project-1', 'assets', 'ref.png'), 'png')
+    expect(await service.galleryPicture(asset)).toBe(asset)
+    await expect(service.galleryPicture(put(join(dataRoot(), 'projects', 'project-1', 'project.json'), '{}'))).rejects.toMatchObject({
+      code: 'E_NOT_GALLERY',
+    })
+    await expect(service.galleryPicture(put(join(dataRoot(), 'projects', 'project-1', 'assets', 'notes.txt'), 'x'))).rejects.toMatchObject({
+      code: 'E_NOT_GALLERY',
+    })
+    await expect(service.galleryPicture(put(join(dataRoot(), 'projects', '.hidden', 'assets', 'a.png'), 'x'))).rejects.toMatchObject({
+      code: 'E_NOT_GALLERY',
+    })
+    put(join(elsewhere(), 'secret', 'escape.png'), 'x')
+    symlinkSync(join(elsewhere(), 'secret'), join(dataRoot(), 'projects', 'project-1', 'assets', 'linked'), 'junction')
+    await expect(service.galleryPicture(join(dataRoot(), 'projects', 'project-1', 'assets', 'linked', 'escape.png'))).rejects.toMatchObject(
+      { code: 'E_NOT_GALLERY' },
+    )
+  })
+
   it.runIf(process.platform !== 'win32')('refuses a link in the gallery that points outside it', async () => {
     const outside = put(join(elsewhere(), 'secret.png'), 'x')
     mkdirSync(outputs(), { recursive: true })
@@ -86,6 +105,16 @@ describe('copyPictureToClipboard', () => {
     const write = vi.spyOn(electron.clipboard, 'write')
     await expect(service.copyPictureToClipboard(file)).rejects.toMatchObject({ code: 'E_IMAGE_FORMAT' })
     expect(write).not.toHaveBeenCalled()
+  })
+
+  it('copies a picture stored in a project assets folder', async () => {
+    const asset = put(join(dataRoot(), 'projects', 'project-1', 'assets', 'imported.png'), 'png')
+    const image = readableImage()
+    const read = vi.spyOn(electron.nativeImage, 'createFromPath').mockReturnValue(image)
+    const write = vi.spyOn(electron.clipboard, 'write')
+    await expect(service.copyPictureToClipboard(asset)).resolves.toBe(true)
+    expect(read).toHaveBeenCalledWith(asset)
+    expect(write).toHaveBeenCalledTimes(1)
   })
 
   it('never reads a file outside the gallery', async () => {

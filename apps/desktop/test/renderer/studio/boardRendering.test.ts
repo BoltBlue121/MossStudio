@@ -98,7 +98,12 @@ describe('canvas face preview', () => {
     const render = (p: CanvasCardProps) =>
       act(() => root!.render(createElement(Fragment, null, createElement(CanvasCard, p), createElement(ImageLightbox))))
     render(first)
-    return { host, render, zoom: () => host.querySelector<HTMLButtonElement>('button[aria-label^="放大预览"]') }
+    return {
+      host,
+      render,
+      zoom: () => host.querySelector<HTMLButtonElement>('button[aria-label^="放大预览"]'),
+      copy: () => host.querySelector<HTMLButtonElement>('button[aria-label^="复制图片"]'),
+    }
   }
 
   it.each<[string, Partial<CanvasCardProps>, string]>([
@@ -147,6 +152,48 @@ describe('canvas face preview', () => {
     const { host, zoom } = renderCard({ ...base, canvas: canvasFixture(), view: { ...base.view, active: true, state: 'running' }, strip })
     expect(host.querySelector('[data-card-body] img')).toBeNull()
     expect(zoom()).toBeNull()
+  })
+
+  it('offers a header quick-copy button only for generated outputs and imported images', async () => {
+    const onCopyPicture = vi.fn(() => Promise.resolve(true))
+    // Tracing underlay or start picture only: no quick-copy button or picture path.
+    const underlay = renderCard({ ...base, initPicture, onCopyPicture })
+    expect(underlay.copy()).toBeNull()
+    expect(underlay.host.querySelector('article')?.getAttribute('data-picture-path')).toBeNull()
+
+    // Generated output: exposes data-picture-path and calls onCopyPicture on click.
+    const generated = renderCard({
+      ...base,
+      view: { ...base.view, outputs: [output, { ...output, path: '/pick.png' }] },
+      strip: { ...strip, items: [{ runId: 'old', output: 1, number: 1, path: '/pick.png' }], shown: 0 },
+      onCopyPicture,
+    })
+    expect(generated.host.querySelector('article')?.getAttribute('data-picture-path')).toBe('/pick.png')
+    expect(generated.copy()?.closest('header')).not.toBeNull()
+    await act(async () => {
+      generated.copy()!.click()
+      await Promise.resolve()
+    })
+    expect(onCopyPicture).toHaveBeenCalledWith('/pick.png')
+
+    // Imported image card: quick-copy calls onCopyPicture with canvas.imagePath.
+    onCopyPicture.mockClear()
+    const imported = renderCard({ ...base, canvas: canvasFixture({ kind: 'image', imagePath: '/import.png' }), onCopyPicture })
+    expect(imported.host.querySelector('article')?.getAttribute('data-picture-path')).toBe('/import.png')
+    await act(async () => {
+      imported.copy()!.click()
+      await Promise.resolve()
+    })
+    expect(onCopyPicture).toHaveBeenCalledWith('/import.png')
+
+    // Live preview frame: no quick-copy button until the output finishes.
+    const live = renderCard({
+      ...base,
+      view: { ...base.view, active: true, state: 'running', outputs: [output], preview: { path: '/live.png', seq: 1 } },
+      strip,
+      onCopyPicture,
+    })
+    expect(live.copy()).toBeNull()
   })
 })
 

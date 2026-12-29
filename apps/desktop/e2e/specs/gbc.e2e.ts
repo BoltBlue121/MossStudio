@@ -82,13 +82,13 @@ describe('拆成区域', () => {
 
   it('is not offered while 看图拆区域 is off', async () => {
     const page = await openBoard(app, { settings: { gbcEnabled: false } })
-    expect(await pictureMenu(page)).toEqual(['用作起始图', '放大', '复制', '删除'])
+    expect(await pictureMenu(page)).toEqual(['复制图片', '另存为…', '在文件夹中显示', '用作起始图', '放大', '复制', '删除'])
     expect(await app.calls('gbc:status')).toEqual([])
   })
 
   it('fills a new 画面 beside the picture with its regions and description', async () => {
     const page = await openBoard(app)
-    expect(await pictureMenu(page)).toEqual(['用作起始图', '拆成区域', '放大', '复制', '删除'])
+    expect(await pictureMenu(page)).toEqual(['复制图片', '另存为…', '在文件夹中显示', '用作起始图', '拆成区域', '放大', '复制', '删除'])
     await app.screenshot('gbc-picture-menu-light')
     await page.getByRole('menuitem', { name: '拆成区域' }).click()
 
