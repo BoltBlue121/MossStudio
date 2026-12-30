@@ -2,9 +2,34 @@ export { flushCapabilityAudit, listCapabilityAudit, recordCapabilityAudit, reset
 export { createBuiltinMainDispatcher, createBuiltinMainHandlers } from './builtinHandlers'
 export {
   createMainCapabilityDispatcher,
+  type ApprovalHandler,
   type DispatchRequest,
   type ListCapabilitiesInput,
   type MainCapabilityDispatcher,
   type MainCapabilityDispatcherOptions,
   type MainCapabilityHandler,
 } from './dispatcher'
+export {
+  ExternalSessionRegistry,
+  externalSessionRegistry,
+  type ExternalSessionActivity,
+  type ExternalSessionInfo,
+  type ExternalSessionPolicyMeta,
+  type ExternalSessionsSnapshot,
+  type StoredExternalSession,
+} from './externalSessions'
+export {
+  GATEWAY_IDS,
+  asString,
+  effectivePolicyFloor,
+  isRecord,
+  stripRoutingDiscriminator,
+  type NativeOperationExecutor,
+  type UnifiedExecutionContext,
+  type UnifiedWireToolDefinition,
+} from './unified/context'
+export { buildToolInputSchema, buildUnifiedWireTools, findUnifiedCatalogSpec } from './unified/schemas'
+export { resolveMemoryScope, type ResolvedMemoryScope } from './unified/scope'
+export { enforcePermissionAndApproval, verifySessionFreshness, type PermissionGateRequest } from './unified/approval'
+export { auditUnifiedCall } from './unified/audit'
+export { dispatchRegistryLeaf } from './unified/dispatch'

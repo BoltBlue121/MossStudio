@@ -51,6 +51,11 @@ export interface DispatchRequest {
   /** Only actions that change nothing and need no approval. */
   readOnly?: boolean
   unattended?: boolean
+  /**
+   * True only when the unified runtime already obtained and freshness-verified
+   * human approval for this call, preventing duplicate approval prompts.
+   */
+  skipApproval?: boolean
   /** Aborted when the caller went away: a pending approval is dropped and nothing runs. */
   signal?: AbortSignal
   runInRenderer?: (call: AiToolCall, mode: AgentMode, conversationId?: string) => Promise<AiToolResult>
@@ -176,7 +181,7 @@ export function createMainCapabilityDispatcher(options: MainCapabilityDispatcher
     const callId = request.callId ?? `cap-${randomUUID().slice(0, 8)}`
     const mode: AgentMode = request.mode ?? 'auto'
     const source: CapabilityCallSource = request.source ?? 'ipc'
-    let approved = false
+    let approved = Boolean(request.skipApproval)
     let args = parseRawArgs(request.arguments)
     const registered = registry.getAction(request.name)
 
@@ -246,7 +251,7 @@ export function createMainCapabilityDispatcher(options: MainCapabilityDispatcher
       return record(descriptor, serializeResult({ proposed }))
     }
 
-    if (descriptor.policyFloor === 'approval') {
+    if (descriptor.policyFloor === 'approval' && !request.skipApproval) {
       const approvalHandler = dispatcher.requestApproval
       if (!approvalHandler || request.signal?.aborted) {
         return record(descriptor, fail(`操作「${descriptor.title}」需要你的确认后才能执行`, { requiresApproval: true }))
