@@ -129,4 +129,67 @@ describe('studioCapabilities stage3d handlers (CAS concurrency & idempotent capt
       dispose()
     }
   })
+
+  it('lints a layout canvas and applies safe fixes while strictly preserving locked regions', async () => {
+    const { state, callAction, dispose } = makeHost()
+    try {
+      const created = await callAction('studio.cards.create', {
+        title: '构图体检测试卡',
+        prompt: 'a crisp two-panel manga layout',
+        width: 1024,
+        height: 1536,
+      })
+      expect(created.ok).toBe(true)
+      const layoutId = created.parsed.id as string
+
+      state.canvases = state.canvases.map((c) =>
+        c.id === layoutId
+          ? {
+              ...c,
+              layers: [
+                {
+                  id: 'locked-text',
+                  kind: 'text',
+                  caption: 'locked bubble',
+                  text: '倒计时 9 秒',
+                  bbox: [60, 80, 220, 320],
+                  visible: true,
+                  locked: true,
+                  opacity: 1,
+                },
+                {
+                  id: 'free-text',
+                  kind: 'text',
+                  caption: 'free bubble',
+                  text: '第 15 章的决战现在正式打响，绝不退缩！',
+                  bbox: [700, 80, 850, 360],
+                  visible: true,
+                  locked: false,
+                  opacity: 1,
+                },
+              ],
+            }
+          : c,
+      )
+
+      const linted = await callAction('studio.board.lint', { canvasId: layoutId })
+      expect(linted.ok).toBe(true)
+      expect((linted.parsed.issues as Array<{ code: string }>).map((i) => i.code)).toEqual(
+        expect.arrayContaining(['ARABIC_DIGITS_IN_BUBBLE', 'LONG_BUBBLE_TOO_NARROW']),
+      )
+
+      const fixed = await callAction('studio.board.apply_fix', { canvasId: layoutId, fixAll: true })
+      expect(fixed.ok).toBe(true)
+      expect(fixed.parsed.changed).toBe(true)
+      expect(fixed.parsed.skippedLockedLayerIds).toContain('locked-text')
+
+      const updated = state.canvases.find((c) => c.id === layoutId)!
+      expect(updated.layers.find((l) => l.id === 'locked-text')!.text).toBe('倒计时 9 秒')
+      expect(updated.layers.find((l) => l.id === 'free-text')!.text).toBe('第十五章的决战现在正式打响，绝不退缩！')
+      const freeBox = updated.layers.find((l) => l.id === 'free-text')!.bbox
+      expect(freeBox[2] - freeBox[0]).toBeGreaterThanOrEqual(220)
+    } finally {
+      dispose()
+    }
+  })
 })

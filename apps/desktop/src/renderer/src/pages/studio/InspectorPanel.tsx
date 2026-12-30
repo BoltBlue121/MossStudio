@@ -4,6 +4,7 @@ import type { ProjectCanvas, ProjectLayer, ProjectLayerKind } from '@shared/type
 import { Button, ConfirmDialog, EmptyState, FieldLabel, IconButton, Input, Segmented, Textarea, cn } from '../../components/ui'
 import { SliderField } from './InputControls'
 import { addRegion, duplicateLayer, reorderLayersFromInspector } from './canvases'
+import { LayoutLintBar } from './LayoutLintBar'
 import { KIND_LABEL } from './RegionLayer'
 
 const KINDS = Object.keys(KIND_LABEL) as ProjectLayerKind[]
@@ -14,11 +15,13 @@ export function InspectorPanel({
   selectedRegionId,
   onSelectRegion,
   onChangeLayers,
+  onChangeCanvas,
 }: {
   canvas: ProjectCanvas | null
   selectedRegionId: string | null
   onSelectRegion: (id: string | null) => void
   onChangeLayers: (update: (layers: ProjectLayer[]) => ProjectLayer[]) => void
+  onChangeCanvas?: (update: (canvas: ProjectCanvas) => ProjectCanvas) => void
 }): React.JSX.Element {
   const [dragId, setDragId] = useState<string | null>(null)
   const [dropId, setDropId] = useState<string | null>(null)
@@ -69,8 +72,18 @@ export function InspectorPanel({
     onSelectRegion(copy.id)
   }
 
+  const applyCanvasUpdate = (update: (current: ProjectCanvas) => ProjectCanvas): void => {
+    if (onChangeCanvas) {
+      onChangeCanvas(update)
+    } else {
+      onChangeLayers((items) => update({ ...canvas, layers: items }).layers)
+    }
+  }
+
   return (
     <div className="flex min-w-0 flex-col gap-5">
+      <LayoutLintBar canvas={canvas} onSelectRegion={onSelectRegion} onApplyCanvas={applyCanvasUpdate} />
+
       <div data-layer-actions className="flex flex-wrap gap-2">
         <Button size="xs" onClick={createLayer}>
           <Plus className="size-3.5" strokeWidth={1.6} />

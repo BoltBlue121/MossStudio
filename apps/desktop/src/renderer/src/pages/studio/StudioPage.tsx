@@ -1699,6 +1699,9 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
                   onChangeLayers={(update) => {
                     if (selected) changeLayers(selected.id, update)
                   }}
+                  onChangeCanvas={(update) => {
+                    if (selected) project.updateCanvas(selected.id, update)
+                  }}
                 />
               }
             />

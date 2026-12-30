@@ -109,5 +109,33 @@ describe('Phase 2 P2-04: unified stage3d routing, permissions, and Bot/External 
       { toolCallId: 'b2', signal: new AbortController().signal, sendUpdate: () => undefined },
     )
     expect(typeof allowed === 'string' ? false : allowed.isError).not.toBe(true)
+
+    // 5. P2-06 unified board.inspect(op="lint") and board.compose(op="apply_fix") routing
+    const lintRes = await executeUnifiedTool(
+      dispatcher,
+      'tools__read',
+      { tool: 'board.inspect', op: 'lint', args: { canvasId: 'layout-1' } },
+      extCtx,
+    )
+    expect(lintRes.ok).toBe(true)
+    expect(lintRes.data).toEqual({ routed: 'studio.board.lint', args: { canvasId: 'layout-1' } })
+
+    const fixRes = await executeUnifiedTool(
+      dispatcher,
+      'tools__apply',
+      { tool: 'board.compose', op: 'apply_fix', args: { canvasId: 'layout-1', fixAll: true } },
+      extCtx,
+    )
+    expect(fixRes.ok).toBe(true)
+    expect(fixRes.data).toEqual({ routed: 'studio.board.apply_fix', args: { canvasId: 'layout-1', fixAll: true } })
+
+    const fixRo = await executeUnifiedTool(
+      dispatcher,
+      'tools__apply',
+      { tool: 'board.compose', op: 'apply_fix', args: { canvasId: 'layout-1', fixAll: true } },
+      { ...extCtx, permissionMode: 'readonly' },
+    )
+    expect(fixRo.ok).toBe(false)
+    expect(fixRo.error?.code).toBe('E_POLICY_DENIED')
   })
 })

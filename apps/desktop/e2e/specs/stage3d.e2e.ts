@@ -57,4 +57,46 @@ describe('real Electron E2E: Stage3D board card, expandable Three.js director st
     // Master stage3d card remains untouched on the board
     expect(await page.locator('article[data-canvas-kind="stage3d"]').count()).toBe(1)
   })
+
+  it('lints a layout card, applies one-click auto-fix while preserving locked regions, and undoes in one Ctrl+Z', async () => {
+    const page = await app.open({ scenario: 'ready', route: '/studio' })
+
+    const layoutCard = page.locator('article[data-canvas-kind="layout"]').first()
+    await layoutCard.waitFor()
+    await layoutCard.click()
+
+    // LayoutLintBar is visible directly under the default 创作内容 tab
+    const lintBar = page.locator('[data-layout-lint]')
+    await lintBar.waitFor()
+
+    // Create a text region containing Arabic digits in a Chinese line
+    await page.getByRole('button', { name: '新建图层' }).click()
+    await page.getByRole('button', { name: '文字', exact: true }).click()
+    await page.getByLabel('区域描述').fill('vertical Chinese speech bubble')
+    const textInput = page.getByLabel('要显示的文字')
+    await textInput.fill('第 15 章的最后防线！')
+
+    // Create a second locked text region with digits to verify locked preservation
+    await page.getByRole('button', { name: '新建图层' }).click()
+    await page.getByRole('button', { name: '文字', exact: true }).click()
+    await page.getByLabel('区域描述').fill('locked Chinese speech bubble')
+    await page.getByLabel('要显示的文字').fill('倒计时 3 秒')
+    await page.getByRole('button', { name: '锁定区域' }).click()
+
+    // Lint bar must report warnings and expose 一键全部修复 for the unlocked region
+    await lintBar.locator('[data-lint-toggle]').click()
+    await expect.poll(() => lintBar.locator('[data-lint-issue="ARABIC_DIGITS_IN_BUBBLE"]').count()).toBe(2)
+    await expect.poll(() => lintBar.locator('[data-lint-locked]').count()).toBe(1)
+
+    await lintBar.locator('[data-lint-fix-all]').click()
+
+    // Unlocked region fixed, locked region still shows 倒计时 3 秒 and remains locked
+    await expect.poll(() => lintBar.locator('[data-lint-issue="ARABIC_DIGITS_IN_BUBBLE"]').count()).toBe(1)
+    expect(await page.getByLabel('要显示的文字').inputValue()).toBe('倒计时 3 秒')
+
+    // Single Ctrl+Z undoes the auto-fix back to 2 Arabic-digit warnings
+    await page.locator('[data-board]').click({ position: { x: 40, y: 40 } })
+    await page.keyboard.press('Control+z')
+    await expect.poll(() => lintBar.locator('[data-lint-issue="ARABIC_DIGITS_IN_BUBBLE"]').count()).toBe(2)
+  })
 })

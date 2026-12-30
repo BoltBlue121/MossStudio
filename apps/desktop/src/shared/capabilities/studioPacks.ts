@@ -42,6 +42,9 @@ export const STUDIO_ACTION_SCHEMAS = {
   'studio.board.diagnose': z.strictObject({
     canvasId: optionalCanvasId,
   }),
+  'studio.board.lint': z.strictObject({
+    canvasId: optionalCanvasId,
+  }),
 
   // ---- studio.ask ----
   'studio.ask.user': TOOL_SCHEMAS.studio_ask_user,
@@ -91,6 +94,17 @@ export const STUDIO_ACTION_SCHEMAS = {
       .max(200)
       .optional()
       .describe('Specific canvas ids to arrange neatly; omit to arrange every visible board card.'),
+  }),
+  'studio.board.apply_fix': z.strictObject({
+    canvasId: optionalCanvasId,
+    fixId: z
+      .string()
+      .trim()
+      .min(1)
+      .max(160)
+      .optional()
+      .describe('Specific lint issue id returned by board.inspect(op="lint"). Omit with fixAll=true to apply every safe fix.'),
+    fixAll: z.boolean().optional().describe('Apply all safe automatic layout fixes in one undoable step (locked regions are preserved).'),
   }),
   'studio.stage3d.create': z.strictObject({
     title: z.string().trim().min(1).max(60).optional().describe('Optional title for the new 3D stage card.'),
@@ -410,6 +424,20 @@ export const STUDIO_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
         headless: 'requires-ui',
         summarize: (args) => (text(args.canvasId) ? `诊断 ${short(text(args.canvasId), 16)}` : '诊断当前画面'),
       },
+      {
+        id: 'studio.board.lint',
+        title: '构图体检',
+        description:
+          'Lint an editable MOSS layout Canvas for compile blockers and composition pitfalls (16px dimensions, out-of-bounds boxes, misaligned side-by-side rows, tiny/narrow text bubbles, Arabic digits in Chinese bubbles, closeup character boxes, severe overlaps) and report safe one-click fixes.',
+        inputSchema: STUDIO_ACTION_SCHEMAS['studio.board.lint'],
+        target: 'renderer',
+        scope: 'project',
+        effects: ['read'],
+        policyFloor: 'auto',
+        requires: [],
+        headless: 'requires-ui',
+        summarize: (args) => (text(args.canvasId) ? `构图体检 ${short(text(args.canvasId), 16)}` : '构图体检当前画面'),
+      },
     ],
     contexts: [
       {
@@ -637,6 +665,21 @@ export const STUDIO_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
         requires: [],
         headless: 'requires-ui',
         summarize: (args) => (Array.isArray(args.canvasIds) ? `排整齐 ${args.canvasIds.length} 张卡片` : '排整齐画板卡片'),
+      },
+      {
+        id: 'studio.board.apply_fix',
+        title: '一键构图修复',
+        description:
+          'Apply one layout lint fix by issue id or all safe automatic fixes in a single undoable step (locked regions are strictly preserved and reported).',
+        inputSchema: STUDIO_ACTION_SCHEMAS['studio.board.apply_fix'],
+        target: 'renderer',
+        scope: 'project',
+        surface: '/studio',
+        effects: ['write'],
+        policyFloor: 'auto',
+        requires: [],
+        headless: 'requires-ui',
+        summarize: (args) => (text(args.fixId) ? `修复构图项 ${short(text(args.fixId), 20)}` : '一键修复全部构图问题'),
       },
       {
         id: 'studio.stage3d.create',

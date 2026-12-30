@@ -12,6 +12,7 @@ import type {
 } from '@shared/types'
 import type { UpdaterState } from '@shared/update'
 import { normalizeCanvasAdapters } from '@shared/adapters'
+import { applyAllSafeLayoutFixes, applyLayoutLintFix, lintLayoutCanvas } from '@shared/layoutLint'
 import {
   CAMERA_PRESETS,
   createDefaultStageScene,
@@ -293,6 +294,18 @@ export function registerStudioCapabilities(
       'studio.board.read',
       {
         'studio.board.diagnose': studio<'studio.board.diagnose'>(({ canvasId }) => diagnose(canvasId ? findCanvas(canvasId) : current())),
+        'studio.board.lint': studio<'studio.board.lint'>(({ canvasId }) => {
+          const canvas = editable(canvasId)
+          if (canvas.upscale) throw new CapabilityFailure('放大节点按原图重画，不做构图体检')
+          const report = lintLayoutCanvas(canvas)
+          return {
+            canvasId: canvas.id,
+            title: canvas.title,
+            width: canvas.width,
+            height: canvas.height,
+            ...report,
+          }
+        }),
       },
       options,
     ),
@@ -388,6 +401,24 @@ export function registerStudioCapabilities(
             }),
           )
           return { moved: places.size }
+        }),
+        'studio.board.apply_fix': studio<'studio.board.apply_fix'>(({ canvasId, fixId, fixAll }) => {
+          const { project } = getDeps()
+          const canvas = editable(canvasId)
+          if (canvas.upscale) throw new CapabilityFailure('放大节点按原图重画，无法应用构图修复')
+          ensureNotRunning(canvas)
+          const runAll = fixAll === true || !fixId
+          const res = runAll ? applyAllSafeLayoutFixes(canvas) : applyLayoutLintFix(canvas, fixId)
+          if (res.changed) {
+            project.updateCanvas(canvas.id, () => res.canvas)
+          }
+          return {
+            canvasId: canvas.id,
+            changed: res.changed,
+            appliedFixIds: res.appliedFixIds,
+            skippedLockedLayerIds: res.skippedLockedLayerIds,
+            report: res.report,
+          }
         }),
         'studio.stage3d.create': studio<'studio.stage3d.create'>(({ title, prompt, width, height, fromLayoutId, select = true }) => {
           const { project } = getDeps()
