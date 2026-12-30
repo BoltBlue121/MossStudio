@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { MOSS_LAYOUT_DESIGN_SKILL_MD, MOSS_PROMPTCRAFT_SKILL_MD } from '@shared/capabilities'
+import { MOSS_LAYOUT_DESIGN_SKILL_MD, MOSS_PROMPTCRAFT_SKILL_MD, MOSS_STAGE3D_SKILL_MD } from '@shared/capabilities'
 import type { MossBotSkill, MossBotSkillSource } from '@shared/mossBot'
 import type { MainCapabilityDispatcher } from '../capabilities/dispatcher'
 import { writeFileAtomic } from '../lib/atomicWrite'
@@ -34,8 +34,8 @@ const REVIEW_LOOP_SKILL_MD = `# Moss Bot 出图评审、预检门禁与定向精
 
 1. **先读后改**：修改创作页之前先调用 \`studio__board__read_context\`（必要时配 \`models__catalog__installed\` 或 \`remote__hosts__loras_list\`）确认当前画布、模型、LoRA 触发词和运行位置。
 2. **Pre-flight 预检门禁（上 GPU 前必过）**：
-   - 确认模型已就绪、宽高满足 16px 对齐、LoRA 触发词与权重合理、无越界或异常重叠的 BBox 区域、画面文字与正文无冲突。
-   - 必须先运行 \`studio__board__diagnose\` 清空报错，再调用 \`studio__runs__generate\`。
+   - 先运行 \`board.inspect\` (\`op: "lint"\` / \`studio__board__lint\`) 做构图体检，自动发现 16px 尺寸偏差、越界框、并排框顶部错位、中文气泡阿拉伯数字与窄框、局部微距错标 \`character\` 等隐患；如需修复，调用 \`board.compose\` (\`op: "apply_fix"\` / \`studio__board__apply_fix\`) 一键安全修复（\`locked: true\` 锁定区域自动跳过并回报，不擅自覆盖）。
+   - 再运行 \`studio__board__diagnose\` 确认模型、LoRA 触发词、连线与编译零报错，然后才调用 \`studio__runs__generate\`。
 3. **像素级视觉审片**：
    - 出图完成后用 \`library__assets__list\` / \`library__assets__read_image\` 实际看图检查主体结构、光影、手部/面部、文字清晰度与构图平衡。
    - 将客观观察、缺陷清单与下轮改进方案写入 \`system__reviews__record\`，并在画板贴一张「审片」便利贴。
@@ -51,8 +51,9 @@ const WORKFLOW_T2I_SKILL_MD = `# 文生图工作流：快抽与空间布局（wo
 1. **路线选择**：
    - **快抽路线（单主体/简单氛围）**：保持最少画布卡片，优先清晰宏观主体 + 光影光学 + 质感词，快速多 seed 对比。
    - **空间布局路线（多主体/海报/精确文字）**：先对齐蓝图与主次关系，使用 \`0..1\` 归一化 BBox 明确前景/中景/背景边界以防串色串脸，确保物体接触地面/支撑面符合重力透视。
-2. **文字排版**：准确渲染的标题/招牌放在 \`text\` 区域框，纯画面内容放在 \`caption\` 描述，二者不要互相冲突。
-3. **预检与迭代**：执行 \`studio__board__diagnose\` 确认零报错后生图；若构图跑偏优先改 BBox 或主描述，若细节出色只微调关键词并锁定 seed。`
+   - **3D 导演舞台路线（低高仰俯角/纵深透视/面对面对峙/多机位复拍）**：用 \`card.create\` (\`op: "stage3d"\`) 搭建无损母版 3D 舞台（记住 \`yaw > 0\` 面向画面右侧、\`yaw < 0\` 面向画面左侧；面对面摆法为左 \`+75°\` 对右 \`-75°\`），通过 \`stage.edit\`（携带 \`expectedRevision\`）调机位与人偶姿态，\`stage.capture\`（携带 \`requestId\`）切出独立可编辑 \`layout\` 卡片。
+2. **文字排版与构图体检**：准确渲染的标题/招牌放在 \`text\` 区域框，纯画面内容放在 \`caption\` 描述；上 GPU 前先跑 \`board.inspect\` (\`op: "lint"\`) 与 \`board.compose\` (\`op: "apply_fix"\`) 自动修好中文气泡数字、窄框、越界与并排对齐（锁定区域自动保护）。
+3. **预检与迭代**：执行 \`studio__board__diagnose\` 确认零报错后生图；若构图跑偏优先改 3D 舞台/BBox 或主描述，若细节出色只微调关键词并锁定 seed。`
 
 const WORKFLOW_I2I_SKILL_MD = `# 图生图与精修工作流（workflow-i2i）
 
@@ -101,10 +102,17 @@ const BUILTIN_SKILLS: readonly BuiltinSkillSpec[] = [
   },
   {
     slug: 'moss-layout-design',
-    name: 'MOSS 空间构图与区域版式',
-    description: '多主体站位、海报排版、漫画气泡与 normalized 0..1 区域盒子的空间构图规范',
+    name: 'MOSS 空间构图、区域版式与构图体检',
+    description: '多主体站位、海报排版、漫画气泡、normalized 0..1 区域盒子与构图体检一键修复（含锁定保护）规范',
     source: 'moss-studio',
     content: MOSS_LAYOUT_DESIGN_SKILL_MD,
+  },
+  {
+    slug: 'moss-stage3d-director',
+    name: 'MOSS 3D 导演舞台与镜头调度',
+    description: '3D 导演舞台卡片、yaw 朝向与面对面摆法、机位书签、乐观并发与幂等切出 MOSS layout 完整规范',
+    source: 'moss-studio',
+    content: MOSS_STAGE3D_SKILL_MD,
   },
   {
     slug: 'moss-studio-tools',

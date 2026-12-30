@@ -57,21 +57,69 @@ Adapted from https://github.com/OpenMOSS/MOSS-Image/blob/main/skills/moss-image-
     - Narration / title / label box: write \`inside a sharp-cornered rectangular narration box (no bubble tail)\`—never write the literal word "旁白" into \`text\`.
   - Leave generous breathing room inside text boxes; for multi-panel pages, align sibling panel top edges.
 
-## 3. MossStudio Layout Workflow & Revision Discipline
-1. Read the current Canvas with \`studio.board.read_context\`. Pick Canvas dimensions first (\`studio.sampling.set\`, multiples of 16 matching the intended aspect ratio).
-2. Write the global scene/style summary via \`studio.board.set_prompt\`, then populate or refine regions via \`studio.regions.add\` (\`label: "character" | "object"\`, \`caption\`, normalized \`0..1\` \`bbox: { x, y, w, h }\`) and \`studio.regions.add_text\` (\`caption\` + exact \`text\` + \`bbox\`).
-3. Run \`studio.board.diagnose\` after every geometry or text edit to verify compiled Layout validity and resolve any bounds/empty-text errors before calling \`studio.runs.generate\`.
-4. When revising an existing Canvas on a fixed seed, preserve \`summary.caption\` and untouched regions, updating only the specific region indices (\`studio.regions.update\`) that need adjustment so character identity and composition stay stable.`
+## 3. Layout Composition Linter & One-Click Auto-Fix
+- Before generating on any \`layout\` Canvas with regions, run \`studio.board.lint\` (\`canvasId\`) — unified tool \`board.inspect\` with \`op: "lint"\` — to catch both compile blockers (non-16px dimensions, empty summary/caption/text, out-of-bounds/inverted boxes) and MOSS composition pitfalls:
+  - Side-by-side sibling regions whose top \`y1\` edges differ by 1-18 px (\`ROW_YMIN_MISALIGNED\`).
+  - Small (\`<8%\` area) close-up regions of eyes/lips/hands mistakenly tagged \`character\` instead of \`object\` (\`CLOSEUP_SHOULD_BE_OBJECT\`).
+  - Chinese speech bubbles containing Arabic numerals (\`ARABIC_DIGITS_IN_BUBBLE\`, auto-converted to Chinese numerals without touching English titles like \`CHAPTER 2026\`).
+  - Long speech bubbles (\`>15\` characters) narrower than 220 px (\`LONG_BUBBLE_TOO_NARROW\`) or tiny regions \`<32\` px (\`TINY_LAYER_BOX\`).
+  - Severe same-kind overlaps (\`IoU >= 72%\`, reported for manual review without deleting user regions).
+- Call \`studio.board.apply_fix\` (\`canvasId\`, \`fixId\`, \`fixAll\`) — unified tool \`board.compose\` with \`op: "apply_fix"\` — to apply one fix or all safe fixes in a single undoable (\`Ctrl+Z\`) step.
+- **Locked-region guarantee**: regions with \`locked: true\` are never modified by \`studio.board.apply_fix\`; check \`skippedLockedLayerIds\` and inform the user instead of overriding locked boxes.
 
-export type GuideTopic = 'all' | 'tools' | 'promptcraft' | 'layout'
+## 4. MossStudio Layout Workflow & Revision Discipline
+1. Read the current Canvas with \`studio.board.read_context\`. Pick Canvas dimensions first (\`studio.sampling.set\`, multiples of 16 matching the intended aspect ratio).
+2. Write the global scene/style summary via \`studio.board.set_prompt\`, then populate or refine regions via \`studio.regions.add\` (\`label\`, \`caption\`, \`bbox\`) and \`studio.regions.add_text\` (\`caption\`, \`text\`, \`bbox\`).
+3. Run \`studio.board.lint\` (\`canvasId\`) after geometry or bubble edits, fix safe issues with \`studio.board.apply_fix\` (\`canvasId\`, \`fixAll\`), and verify generation readiness via \`studio.board.diagnose\` (\`canvasId\`) before calling \`studio.runs.generate\`.
+4. When revising an existing Canvas on a fixed seed, preserve \`summary.caption\` and untouched regions, updating only the specific regions (\`studio.regions.update_by_id\` or \`studio.regions.update\`) that need adjustment so character identity and composition stay stable.`
+
+export const MOSS_STAGE3D_SKILL_MD = `# MOSS 3D Director Stage Skill (Stage3D Blocking & Camera Capture)
+
+Guide for staging multi-character scenes, depth perspective, dramatic camera angles, and repeatable multi-shot capture on MossStudio's native \`stage3d\` cards before cutting editable MOSS \`layout\` canvases.
+
+## 1. When to Use a 3D Director Stage vs Direct 2D Layout
+- **Use \`stage3d\`** whenever camera geometry or 3D blocking drives the composition: low/high angles, tilted Dutch angles, foreground-vs-midground depth scaling, face-to-face or over-the-shoulder character confrontations, or reusing one master scene across several camera shots (\`shots[]\`).
+- **Use direct 2D \`layout\`** for flat posters, graphic layouts, typography-only cards, or simple single-subject framing where 3D perspective is unnecessary.
+- A \`stage3d\` card is a **non-destructive master scene**—it cannot generate directly. Cutting from it (\`studio.stage3d.capture\`) always produces a fresh, standalone editable \`layout\` card with \`capturedFrom\` provenance while leaving the master 3D scene untouched.
+
+## 2. Coordinate System, Camera & Character Facing Rules (Critical)
+- **Camera angles** (\`studio.stage3d.set_camera\`):
+  - \`orbit\`: horizontal camera azimuth around the stage center (\`0\` front, negative orbits left, positive orbits right).
+  - \`pitch\`: vertical tilt (negative = low-angle looking up, positive = high-angle looking down).
+  - \`roll\`: Dutch tilt; \`distance\`: smaller = closer/larger subjects, larger = wider breathing room; \`fov\`: lens angle.
+- **Character \`yaw\` facing sign (verified against Three.js mannequin nose & projection)**:
+  - \`yaw: 0\` faces directly toward the default front camera.
+  - **Positive \`yaw\` (\`+65\` to \`+85\`) faces viewer RIGHT** (\`+X\`).
+  - **Negative \`yaw\` (\`-65\` to \`-85\`) faces viewer LEFT** (\`-X\`).
+  - \`yaw: 180\` or \`-180\` faces away from the camera (from behind).
+- **Proven blocking recipes**:
+  - **Face-to-face standoff**: place the left character around \`z: 1.3\` with **\`yaw: +75\`** (facing right, e.g. \`posePreset: "stand"\`) and the right character around \`z: 1.4\` with **\`yaw: -75\`** (facing left, e.g. \`posePreset: "proud"\` or \`"guard"\`). Keep their captions aligned (\`facing RIGHT\` / \`facing LEFT\`, locking eyes). Do **not** assign \`posePreset: "lookback"\` to a face-to-face character—\`lookback\` adds \`body.turn = +150°\` for over-the-shoulder gazes toward the viewer.
+  - **Over-the-shoulder depth shot**: place the foreground left character closer (\`z: 1.05\`, \`yaw: +125\` facing into the scene toward the right) and the midground right character deeper (\`z: 1.95\`, \`yaw: -35\` facing forward-left toward the foreground character).
+- **Anatomical mirror**: use \`mirrorPose: true\` on \`studio.stage3d.edit_entity\` to flip left/right limbs cleanly without manually negating joint angles.
+
+## 3. Unified Tool Workflow (CAS Concurrency & Idempotent Capture)
+1. **Create or promote**: call \`studio.stage3d.create\` (\`title\`, \`prompt\`, \`width\`, \`height\`, \`fromLayoutId\`) — unified \`card.create\` with \`op: "stage3d"\`.
+2. **Inspect before editing**: call \`studio.stage3d.inspect\` (\`canvasId\`) — unified \`stage.inspect\` with \`op: "scene"\` — to read the current \`revision\`, \`camera\`, \`shots\`, \`entities\`, and exact projected \`bbox\` / \`mossBbox\`.
+3. **Stage camera & entities with CAS**:
+   - Call \`studio.stage3d.set_camera\` (\`canvasId\`, \`expectedRevision\`, \`preset\`, \`orbit\`, \`pitch\`, \`roll\`, \`distance\`, \`fov\`, \`pan_x\`, \`pan_y\`) — unified \`stage.edit\` with \`op: "camera"\`.
+   - Call \`studio.stage3d.edit_entity\` (\`canvasId\`, \`expectedRevision\`, \`entityId\`, \`createKind\`, \`label\`, \`caption\`, \`text\`, \`posePreset\`, \`mirrorPose\`, \`z\`, \`yaw\`, \`visible\`) — unified \`stage.edit\` with \`op: "entity"\`.
+   - Always pass the latest \`expectedRevision\`. If an edit returns \`E_STAGE_CONFLICT\`, re-read via \`studio.stage3d.inspect\` before retrying.
+4. **Bookmark reusable angles**: call \`studio.stage3d.save_shot\` (\`canvasId\`, \`expectedRevision\`, \`name\`, \`note\`) — unified \`stage.edit\` with \`op: "save_shot"\` — before moving the camera to another angle.
+5. **Capture standalone layout idempotently**: call \`studio.stage3d.capture\` (\`canvasId\`, \`shotId\`, \`includeCameraHints\`, \`title\`, \`requestId\`, \`select\`) — unified \`stage.capture\` with \`op: "layout"\`. Always supply a stable \`requestId\` so retries never spawn duplicate layout cards.
+6. **Lint, fix, diagnose, then generate**: on the newly captured \`layout\` canvas, run \`studio.board.lint\` (\`canvasId\`), apply safe fixes with \`studio.board.apply_fix\` (\`canvasId\`, \`fixAll\`), confirm readiness with \`studio.board.diagnose\` (\`canvasId\`), and start generation with \`studio.runs.generate\`.
+- Note: the user can also expand the interactive Three.js director modal on the Stage3D card to inspect \`clay\` / \`depth\` / \`pose\` / \`annotated\` channels and click **「切出画面 + 参考图」** to wire a rendered 3D reference image alongside the captured layout.`
+
+export type GuideTopic = 'all' | 'tools' | 'promptcraft' | 'layout' | 'stage3d'
 
 export function composeOfficialGuide(tools: string, topic: GuideTopic = 'all'): string {
   if (topic === 'tools') return tools
   if (topic === 'promptcraft') return MOSS_PROMPTCRAFT_SKILL_MD
   if (topic === 'layout') return MOSS_LAYOUT_DESIGN_SKILL_MD
+  if (topic === 'stage3d') return MOSS_STAGE3D_SKILL_MD
   const extra = [
     !tools.includes('# MOSS Promptcraft Skill') ? MOSS_PROMPTCRAFT_SKILL_MD : '',
     !tools.includes('# MOSS Layout Design Skill') ? MOSS_LAYOUT_DESIGN_SKILL_MD : '',
+    !tools.includes('# MOSS 3D Director Stage Skill') ? MOSS_STAGE3D_SKILL_MD : '',
   ].filter(Boolean)
   return [tools, ...extra].join('\n\n')
 }

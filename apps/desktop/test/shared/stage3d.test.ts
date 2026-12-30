@@ -322,4 +322,21 @@ describe('shared/stage3d projection, Three.js parity, and capture', () => {
     expect(atZero).toEqual(['far', 'near'])
     expect(atEps).toEqual(['far', 'near'])
   })
+
+  it('infers explicit left/right side facing hints matching Three.js yaw sign for face-to-face staging', () => {
+    const base = createDefaultStageScene(1536, 1024)
+    const faceToFace: Stage3DScene = {
+      ...base,
+      camera: { ...base.camera, enabled: true, orbit: 0, pitch: -8 },
+      entities: [
+        { ...base.entities[0]!, id: 'left-char', caption: 'saintess', body: { anchor: 'world', z: 1.3, thickness: 0.45, yaw: 76 } },
+        { ...base.entities[0]!, id: 'right-char', caption: 'knight', body: { anchor: 'world', z: 1.4, thickness: 0.45, yaw: -76 } },
+      ],
+    }
+    const cap = captureStageToLayout(faceToFace, { stageId: 'stage-f2f', includeCameraHints: true })
+    const leftLayer = cap.layers.find((l) => l.caption.startsWith('saintess'))!
+    const rightLayer = cap.layers.find((l) => l.caption.startsWith('knight'))!
+    expect(leftLayer.caption).toContain('side view, facing right')
+    expect(rightLayer.caption).toContain('side view, facing left')
+  })
 })

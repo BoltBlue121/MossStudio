@@ -8,6 +8,7 @@ import {
   CAPABILITY_PROTOCOL_VERSION,
   MOSS_LAYOUT_DESIGN_SKILL_MD,
   MOSS_PROMPTCRAFT_SKILL_MD,
+  MOSS_STAGE3D_SKILL_MD,
   STUDIO_ACTION_SCHEMAS,
   STUDIO_CAPABILITY_PACKS,
   TOOL_DOMAIN_DEFINITIONS,
@@ -364,7 +365,7 @@ describe('shared/capabilities protocol and registry', () => {
 
   it('names only arguments the actions really take where a guide spells out a call', () => {
     const checked: string[] = []
-    for (const guide of [MOSS_PROMPTCRAFT_SKILL_MD, MOSS_LAYOUT_DESIGN_SKILL_MD]) {
+    for (const guide of [MOSS_PROMPTCRAFT_SKILL_MD, MOSS_LAYOUT_DESIGN_SKILL_MD, MOSS_STAGE3D_SKILL_MD]) {
       // An Agent must read plain Markdown code spans, not the escapes of the source.
       expect(guide).not.toContain('\\`')
       // A call is written as `action.id` (`arg`, `arg: value`, …).
@@ -380,7 +381,15 @@ describe('shared/capabilities protocol and registry', () => {
       }
     }
     expect(checked).toEqual(
-      expect.arrayContaining(['studio.regions.add bbox', 'studio.regions.add_text bbox', 'studio.regions.add_text text']),
+      expect.arrayContaining([
+        'studio.regions.add bbox',
+        'studio.regions.add_text bbox',
+        'studio.regions.add_text text',
+        'studio.board.lint canvasId',
+        'studio.board.apply_fix fixAll',
+        'studio.stage3d.edit_entity yaw',
+        'studio.stage3d.capture requestId',
+      ]),
     )
   })
 
@@ -393,6 +402,8 @@ describe('shared/capabilities protocol and registry', () => {
       expect(all.startsWith(tools), profile).toBe(true)
       expect(count(all, MOSS_PROMPTCRAFT_SKILL_MD), profile).toBe(1)
       expect(count(all, MOSS_LAYOUT_DESIGN_SKILL_MD), profile).toBe(1)
+      expect(count(all, MOSS_STAGE3D_SKILL_MD), profile).toBe(1)
+      expect(composeOfficialGuide(tools, 'stage3d')).toBe(MOSS_STAGE3D_SKILL_MD)
       expect(composeOfficialGuide(tools, 'tools')).toBe(tools)
     }
   })

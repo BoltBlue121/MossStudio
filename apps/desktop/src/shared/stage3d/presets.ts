@@ -385,8 +385,9 @@ export function describeEntityFacingHint(camera: StageCamera, entity: StageEntit
   const c = normalizeCamera(camera)
   const bodyYaw = entity.body?.yaw ?? 0
   const bodyTurn = entity.mannequin?.joints?.body?.turn ?? 0
-  const rel = Math.abs(wrapDeg(c.orbit - bodyYaw - bodyTurn))
+  const signed = wrapDeg(c.orbit - bodyYaw - bodyTurn)
+  const rel = Math.abs(signed)
   if (rel >= 135) return 'from behind'
-  if (rel >= 60 && rel <= 120) return 'side view'
+  if (rel >= 60 && rel <= 120) return signed < 0 ? 'side view, facing right' : 'side view, facing left'
   return null
 }

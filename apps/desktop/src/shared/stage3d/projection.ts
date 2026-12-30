@@ -1,12 +1,4 @@
-import {
-  BASE_FOV,
-  MANNEQUIN_TYPES,
-  OPENPOSE_18_LIMBS,
-  defaultCamera,
-  normalizeCamera,
-  normalizeMannequin,
-  wrapDeg,
-} from './presets'
+import { BASE_FOV, MANNEQUIN_TYPES, OPENPOSE_18_LIMBS, defaultCamera, normalizeCamera, normalizeMannequin, wrapDeg } from './presets'
 import type {
   CameraFrame,
   JointAngles,

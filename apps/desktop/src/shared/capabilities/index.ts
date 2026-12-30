@@ -59,7 +59,13 @@ export {
 
 export { APP_ACTION_SCHEMAS, APP_CAPABILITY_PACKS, type AppActionArgs, type AppActionId } from './appPacks'
 
-export { MOSS_LAYOUT_DESIGN_SKILL_MD, MOSS_PROMPTCRAFT_SKILL_MD, composeOfficialGuide, type GuideTopic } from './officialSkills'
+export {
+  MOSS_LAYOUT_DESIGN_SKILL_MD,
+  MOSS_PROMPTCRAFT_SKILL_MD,
+  MOSS_STAGE3D_SKILL_MD,
+  composeOfficialGuide,
+  type GuideTopic,
+} from './officialSkills'
 
 export {
   COMPACT_PROFILE_PACKS,

@@ -326,9 +326,9 @@ export const APP_ACTION_SCHEMAS = {
   }),
   'system.guide.read': z.strictObject({
     topic: z
-      .enum(['all', 'tools', 'promptcraft', 'layout'])
+      .enum(['all', 'tools', 'promptcraft', 'layout', 'stage3d'])
       .optional()
-      .describe('Which guide to read: tools, promptcraft, layout, or all (default).'),
+      .describe('Which guide to read: tools, promptcraft, layout, stage3d, or all (default).'),
     profile: z
       .enum(['bot-only', 'compact', 'moss-standard', 'moss-layout', 'atomic', 'full', 'proposal-only', 'custom'])
       .optional()
