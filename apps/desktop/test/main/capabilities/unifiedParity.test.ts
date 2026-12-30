@@ -9,6 +9,7 @@ import {
   executeMemoryOperation,
   executeSettingsOperation,
   executeSkillOperation,
+  executeUnifiedTool,
   executeWorkspaceOperation,
   resolveMemoryScope,
   stripRoutingDiscriminator,
@@ -319,5 +320,104 @@ describe('PR6: ExternalSessionRegistry & unified execution core boundaries', () 
     )
     expect(okPatch.ok).toBe(true)
     expect(appliedPatches).toEqual([{ theme: 'dark' }])
+  })
+
+  it('enforces gateway channels, blocks recursion & invalid op fallback, blocks legacy memory bypass, and reports partial sampling', async () => {
+    const dispatcher = createBuiltinMainDispatcher()
+    const baseCtx: UnifiedExecutionContext = {
+      source: 'external-agent',
+      permissionMode: 'auto',
+      delivery: 'lazy',
+      allowedOriginalIds: allCatalogLeafIds(),
+      allowedMemoryScopes: ['project', 'global'],
+      boundProjectId: 'proj-route-1',
+      memoryWriteAllowed: true,
+      requestApproval: async () => true,
+    }
+
+    // 1. P0-04: Multi-op canonical tool without valid op NEVER falls back to operations[0].
+    const missingOp = await executeUnifiedTool(dispatcher, 'board__inspect', {}, baseCtx)
+    expect(missingOp.ok).toBe(false)
+    expect(missingOp.error?.code).toBe('E_INVALID_OPERATION')
+
+    // 2. Gateway recursion & channel mismatch are rejected.
+    const recursion = await executeUnifiedTool(dispatcher, 'tools__read', { tool: 'tools__read', args: {} }, baseCtx)
+    expect(recursion.ok).toBe(false)
+    expect(recursion.error?.code).toBe('E_GATEWAY_RECURSION')
+
+    const wrongChannel = await executeUnifiedTool(dispatcher, 'tools__read', { tool: 'card__delete', args: { canvasId: 'c1' } }, baseCtx)
+    expect(wrongChannel.ok).toBe(false)
+    expect(wrongChannel.error?.code).toBe('E_GATEWAY_CHANNEL')
+
+    // 3. P0-05: Legacy `moss_bot_memory_remember` MUST NOT bypass `allowedOriginalIds`.
+    const withoutMemory = new Set([...allCatalogLeafIds()].filter((id) => id !== 'moss_bot_memory_remember'))
+    const blockedLegacy = await executeUnifiedTool(
+      dispatcher,
+      'moss_bot_memory_remember',
+      { scope: 'global', title: '绕过测试', content: '不应写入' },
+      { ...baseCtx, allowedOriginalIds: withoutMemory },
+    )
+    expect(blockedLegacy.ok).toBe(false)
+    expect(blockedLegacy.error?.code).toBe('E_PACK_DISABLED')
+
+    // 4. P0-08: Native operations without an injected adapter fail explicitly with E_UNSUPPORTED_OPERATION, and run when injected.
+    const noAdapter = await executeUnifiedTool(dispatcher, 'moss_bot_remote_models_scan', { hostId: 'h1' }, baseCtx)
+    expect(noAdapter.ok).toBe(false)
+    expect(noAdapter.error?.code).toBe('E_UNSUPPORTED_OPERATION')
+
+    const withAdapter = await executeUnifiedTool(
+      dispatcher,
+      'moss_bot_remote_models_scan',
+      { hostId: 'h1' },
+      {
+        ...baseCtx,
+        nativeExecutors: {
+          moss_bot_remote_models_scan: async () => ({
+            ok: true,
+            data: { scanned: true },
+            content: [{ type: 'text', text: '{"scanned":true}' }],
+          }),
+        },
+      },
+    )
+    expect(withAdapter.ok).toBe(true)
+    expect(withAdapter.data).toEqual({ scanned: true })
+
+    // 5. P1-17: Composite sampling cleanly separates plan proposals from applied steps and reports E_PARTIAL_EXECUTION on failure.
+    const planSampling = await executeUnifiedTool(
+      dispatcher,
+      'sampling__configure',
+      { basic: { steps: 20 }, advanced: { shift: 3 } },
+      {
+        ...baseCtx,
+        permissionMode: 'plan',
+        runInRenderer: vi.fn(async () => ({ ok: true, content: '{}' })),
+      },
+    )
+    expect(planSampling.ok).toBe(true)
+    expect(planSampling.proposed).toBe(true)
+    expect(planSampling.data?.appliedSteps).toEqual([])
+    expect((planSampling.data?.proposedSteps as unknown[])?.length).toBe(2)
+
+    let callNo = 0
+    const partialSampling = await executeUnifiedTool(
+      dispatcher,
+      'sampling__configure',
+      { basic: { steps: 20 }, advanced: { shift: 3 } },
+      {
+        ...baseCtx,
+        permissionMode: 'auto',
+        runInRenderer: vi.fn(async () => {
+          callNo += 1
+          return callNo === 1
+            ? { ok: true, content: JSON.stringify({ applied: true }) }
+            : { ok: false, content: JSON.stringify({ error: 'boom' }) }
+        }),
+      },
+    )
+    expect(partialSampling.ok).toBe(false)
+    expect(partialSampling.error?.code).toBe('E_PARTIAL_EXECUTION')
+    expect((partialSampling.data?.appliedSteps as unknown[])?.length).toBe(1)
+    expect(partialSampling.data?.failedStep).toBe('advanced')
   })
 })
