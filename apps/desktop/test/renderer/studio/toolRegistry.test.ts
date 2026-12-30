@@ -86,6 +86,7 @@ describe('board registry', () => {
     const tools = boardTools.list('hub', { ...ctx, recipes: RECIPES }).map(({ tool }) => tool)
     expect(tools.filter(({ command }) => command.type === 'create').map(({ label, command }) => [label, command])).toEqual([
       ['新建画面', { type: 'create', node: 'layout' }],
+      ['新建 3D 场景', { type: 'create', node: 'stage3d' }],
       ['新建风格', { type: 'create', node: 'style' }],
       ['导入图片…', { type: 'create', node: 'image' }],
     ])

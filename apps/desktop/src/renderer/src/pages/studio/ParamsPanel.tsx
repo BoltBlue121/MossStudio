@@ -1,6 +1,7 @@
 import { ChevronDown, Lock, LockOpen, Plus, RefreshCw } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Notice } from '../../components/common/Notice'
+import { Stage3DPanel } from './Stage3DPanel'
 import { LoraTriggerBar } from '../../components/studio/LoraTriggerBar'
 import { findLoraProfile, mergeEntryLoraProfile, useLoraProfiles } from '../../components/studio/loraProfilesClient'
 import { isSharedModelId } from '@shared/sharedModels'
@@ -197,6 +198,10 @@ export interface ParamsPanelProps {
   regions?: React.ReactNode
   /** For a picture card: make a new canvas that starts from it. */
   onUseAsStart?: (imageCanvasId: string) => void
+  /** For a stage3d card: capture into a standalone editable layout canvas. */
+  onCaptureStage3D?: (stageCanvasId: string, options?: { shotId?: string; includeCameraHints?: boolean }) => void
+  /** For a stage3d card: open the expanded 3D director stage overlay. */
+  onOpenStage3D?: (stageCanvasId: string) => void
 }
 
 export function ParamsPanel(props: ParamsPanelProps): React.JSX.Element {
@@ -218,6 +223,16 @@ export function ParamsPanel(props: ParamsPanelProps): React.JSX.Element {
   }
   if (canvas.kind === 'image') return <ImageCardPanel canvas={canvas} onUseAsStart={props.onUseAsStart} />
   if (canvas.kind === 'style') return <StylePanel {...props} canvas={canvas} />
+  if (canvas.kind === 'stage3d') {
+    return (
+      <Stage3DPanel
+        canvas={canvas}
+        onChange={props.onChange}
+        onCapture={(options) => props.onCaptureStage3D?.(canvas.id, options)}
+        onOpenStage={props.onOpenStage3D ? () => props.onOpenStage3D?.(canvas.id) : undefined}
+      />
+    )
+  }
   return <CanvasParams {...props} canvas={canvas} />
 }
 

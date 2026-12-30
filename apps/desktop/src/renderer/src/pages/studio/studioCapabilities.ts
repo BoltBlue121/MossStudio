@@ -149,6 +149,7 @@ export function registerStudioCapabilities(
   const editable = (canvasId?: string): ProjectCanvas => {
     const canvas = findCanvas(canvasId)
     if (canvas.kind === 'style') throw new CapabilityFailure('选中的是风格，只能改它的描述或 LoRA')
+    if (canvas.kind === 'stage3d') throw new CapabilityFailure('选中的是 3D 场景卡，请先「切出画面」或使用 3D 场景工具修改')
     if (canvas.kind !== 'layout') throw new CapabilityFailure('选中的是生成结果，不能修改；请先复制成新画面')
     return canvas
   }
@@ -182,7 +183,12 @@ export function registerStudioCapabilities(
       return { ready: false, busy: false, canvasId: null, blockers: [{ id: 'selection', message: '先在画布上选中一个画面' }], features }
     const busy = activeCanvasBranchIds(canvases, [...deps.jobs]).has(canvas.id)
     if (canvas.kind !== 'layout') {
-      const message = canvas.kind === 'style' ? '风格不能单独生成，把它接到画面上' : '只有可编辑的画面才能生成'
+      const message =
+        canvas.kind === 'style'
+          ? '风格不能单独生成，把它接到画面上'
+          : canvas.kind === 'stage3d'
+            ? '3D 场景不能直接生成，请先点击「切出画面」生成可编辑画面'
+            : '只有可编辑的画面才能生成'
       return { ready: false, busy, canvasId: canvas.id, kind: canvas.kind, blockers: [{ id: 'kind', message }], features }
     }
     const generating = generationCanvas(canvas, canvases)
@@ -294,7 +300,8 @@ export function registerStudioCapabilities(
         'studio.cards.duplicate': studio<'studio.cards.duplicate'>(({ canvasId, select = true }) => {
           const { project } = getDeps()
           const source = findCanvas(canvasId)
-          if (source.kind === 'image' || source.kind === 'style') throw new CapabilityFailure('只有画面或生成结果可以复制为新画面')
+          if (source.kind === 'image' || source.kind === 'style' || source.kind === 'stage3d')
+            throw new CapabilityFailure('只有画面或生成结果可以复制为新画面')
           const copy = copyAsLayout(source, project.canvasesRef.current, undefined, getDeps().extraOccupied?.())
           project.setCanvases([...project.canvasesRef.current, copy])
           if (select) project.select(copy.id)
@@ -468,6 +475,7 @@ export function registerStudioCapabilities(
             if (target.upscale) throw new CapabilityFailure('放大节点不能连接风格')
           } else {
             if (source.kind === 'style') throw new CapabilityFailure('风格卡片只能连接到风格端口')
+            if (source.kind === 'stage3d') throw new CapabilityFailure('3D 场景卡请先切出画面后再连线')
             if (!givesPicture(source, canvases)) throw new CapabilityFailure('源卡片还没有可用的图片')
             if (role === 'control' && !kind) throw new CapabilityFailure('控制图连线需要指定 kind（如 depth / canny / pose）')
             if (target.upscale && role !== 'init') throw new CapabilityFailure('放大节点只能连接原图（init）')

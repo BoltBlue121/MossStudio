@@ -22,6 +22,7 @@ import { RegionEditor, RegionLayer, useRegionDraw, type BoardTool } from './Regi
 import { newRegion, smallerCanvas } from './canvases'
 import type { StripItem } from './runs'
 import { StartPicture } from './StartPicture'
+import { Stage3DCardFace } from './Stage3DCardFace'
 import { sameData } from './sameData'
 
 export interface CardMask {
@@ -93,6 +94,8 @@ export interface CanvasCardProps {
   onMenuSelect?: (label: string) => void
   onShownChange?: (index: number) => void
   onEditPicture?: (path: string) => void
+  onCaptureStage3D?: () => void
+  onOpenStage3D?: () => void
   /**
    * While a wire is out and this card can take it: the inputs it could fill,
    * one socket each on the left edge, top to bottom; `active` is the one the
@@ -244,9 +247,10 @@ function CanvasCardView(props: CanvasCardProps): React.JSX.Element {
   const bodyHeight = cardBodyHeight(canvas)
   const isImage = canvas.kind === 'image'
   const isStyle = canvas.kind === 'style'
+  const isStage3D = canvas.kind === 'stage3d'
   // A 放大 redraws its 原图: it has no regions of its own.
   const drawsRegions = canvas.kind === 'layout' && !canvas.upscale
-  const outputs = isImage || isStyle ? [] : view.outputs
+  const outputs = isImage || isStyle || isStage3D ? [] : view.outputs
   const strip = props.strip?.items.length ? props.strip : null
   const stripItem = strip ? strip.items[strip.shown] : undefined
   const faceIndex = stripItem ? stripItem.output : shown
@@ -325,7 +329,7 @@ function CanvasCardView(props: CanvasCardProps): React.JSX.Element {
   const queuedCount = strip?.queued.length ?? 0
   // One queue word in the header: while its own run waits too, 排队 N says it (the face says which place).
   const statusLabel =
-    isImage || isStyle || !loud || (queuedCount && view.state === 'queued')
+    isImage || isStyle || isStage3D || !loud || (queuedCount && view.state === 'queued')
       ? ''
       : strip && view.active
         ? view.detail || view.label
@@ -492,6 +496,12 @@ function CanvasCardView(props: CanvasCardProps): React.JSX.Element {
           else props.onDragStart(event)
         }}
         onDoubleClick={(event) => {
+          if (isStage3D && props.onOpenStage3D) {
+            event.stopPropagation()
+            if (!selected) props.onSelect()
+            props.onOpenStage3D()
+            return
+          }
           if (!blankFace || props.tool !== 'select' || !props.onChangeDescription) return
           if ((event.target as HTMLElement).closest('[data-region-id]')) return
           event.stopPropagation()
@@ -499,7 +509,9 @@ function CanvasCardView(props: CanvasCardProps): React.JSX.Element {
           setEditing(true)
         }}
       >
-        {preview && face === preview ? (
+        {isStage3D ? (
+          <Stage3DCardFace scene={canvas.stage3d} />
+        ) : preview && face === preview ? (
           <LivePreview key={preview.path} {...preview} alt={`${canvas.title} 的实时预览`} visible={visibleFrame} />
         ) : current && face === current ? (
           <button
@@ -579,7 +591,7 @@ function CanvasCardView(props: CanvasCardProps): React.JSX.Element {
         ) : null}
 
         {props.parsing ? <ParseOverlay parse={props.parsing} onStop={() => props.onStopParse?.()} /> : null}
-        {isImage || isStyle ? null : (
+        {isImage || isStyle || isStage3D ? null : (
           <StatusOverlay view={view} hasPicture={Boolean(preview)} {...(strip && jobId ? { onDetails: props.onShowActivity } : {})} />
         )}
         {view.active && (view.phase === 'denoise' || view.phase === 'decode' || view.phase === 'save' || view.phase === 'text') ? (
@@ -709,7 +721,34 @@ function CanvasCardView(props: CanvasCardProps): React.JSX.Element {
         )}
         style={{ height: CARD_FOOTER }}
       >
-        {isImage || isStyle ? null : strip ? (
+        {isStage3D ? (
+          <div className="flex min-w-0 flex-1 items-center justify-end gap-1.5">
+            {props.onOpenStage3D ? (
+              <Button
+                tone="ghost"
+                size="xs"
+                aria-label={`进入舞台 ${canvas.title}`}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  props.onOpenStage3D?.()
+                }}
+              >
+                进入舞台
+              </Button>
+            ) : null}
+            <Button
+              tone="primary"
+              size="xs"
+              aria-label={`切出画面 ${canvas.title}`}
+              onClick={(event) => {
+                event.stopPropagation()
+                props.onCaptureStage3D?.()
+              }}
+            >
+              切出画面
+            </Button>
+          </div>
+        ) : isImage || isStyle ? null : strip ? (
           <>
             <Filmstrip
               items={strip.items}

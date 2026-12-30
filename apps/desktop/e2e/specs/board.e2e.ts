@@ -301,6 +301,7 @@ describe('studio board', () => {
     // No 控制适配器 installed: 按构图生成 cannot run here, so it is not offered.
     expect(await page.getByRole('menu', { name: '画板' }).getByRole('menuitem').allTextContents()).toEqual([
       '新建画面',
+      '新建 3D 场景',
       '改一张图',
       '局部重绘',
       '参考风格',

@@ -21,6 +21,7 @@ import { useApp } from '../../store'
 import { Assistant } from './assistant/Assistant'
 import { CollabPanel } from './assistant/CollabPanel'
 import { Board, type BoardHandle } from './Board'
+import { captureStageCanvasToLayout, createStageCanvas, createStageFromLayoutCanvas } from './stage3dNodes'
 import {
   addRegion,
   canvasFromPicture,
@@ -916,6 +917,47 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
     requestAnimationFrame(() => (at ? board.current?.keepInView(style.id) : board.current?.reveal(style.id)))
   }
 
+  /** A new 3D 场景 master card; selected so its camera and entities can be adjusted immediately. */
+  const addStage3D = (at?: { x: number; y: number }): void => {
+    const stage = createStageCanvas(project.canvasesRef.current, at ? { at } : { extraOccupied: stickyBoundsRef.current })
+    project.setCanvases((previous) => [...previous, stage])
+    project.select(stage.id)
+    requestAnimationFrame(() => (at ? board.current?.keepInView(stage.id) : board.current?.reveal(stage.id)))
+  }
+
+  /** Non-destructively promote an existing 2D layout canvas into a 3D 场景 card beside it. */
+  const promoteLayoutToStage3D = (layoutId: string): void => {
+    const list = project.canvasesRef.current
+    const source = list.find((canvas) => canvas.id === layoutId)
+    if (!source || source.kind !== 'layout') return
+    const stage = createStageFromLayoutCanvas(source, list, { extraOccupied: stickyBoundsRef.current })
+    project.setCanvases((previous) => [...previous, stage])
+    project.select(stage.id)
+    requestAnimationFrame(() => board.current?.reveal(stage.id))
+    undoable('已根据当前画面创建 3D 场景，原画面保持不变')
+  }
+
+  /** Cut a standalone editable layout canvas out of a 3D 场景 card (single-step undoable, master untouched). */
+  const captureStage3D = (stageId: string, options?: { shotId?: string; includeCameraHints?: boolean }): void => {
+    const list = project.canvasesRef.current
+    const stage = list.find((canvas) => canvas.id === stageId)
+    if (!stage || stage.kind !== 'stage3d') return
+    const baseSettings = settingsFrom(list.find((c) => c.kind === 'layout') ?? null)
+    try {
+      const { created, capture } = captureStageCanvasToLayout(stage, list, baseSettings, {
+        ...options,
+        extraOccupied: stickyBoundsRef.current,
+      })
+      project.setCanvases((previous) => [...previous, created])
+      project.select(created.id)
+      requestAnimationFrame(() => board.current?.reveal(created.id))
+      const droppedNote = capture.droppedEntityIds.length ? `（${capture.droppedEntityIds.length} 个出框实体已略过）` : ''
+      undoable(`已切出可编辑画面「${created.title}」${droppedNote}`)
+    } catch (error) {
+      toast.push(error instanceof Error ? error.message : String(error), 'error')
+    }
+  }
+
   /** Pick one picture file and bring it onto the board as a picture card. */
   const pickPicture = async (): Promise<ProjectCanvas | null> => {
     const session = project.sessionKey
@@ -1096,6 +1138,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
       const canvas = current()
       if (!canvas) throw new Error('先在画布上选中一个画面')
       if (canvas.kind === 'style') throw new Error('选中的是风格，只能改它的描述')
+      if (canvas.kind === 'stage3d') throw new Error('选中的是 3D 场景，请先切出画面后再编辑二维区域')
       if (canvas.kind !== 'layout') throw new Error('选中的是生成结果，不能修改；请先复制成新画面')
       return canvas
     }
@@ -1597,6 +1640,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
               onNavigate={(to) => navigate(to)}
               inputs={inputsWiring}
               onUseAsStart={(id) => newCanvasFromPicture(id)}
+              onCaptureStage3D={captureStage3D}
               regions={
                 <InspectorPanel
                   canvas={selected}
@@ -1771,6 +1815,9 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
           onRecipe={(recipe, at) => void startRecipe(recipe, at)}
           onUpscale={upscaleFrom}
           onAddStyle={(at) => addStyle(undefined, undefined, at)}
+          onAddStage3D={addStage3D}
+          onCaptureStage3D={(stageId) => captureStage3D(stageId)}
+          onPromoteToStage3D={promoteLayoutToStage3D}
           parseBlocker={regions.blocker}
           onParseRegions={regions.parse}
           parsing={regions.parsing}

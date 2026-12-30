@@ -167,6 +167,14 @@ export interface BoardProps {
   onUpscale: (sourceId: string, at?: Point) => void
   /** A new 风格 node; at a board point when given. */
   onAddStyle: (at?: Point) => void
+  /** A new 3D 场景 master node; at a board point when given. */
+  onAddStage3D?: (at?: Point) => void
+  /** Cut a standalone layout canvas from a 3D 场景 card. */
+  onCaptureStage3D?: (stageId: string) => void
+  /** Open the expanded 3D director stage modal for a 3D 场景 card. */
+  onOpenStage3D?: (stageId: string) => void
+  /** Non-destructively promote a 2D layout canvas into a 3D 场景 master card. */
+  onPromoteToStage3D?: (layoutId: string) => void
   /** 导入图片… / 从作品选择… from the right-click menu: pictures placed at a board point. */
   onEditPicture?: (path: string) => void
   onImportPictures: (at: Point) => void
@@ -914,6 +922,8 @@ export function Board(props: BoardProps): React.JSX.Element {
         switch (command.node) {
           case 'layout':
             return props.onAddCanvas()
+          case 'stage3d':
+            return props.onAddStage3D?.()
           case 'style':
             return props.onAddStyle()
           case 'image':
@@ -1004,16 +1014,28 @@ export function Board(props: BoardProps): React.JSX.Element {
     const botEntries = props.botCardActions?.(canvas, Boolean(item?.path || givesPicture(canvas, props.canvases))) ?? []
     const danger = (entry: BoardMenuEntry): boolean => !('gap' in entry) && entry.tone === 'danger'
     const jobId = run.jobId ?? canvas.jobId
-    const plain = canvas.kind === 'image' || canvas.kind === 'style'
+    const plain = canvas.kind === 'image' || canvas.kind === 'style' || canvas.kind === 'stage3d'
     const artworkPath = cardArtworkPath(canvas, run, item)
     // 描图: a picture under a 画面 to trace over; a 放大 redraws its 原图 and has none.
     const traceable = canvas.kind === 'layout' && !canvas.upscale
+    const stageEntries: BoardMenuEntry[] =
+      canvas.kind === 'stage3d'
+        ? [
+            ...(props.onCaptureStage3D ? [{ label: '切出画面', onSelect: () => props.onCaptureStage3D?.(canvas.id) }] : []),
+            ...(props.onOpenStage3D ? [{ label: '进入 3D 舞台', onSelect: () => props.onOpenStage3D?.(canvas.id) }] : []),
+            { gap: true as const },
+          ]
+        : []
     return [
       ...botEntries,
       ...(botEntries.length ? [{ gap: true as const }] : []),
+      ...stageEntries,
       ...(artworkPath ? [...pictures.menu(artworkPath), { gap: true as const }] : []),
       ...runEntries(canvas, run, film),
       ...actions.filter((entry) => !danger(entry)),
+      ...(traceable && props.onPromoteToStage3D
+        ? [{ label: '升维为 3D 场景', onSelect: () => props.onPromoteToStage3D?.(canvas.id) }]
+        : []),
       ...(traceable ? [{ label: '描图…', onSelect: () => props.onUnderlay(canvas.id, true) }] : []),
       ...(traceable && canvas.backgroundPath ? [{ label: '不用描图', onSelect: () => props.onUnderlay(canvas.id, false) }] : []),
       { label: plain ? '复制' : '复制为新画面', onSelect: () => props.onCopy(canvas) },
@@ -1021,7 +1043,8 @@ export function Board(props: BoardProps): React.JSX.Element {
       { gap: true },
       ...actions.filter(danger),
       {
-        label: canvas.kind === 'image' ? '删除' : canvas.kind === 'style' ? '删除风格' : '删除画面',
+        label:
+          canvas.kind === 'image' ? '删除' : canvas.kind === 'style' ? '删除风格' : canvas.kind === 'stage3d' ? '删除 3D 场景' : '删除画面',
         tone: 'danger',
         onSelect: () => props.onDelete(canvas),
       },
@@ -1041,6 +1064,7 @@ export function Board(props: BoardProps): React.JSX.Element {
     const botEntries = props.botBlankMenu?.(at) ?? []
     return [
       { label: '新建画面', onSelect: () => props.onAddCanvas(at) },
+      ...(props.onAddStage3D ? [{ label: '新建 3D 场景', onSelect: () => props.onAddStage3D?.(at) }] : []),
       ...recipeList.filter((recipe) => recipe.role).map(recipeEntry),
       { gap: true },
       { label: '新建风格', onSelect: () => props.onAddStyle(at) },
@@ -1377,6 +1401,8 @@ export function Board(props: BoardProps): React.JSX.Element {
             shownChange: (index: number) => {
               setResultShown((prev) => (prev[canvas.id] === index ? prev : { ...prev, [canvas.id]: index }))
             },
+            captureStage3D: () => props.onCaptureStage3D?.(canvas.id),
+            openStage3D: () => props.onOpenStage3D?.(canvas.id),
             stripShow: (index: number) => showRef.current(canvas.id, film!.items[index]!),
             stripOpen: (index: number) => props.onOpenViewer(film!.items[index]!.runId, film!.items[index]!.output),
             stripPointerDown: (index: number, event: React.PointerEvent<HTMLButtonElement>) =>
@@ -1469,6 +1495,8 @@ export function Board(props: BoardProps): React.JSX.Element {
               onMenuSelect={on.menuSelect}
               onShownChange={on.shownChange}
               onEditPicture={props.onEditPicture}
+              onCaptureStage3D={canvas.kind === 'stage3d' && props.onCaptureStage3D ? on.captureStage3D : undefined}
+              onOpenStage3D={canvas.kind === 'stage3d' && props.onOpenStage3D ? on.openStage3D : undefined}
               // While a box is drawn, only the cards it will pick are ringed.
               selected={isSelected && (!boxPick || picked.has(canvas.id))}
               marked={picked.has(canvas.id)}

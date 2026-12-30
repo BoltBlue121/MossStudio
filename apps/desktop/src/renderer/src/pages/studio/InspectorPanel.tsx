@@ -35,6 +35,15 @@ export function InspectorPanel({
   if (canvas.kind === 'style') {
     return <EmptyState size="section" title="风格没有区域" description="风格的描述和 LoRA 在左侧编辑，接着它的画面都会用上。" />
   }
+  if (canvas.kind === 'stage3d') {
+    return (
+      <EmptyState
+        size="section"
+        title="3D 场景不直接画二维区域"
+        description="在左侧调整机位、人偶和体块，点击「切出画面」即可生成带对齐区域的普通画图卡片。"
+      />
+    )
+  }
   if (canvas.upscale) {
     return <EmptyState size="section" title="放大没有区域" description="放大按原图重画，不用画区域。" />
   }

@@ -114,7 +114,7 @@ export function migrateCanvases(canvases: readonly ProjectCanvas[]): ProjectCanv
 
 /** Settings a new canvas inherits, so a user's choices carry over to the next one. */
 export function settingsFrom(canvas: ProjectCanvas | null | undefined): CanvasSettings {
-  if (!canvas || canvas.kind === 'image' || canvas.kind === 'style') return defaultSettings()
+  if (!canvas || canvas.kind === 'image' || canvas.kind === 'style' || canvas.kind === 'stage3d') return defaultSettings()
   const size = generationSize(canvas)
   // Sampler choices carry over; the costly second pass is turned on per canvas.
   const sampling = cleanSampling({ ...canvas.sampling, hires: undefined })
@@ -183,6 +183,20 @@ export function copyAsLayout(
       id,
       title: nextNodeTitle(
         '风格',
+        existing.map((item) => item.title),
+      ),
+      x: spot.x,
+      y: spot.y,
+    }
+  }
+  // A copied 3D 场景 is an independent 3D master card with its own deep-cloned scene.
+  if (source.kind === 'stage3d') {
+    const spot = nextFreeSpot(boardCanvases(existing), source, 4, extraOccupied)
+    return {
+      ...structuredClone(source),
+      id,
+      title: nextNodeTitle(
+        '3D 场景',
         existing.map((item) => item.title),
       ),
       x: spot.x,

@@ -135,6 +135,8 @@ export function useGenerate(options: {
       let found = canvases.find((canvas) => canvas.id === requestedId)
       if (!found) return { error: '先选中一个画面' }
       if (found.kind === 'style') return { error: '风格不能单独生成，把它接到画面上' }
+      if (found.kind === 'stage3d') return { error: '3D 场景不能直接生成，请先点击「切出画面」生成可编辑画面' }
+      if (found.kind !== 'layout' && found.kind !== 'result') return { error: '只有可编辑的画面才能生成' }
       if (runOptions.smaller) {
         // The 画面 itself gets the smaller size, so the next run fits too and 尺寸 shows it.
         const smaller = smallerCanvas(found)

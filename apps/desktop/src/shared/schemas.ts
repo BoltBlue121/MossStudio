@@ -6,6 +6,7 @@ import { agentCardAnswerSchema } from './agent/cards'
 import { UPDATE_CHANNELS } from './install'
 import { mangaSeriesSaveSchema } from './manga/model'
 import { externalAgentPolicyPatchSchema } from './externalAgentPolicy'
+import { stage3DSceneSchema, stageCaptureOriginSchema } from './stage3d/schemas'
 
 const pathLike = z.string().trim().min(1, '目录路径不能为空').max(4096)
 const urlLike = z
@@ -172,7 +173,9 @@ export const jobInputsSchema = z
 
 const projectCanvasSchema = z.object({
   id: z.string().min(1).max(120),
-  kind: z.enum(['layout', 'result', 'image', 'style']),
+  kind: z.enum(['layout', 'result', 'image', 'style', 'stage3d']),
+  stage3d: stage3DSceneSchema.optional(),
+  capturedFrom: stageCaptureOriginSchema.optional(),
   upscale: z.object({ scale: z.number().min(1).max(4) }).optional(),
   generated: z
     .object({

@@ -2,6 +2,7 @@ import type { UiScale } from './uiScale'
 import type { EngineMachine, EnginePlan } from './engineChoice'
 import type { GbcLanguage } from './gbc'
 import type { ExternalAgentPolicy } from './externalAgentPolicy'
+import type { Stage3DScene, StageCaptureOrigin } from './stage3d'
 
 export interface LoraMetadata {
   triggers?: string[]
@@ -1390,9 +1391,14 @@ export interface ProjectCanvas {
   id: string
   /**
    * layout: a description to generate; result: a generation's output; image: a picture brought in from a file;
-   * style: a 风格 (a description and LoRA that the layout Canvases wired to it generate with).
+   * style: a 风格 (a description and LoRA that the layout Canvases wired to it generate with);
+   * stage3d: a 3D director master scene that projects and captures into independent layout Canvases.
    */
-  kind: 'layout' | 'result' | 'image' | 'style'
+  kind: 'layout' | 'result' | 'image' | 'style' | 'stage3d'
+  /** Master 3D scene stored exclusively on `stage3d` cards. */
+  stage3d?: Stage3DScene
+  /** One-way capture provenance kept on `layout` cards cut from a `stage3d` card (never reuses `sourceCanvasId`). */
+  capturedFrom?: StageCaptureOrigin
   /** A 放大 node (layout only): redraws its start picture at `scale` times its size. */
   upscale?: CanvasUpscale
   /**
