@@ -21,11 +21,14 @@ import { useApp } from '../../store'
 import { Assistant } from './assistant/Assistant'
 import { CollabPanel } from './assistant/CollabPanel'
 import { Board, type BoardHandle } from './Board'
+import { Stage3DDirectorModal } from './Stage3DDirectorModal'
 import { captureStageCanvasToLayout, createStageCanvas, createStageFromLayoutCanvas } from './stage3dNodes'
+import { renderStageChannelToPngBytes, type StageRenderChannel } from './stage3dRenderer'
 import {
   addRegion,
   canvasFromPicture,
   canvasFromReuse,
+  createImageCanvas,
   createLayoutCanvas,
   defaultSettings,
   editLayer,
@@ -315,6 +318,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
   const animationsOn = useUiAnimationEnabled()
   const [viewer, setViewer] = useState<{ canvasId: string; index: number } | null>(null)
   const [adapterPickerOpen, setAdapterPickerOpen] = useState(false)
+  const [activeStageModalId, setActiveStageModalId] = useState<string | null>(null)
   // 从作品选择: the input a picture from 作品 goes into.
   // 从作品选择: the input a picture from 作品 goes into, or (right-click on the board) where it goes on the board.
   const [galleryTarget, setGalleryTarget] = useState<PickTarget | { at: { x: number; y: number } } | { underlayOf: string } | null>(null)
@@ -953,6 +957,51 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
       requestAnimationFrame(() => board.current?.reveal(created.id))
       const droppedNote = capture.droppedEntityIds.length ? `（${capture.droppedEntityIds.length} 个出框实体已略过）` : ''
       undoable(`已切出可编辑画面「${created.title}」${droppedNote}`)
+    } catch (error) {
+      toast.push(error instanceof Error ? error.message : String(error), 'error')
+    }
+  }
+
+  /**
+   * Renders a clean reference image (`clay` / `depth` / `pose`) from the exact same Three.js camera,
+   * imports it into project assets, creates a standalone `image` + `layout` pair, and wires the image
+   * into the layout's `reference` slot in a single undoable step.
+   */
+  const captureStage3DWithReference = async (
+    stageId: string,
+    channel: StageRenderChannel,
+    options?: { shotId?: string; includeCameraHints?: boolean },
+  ): Promise<void> => {
+    const list = project.canvasesRef.current
+    const stage = list.find((canvas) => canvas.id === stageId)
+    if (!stage || stage.kind !== 'stage3d' || !stage.stage3d) return
+    const projectId = project.projectId ?? (await project.saveNow())?.id ?? null
+    if (!projectId) {
+      toast.push('项目尚未保存好，暂时无法保存 3D 参考图', 'error')
+      return
+    }
+    try {
+      const rendered = await renderStageChannelToPngBytes(stage.stage3d, channel)
+      const imported = await call<{ path: string; width: number; height: number }>(Ipc.studioImportImage, {
+        projectId,
+        bytes: rendered.bytes,
+      })
+      const latest = project.canvasesRef.current
+      const latestStage = latest.find((canvas) => canvas.id === stageId) ?? stage
+      const baseSettings = settingsFrom(latest.find((c) => c.kind === 'layout') ?? null)
+      const { created } = captureStageCanvasToLayout(latestStage, latest, baseSettings, {
+        ...options,
+        channels: ['layout', channel],
+        extraOccupied: stickyBoundsRef.current,
+      })
+      const refTitle = `${latestStage.title} · ${channel === 'depth' ? '深度图' : channel === 'pose' ? '姿态骨架' : '白模参考'}`
+      const imageCard = createImageCanvas([...latest, created], imported, created, undefined, refTitle, stickyBoundsRef.current)
+      const linkedLayout = setLink(created, 'reference', { canvasId: imageCard.id })
+      project.setCanvases((previous) => [...previous, imageCard, linkedLayout])
+      project.select(linkedLayout.id)
+      setActiveStageModalId(null)
+      requestAnimationFrame(() => board.current?.reveal(linkedLayout.id))
+      undoable(`已切出画面「${linkedLayout.title}」并自动接入 3D 参考图`)
     } catch (error) {
       toast.push(error instanceof Error ? error.message : String(error), 'error')
     }
@@ -1641,6 +1690,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
               inputs={inputsWiring}
               onUseAsStart={(id) => newCanvasFromPicture(id)}
               onCaptureStage3D={captureStage3D}
+              onOpenStage3D={(id) => setActiveStageModalId(id)}
               regions={
                 <InspectorPanel
                   canvas={selected}
@@ -1817,6 +1867,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
           onAddStyle={(at) => addStyle(undefined, undefined, at)}
           onAddStage3D={addStage3D}
           onCaptureStage3D={(stageId) => captureStage3D(stageId)}
+          onOpenStage3D={(stageId) => setActiveStageModalId(stageId)}
           onPromoteToStage3D={promoteLayoutToStage3D}
           parseBlocker={regions.blocker}
           onParseRegions={regions.parse}
@@ -1990,6 +2041,24 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
           )
         }}
       />
+      {activeStageModalId
+        ? (() => {
+            const modalStage = project.canvases.find((c) => c.id === activeStageModalId && c.kind === 'stage3d')
+            if (!modalStage) return null
+            return (
+              <Stage3DDirectorModal
+                canvas={modalStage}
+                onChange={(updater) => project.updateCanvas(modalStage.id, updater)}
+                onCaptureLayout={(opts) => {
+                  captureStage3D(modalStage.id, opts)
+                  setActiveStageModalId(null)
+                }}
+                onCaptureWithReference={(ch, opts) => captureStage3DWithReference(modalStage.id, ch, opts)}
+                onClose={() => setActiveStageModalId(null)}
+              />
+            )
+          })()
+        : null}
       {regions.dialog}
       {botActive ? botWorkspace?.dialogs : null}
       {modeCutscene && animationsOn ? (
