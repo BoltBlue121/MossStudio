@@ -36,6 +36,9 @@ import { AGENT_TOOL_NAMES } from '@shared/agent/registry'
 import { BOARD_AND_REVIEW_TOOLS } from '@shared/capabilities/catalog/board'
 import { WORKSPACE_TOOLS } from '@shared/capabilities/catalog/workspace'
 import { PROJECT_AND_ASSET_TOOLS } from '@shared/capabilities/catalog/projects'
+import { MEMORY_AND_SKILL_TOOLS } from '@shared/capabilities/catalog/memorySkills'
+import { COMPUTE_AND_MODEL_TOOLS } from '@shared/capabilities/catalog/compute'
+import { MANGA_AND_TRAINING_TOOLS } from '@shared/capabilities/catalog/mangaTraining'
 
 describe('MCP tool workflow descriptions', () => {
   it('documents Bot image intent, conditions and follow-up steps', () => {
@@ -465,5 +468,17 @@ describe('shared/capabilities protocol and registry', () => {
     }
     const regionRemove = BOARD_AND_REVIEW_TOOLS.find((t) => t.id === 'region.remove')!
     expect(regionRemove.operations.every((o) => o.policyFloor === 'approval' && o.gatewayChannel === 'tools.maintain')).toBe(true)
+  })
+
+  it('defines memory, skills, compute, manga, and training domains without nonexistent leaves and preserves business kind params', () => {
+    const tools = [...MEMORY_AND_SKILL_TOOLS, ...COMPUTE_AND_MODEL_TOOLS, ...MANGA_AND_TRAINING_TOOLS]
+    expect(tools).toHaveLength(25)
+    assertUniqueWireNames(tools.map((t) => ({ id: t.id })))
+    const originalIds = tools.flatMap((t) => t.operations.map((o) => o.originalId))
+    expect(originalIds).not.toContain('remote.hosts.models_list')
+    // Tools whose leaf schemas carry a business `kind` field must never route via `kind`.
+    expect(COMPUTE_AND_MODEL_TOOLS.find((t) => t.id === 'model.delete')?.routingParam).toBeUndefined()
+    expect(COMPUTE_AND_MODEL_TOOLS.find((t) => t.id === 'model.transfer')?.routingParam).toBe('op')
+    expect(MANGA_AND_TRAINING_TOOLS.find((t) => t.id === 'training.create')?.routingParam).toBe('op')
   })
 })
