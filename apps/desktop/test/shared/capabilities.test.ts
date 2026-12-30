@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import {
+  ALL_LEGACY_NATIVE_BOT_TOOLS,
   ALL_CAPABILITY_PACKS,
   APP_ACTION_SCHEMAS,
   BUILTIN_CAPABILITY_REGISTRY,
@@ -10,11 +11,13 @@ import {
   STUDIO_ACTION_SCHEMAS,
   STUDIO_CAPABILITY_PACKS,
   TOOL_DOMAIN_DEFINITIONS,
+  UNIFIED_TOOL_CATALOG,
   assertUniqueWireNames,
   capabilityFail,
   capabilityImageResult,
   capabilityOk,
   composeOfficialGuide,
+  computeToolAnnotations,
   createBuiltinCapabilityRegistry,
   createCapabilityRegistry,
   createStudioCapabilityRegistry,
@@ -24,11 +27,14 @@ import {
   fromWireName,
   makeHandoffHint,
   projectCapabilities,
+  projectUnifiedCatalog,
+  resolveUnifiedTarget,
   schemaDigest,
   sha256Text,
   toMcpToolCallResult,
   toOmpToolResult,
   toWireName,
+  validateUnifiedCatalogIntegrity,
   type BuiltinCapabilityPack,
   type ExternalToolManifest,
 } from '@shared/capabilities'
@@ -480,5 +486,58 @@ describe('shared/capabilities protocol and registry', () => {
     expect(COMPUTE_AND_MODEL_TOOLS.find((t) => t.id === 'model.delete')?.routingParam).toBeUndefined()
     expect(COMPUTE_AND_MODEL_TOOLS.find((t) => t.id === 'model.transfer')?.routingParam).toBe('op')
     expect(MANGA_AND_TRAINING_TOOLS.find((t) => t.id === 'training.create')?.routingParam).toBe('op')
+  })
+
+  it('validates bidirectional catalog integrity, strict operation selection, and <= 9 lazy delivery', () => {
+    const allFlags = {
+      gbcEnabled: true,
+      trainingEnabled: true,
+      remoteHostsEnabled: true,
+      externalImageEditEnabled: true,
+      agentProblemReportEnabled: true,
+      mossBotDelegateEnabled: true,
+    }
+    const report = validateUnifiedCatalogIntegrity(BUILTIN_CAPABILITY_REGISTRY, allFlags)
+    expect(report.totalTools).toBe(65)
+    expect(report.businessTools).toBe(61)
+    expect(report.gatewayTools).toBe(4)
+    expect(report.missingRegistryIds).toEqual([])
+    expect(report.missingNativeTools).toEqual([])
+    expect(report.orphanedCatalogIds).toEqual([])
+    expect(report.registryActionCount).toBe(Object.keys(STUDIO_ACTION_SCHEMAS).length + Object.keys(APP_ACTION_SCHEMAS).length)
+    expect(ALL_LEGACY_NATIVE_BOT_TOOLS).toHaveLength(33)
+
+    // Strict resolution: multi-op canonical tools never silently fall back to operations[0].
+    expect(resolveUnifiedTarget('board.inspect')).toBeUndefined()
+    expect(resolveUnifiedTarget('board.inspect', 'nonexistent')).toBeUndefined()
+    expect(resolveUnifiedTarget('board.inspect', 'current')?.operation.originalId).toBe('studio.board.read_context')
+    // Single-op tools allow omitted selector but reject unknown selectors.
+    expect(resolveUnifiedTarget('card.delete')?.operation.originalId).toBe('studio.cards.delete')
+    expect(resolveUnifiedTarget('card.delete', 'bogus')).toBeUndefined()
+    // Legacy aliases resolve directly and reject conflicting selectors.
+    expect(resolveUnifiedTarget('studio_set_prompt')?.operation.originalId).toBe('studio.board.set_prompt')
+    expect(resolveUnifiedTarget('studio_set_prompt', 'wrong')).toBeUndefined()
+
+    const allLeafIds = new Set(UNIFIED_TOOL_CATALOG.flatMap((t) => t.operations.map((o) => o.originalId)))
+    const lazyExt = projectUnifiedCatalog({
+      caller: 'external-agent',
+      delivery: 'lazy',
+      permissionMode: 'confirm',
+      allowedOriginalIds: allLeafIds,
+    })
+    expect(lazyExt.visibleTools.length).toBeLessThanOrEqual(9)
+    expect(lazyExt.callableTools.some((t) => t.id === 'delegate.start')).toBe(false)
+    expect(lazyExt.callableTools.some((t) => t.id === 'assistant.ask')).toBe(false)
+
+    const readonlyExt = projectUnifiedCatalog({
+      caller: 'external-agent',
+      delivery: 'lazy',
+      permissionMode: 'readonly',
+      allowedOriginalIds: allLeafIds,
+    })
+    expect(readonlyExt.activeGatewayChannels).toEqual(['tools.read'])
+    for (const spec of readonlyExt.callableTools) {
+      expect(computeToolAnnotations(spec).readOnlyHint).toBe(true)
+    }
   })
 })

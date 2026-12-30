@@ -94,20 +94,36 @@ export {
 } from './result'
 
 export {
+  ALL_LEGACY_NATIVE_BOT_TOOLS,
+  LEGACY_ENTRY_TO_UNIFIED,
   TOOL_DOMAIN_DEFINITIONS,
+  UNIFIED_TOOL_BY_ID,
+  UNIFIED_TOOL_BY_WIRE,
+  UNIFIED_TOOL_CATALOG,
+  callerMayUse,
+  computeToolAnnotations,
   defineOperation,
   defineTool,
+  findUnifiedToolSpec,
+  operationPermittedByMode,
+  projectUnifiedCatalog,
+  resolveUnifiedTarget,
+  validateUnifiedCatalogIntegrity,
   type AgentPermissionMode,
   type CallerRestriction,
   type GatewayChannelId,
+  type ResolvedUnifiedTarget,
   type RoutingDiscriminatorKey,
   type ToolAnnotations,
   type ToolDeliveryMode,
   type ToolDomainDescriptor,
   type ToolDomainId,
+  type UnifiedCatalogIntegrityReport,
   type UnifiedOperationSpec,
+  type UnifiedProjectionOptions,
+  type UnifiedProjectionResult,
   type UnifiedToolSpec,
-} from './catalog/spec'
+} from './unifiedCatalog'
 
 import { APP_CAPABILITY_PACKS } from './appPacks'
 import { createCapabilityRegistry, type CapabilityRegistry } from './registry'
