@@ -33,6 +33,9 @@ import {
   type ExternalToolManifest,
 } from '@shared/capabilities'
 import { AGENT_TOOL_NAMES } from '@shared/agent/registry'
+import { BOARD_AND_REVIEW_TOOLS } from '@shared/capabilities/catalog/board'
+import { WORKSPACE_TOOLS } from '@shared/capabilities/catalog/workspace'
+import { PROJECT_AND_ASSET_TOOLS } from '@shared/capabilities/catalog/projects'
 
 describe('MCP tool workflow descriptions', () => {
   it('documents Bot image intent, conditions and follow-up steps', () => {
@@ -447,5 +450,20 @@ describe('shared/capabilities protocol and registry', () => {
     expect(built.operations[0]!.gatewayChannel).toBe('tools.read')
     expect(built.operations[1]!.gatewayChannel).toBe('tools.maintain')
     expect(TOOL_DOMAIN_DEFINITIONS.find((d) => d.id === 'gateway')?.alwaysOn).toBe(true)
+  })
+
+  it('defines studio, workspace, and project catalog domains with unique wire names and explicit routing/native metadata', () => {
+    const tools = [...BOARD_AND_REVIEW_TOOLS, ...WORKSPACE_TOOLS, ...PROJECT_AND_ASSET_TOOLS]
+    expect(tools).toHaveLength(27)
+    assertUniqueWireNames(tools.map((t) => ({ id: t.id })))
+    for (const t of tools) {
+      if (t.operations.length > 1) expect(t.routingParam, t.id).toBe('op')
+      else expect(t.routingParam, t.id).toBeUndefined()
+    }
+    for (const wt of WORKSPACE_TOOLS) {
+      for (const op of wt.operations) expect(op.native, `${wt.id}.${op.op}`).toBe(true)
+    }
+    const regionRemove = BOARD_AND_REVIEW_TOOLS.find((t) => t.id === 'region.remove')!
+    expect(regionRemove.operations.every((o) => o.policyFloor === 'approval' && o.gatewayChannel === 'tools.maintain')).toBe(true)
   })
 })
