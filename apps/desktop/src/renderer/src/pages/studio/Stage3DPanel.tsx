@@ -9,6 +9,7 @@ import {
   cameraFocalLengthMm,
   createDefaultStageScene,
   normalizeCamera,
+  normalizeEntityBody,
   normalizeMannequin,
   type Stage3DScene,
   type StageCamera,
@@ -20,7 +21,7 @@ import type { ProjectCanvas } from '@shared/types'
 import { Button, FieldLabel, IconButton, Input, Pill, Select, Textarea, cn } from '../../components/ui'
 import { SliderField } from './InputControls'
 import { canvasDescription, withDescription } from './prompt'
-import { updateStageCanvasScene } from './stage3dNodes'
+import { addStageEntity, removeStageEntity, updateStageEntity, updateStageCanvasScene } from './stage3dNodes'
 
 export interface Stage3DPanelProps {
   canvas: ProjectCanvas
@@ -80,22 +81,16 @@ export function Stage3DPanel({ canvas, onChange, onCapture, onOpenStage }: Stage
       visible: true,
       locked: false,
     }
-    patchScene((current) => ({ ...current, entities: [...current.entities, created] }))
+    patchScene((current) => addStageEntity(current, created))
     setSelectedEntityId(id)
   }
 
   const updateEntity = (id: string, updater: (entity: StageEntity) => StageEntity): void => {
-    patchScene((current) => ({
-      ...current,
-      entities: current.entities.map((entity) => (entity.id === id ? updater(entity) : entity)),
-    }))
+    patchScene((current) => updateStageEntity(current, id, updater))
   }
 
   const removeEntity = (id: string): void => {
-    patchScene((current) => ({
-      ...current,
-      entities: current.entities.filter((entity) => entity.id !== id),
-    }))
+    patchScene((current) => removeStageEntity(current, id))
     if (selectedEntityId === id) {
       setSelectedEntityId(scene.entities.find((e) => e.id !== id)?.id ?? '')
     }
@@ -121,6 +116,17 @@ export function Stage3DPanel({ canvas, onChange, onCapture, onOpenStage }: Stage
   }
 
   const activeEntity = scene.entities.find((e) => e.id === selectedEntityId) ?? scene.entities[0] ?? null
+  const body = activeEntity ? normalizeEntityBody(activeEntity, scene) : null
+  const spatialDisabled = activeEntity?.locked || body?.anchor !== 'world'
+  const [x, y, right, bottom] = activeEntity?.baseBox ?? [0, 0, 0, 0]
+  const w = right - x,
+    h = bottom - y
+  const boxControls = [
+    ['水平位置', x, 0, scene.width - w],
+    ['垂直位置', y, 0, scene.height - h],
+    ['区域宽度', w, 1, scene.width - x],
+    ['区域高度', h, 1, scene.height - y],
+  ] as const
   const focalMm = Math.round(cameraFocalLengthMm(scene.camera.fov))
 
   return (
@@ -274,7 +280,7 @@ export function Stage3DPanel({ canvas, onChange, onCapture, onOpenStage }: Stage
       </section>
 
       <section className="flex flex-col gap-2 rounded-xl bg-well p-2.5">
-        <div className="flex items-center justify-between gap-1">
+        <div className="flex flex-wrap items-center justify-between gap-1">
           <span className="text-caption font-medium text-ink">场景实体（{scene.entities.length}）</span>
           <div className="flex items-center gap-1">
             <Button size="xs" tone="ghost" data-stage3d-add-character disabled={entitiesFull} onClick={() => addEntity('character')}>
@@ -284,6 +290,10 @@ export function Stage3DPanel({ canvas, onChange, onCapture, onOpenStage }: Stage
             <Button size="xs" tone="ghost" data-stage3d-add-object disabled={entitiesFull} onClick={() => addEntity('object')}>
               <Plus className="size-3" strokeWidth={1.6} />
               物体
+            </Button>
+            <Button size="xs" tone="ghost" data-stage3d-add-text disabled={entitiesFull} onClick={() => addEntity('text')}>
+              <Plus className="size-3" />
+              文字
             </Button>
           </div>
         </div>
@@ -308,13 +318,19 @@ export function Stage3DPanel({ canvas, onChange, onCapture, onOpenStage }: Stage
                   [{KIND_LABELS[entity.kind]}] {entity.label || entity.id}
                 </button>
                 <IconButton
+                  disabled={entity.locked}
                   label={entity.visible ? '隐藏实体' : '显示实体'}
                   className="size-6"
                   onClick={() => updateEntity(entity.id, (cur) => ({ ...cur, visible: !cur.visible }))}
                 >
                   {entity.visible ? <Eye className="size-3" strokeWidth={1.6} /> : <EyeOff className="size-3" strokeWidth={1.6} />}
                 </IconButton>
-                <IconButton label={`删除 ${entity.label}`} className="size-6 hover:text-danger" onClick={() => removeEntity(entity.id)}>
+                <IconButton
+                  disabled={entity.locked || scene.entities.some((e) => e.locked && e.attachment?.holderId === entity.id)}
+                  label={`删除 ${entity.label}`}
+                  className="size-6 hover:text-danger"
+                  onClick={() => removeEntity(entity.id)}
+                >
                   <Trash2 className="size-3" strokeWidth={1.6} />
                 </IconButton>
               </div>
@@ -323,8 +339,9 @@ export function Stage3DPanel({ canvas, onChange, onCapture, onOpenStage }: Stage
         </div>
 
         {activeEntity ? (
-          <div className="flex flex-col gap-2 border-t border-line pt-2">
+          <div className="flex flex-col gap-2 pt-2">
             <Input
+              disabled={activeEntity.locked}
               aria-label="实体名称"
               value={activeEntity.label}
               maxLength={120}
@@ -332,6 +349,7 @@ export function Stage3DPanel({ canvas, onChange, onCapture, onOpenStage }: Stage
               className="h-7 text-micro"
             />
             <Textarea
+              disabled={activeEntity.locked}
               aria-label="实体描述（切出后作为区域描述）"
               rows={2}
               value={activeEntity.caption}
@@ -339,10 +357,41 @@ export function Stage3DPanel({ canvas, onChange, onCapture, onOpenStage }: Stage
               onChange={(event) => updateEntity(activeEntity.id, (cur) => ({ ...cur, caption: event.target.value }))}
               placeholder="切出为普通画图卡片后，这段描述会自动写入对应的 MOSS 区域框"
             />
+            {activeEntity.locked ? <Pill>已锁定</Pill> : null}
+            {activeEntity.kind === 'text' ? (
+              <Textarea
+                aria-label="文字内容"
+                disabled={activeEntity.locked}
+                value={activeEntity.text ?? ''}
+                rows={2}
+                maxLength={4000}
+                onChange={(event) => updateEntity(activeEntity.id, (cur) => ({ ...cur, text: event.target.value }))}
+              />
+            ) : null}
+            {boxControls.map(([label, value, min, max], i) => (
+              <SliderField
+                key={label}
+                label={label}
+                min={min}
+                max={Math.max(min, max)}
+                step={1}
+                value={value}
+                format={(v) => String(Math.round(v))}
+                disabled={activeEntity.locked || max <= min}
+                onChange={(v) =>
+                  updateEntity(activeEntity.id, (cur) => {
+                    const nx = i === 0 ? v : x,
+                      ny = i === 1 ? v : y
+                    return { ...cur, baseBox: [nx, ny, nx + (i === 2 ? v : w), ny + (i === 3 ? v : h)] }
+                  })
+                }
+              />
+            ))}
             {activeEntity.kind === 'character' ? (
               <div className="flex flex-col gap-1">
                 <FieldLabel htmlFor="stage3d-pose-select">角色姿态预设</FieldLabel>
                 <Select
+                  disabled={spatialDisabled}
                   id="stage3d-pose-select"
                   aria-label="角色姿态预设"
                   value={activeEntity.mannequin?.preset ?? 'stand'}
@@ -364,21 +413,23 @@ export function Stage3DPanel({ canvas, onChange, onCapture, onOpenStage }: Stage
             ) : null}
             <SliderField
               label="景深位置 (Z)"
-              value={activeEntity.body?.z ?? 1.2}
-              min={0.4}
-              max={6}
-              step={0.1}
-              format={(v) => v.toFixed(1)}
-              onChange={(z) => updateEntity(activeEntity.id, (cur) => ({ ...cur, body: { ...cur.body, anchor: 'world', z } }))}
+              disabled={spatialDisabled}
+              value={body?.z ?? 1.2}
+              min={0.15}
+              max={12}
+              step={0.05}
+              format={(v) => v.toFixed(2)}
+              onChange={(z) => updateEntity(activeEntity.id, (cur) => ({ ...cur, body: { ...cur.body, z } }))}
             />
             <SliderField
               label="自身朝向 (Yaw)"
-              value={activeEntity.body?.yaw ?? 0}
+              disabled={spatialDisabled}
+              value={body?.yaw ?? 0}
               min={-180}
               max={180}
               step={5}
               format={(v) => `${Math.round(v)}°`}
-              onChange={(yaw) => updateEntity(activeEntity.id, (cur) => ({ ...cur, body: { ...cur.body, anchor: 'world', yaw } }))}
+              onChange={(yaw) => updateEntity(activeEntity.id, (cur) => ({ ...cur, body: { ...cur.body, yaw } }))}
             />
           </div>
         ) : null}

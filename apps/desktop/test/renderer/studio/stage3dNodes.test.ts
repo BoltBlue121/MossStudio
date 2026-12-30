@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { schemas } from '@shared/schemas'
-import { CAMERA_PRESETS } from '@shared/stage3d'
+import { CAMERA_PRESETS, createDefaultStageScene, projectStage3D } from '@shared/stage3d'
 import { compileLayout } from '@renderer/lib/layout'
 import { canConnect } from '@renderer/pages/studio/connect'
 import { copyAsLayout, createLayoutCanvas, defaultSettings } from '@renderer/pages/studio/canvases'
 import { givesPicture } from '@renderer/pages/studio/runs'
 import {
+  prepareStageReference,
+  updateStageEntity,
+  removeStageEntity,
   captureStageCanvasToLayout,
   createStageCanvas,
   createStageFromLayoutCanvas,
@@ -13,6 +16,69 @@ import {
 } from '@renderer/pages/studio/stage3dNodes'
 
 describe('studio/stage3dNodes card lifecycle, persistence, and capture', () => {
+  it('projects and places at the fitted target before creating layers', () => {
+    const scene = createDefaultStageScene(4096, 4096)
+    const stage = createStageCanvas([], { scene })
+    const { created, capture } = captureStageCanvasToLayout(stage, [stage], defaultSettings())
+    const target = { width: 2048, height: 2048 }
+    expect(created).toMatchObject(target)
+    expect(capture.projection).toMatchObject(target)
+    expect(created.layers[0]!.bbox).toEqual(projectStage3D(scene, target).entities['entity-char-1']!.bbox)
+    expect(created.layers[0]!.bbox).toEqual([656, 328, 1393, 1851])
+  })
+
+  it('rejects locked edits and deletion and keeps source geometry and anchor in sync', () => {
+    const scene = createDefaultStageScene()
+    const entity = scene.entities[0]!
+    entity.locked = true
+    expect(() => updateStageEntity(scene, entity.id, (e) => ({ ...e, visible: false }))).toThrow(/锁定/)
+    expect(() => removeStageEntity(scene, entity.id)).toThrow(/锁定/)
+    const lockedStage = createStageCanvas([], { scene })
+    expect(() => updateStageCanvasScene(lockedStage, (cur) => ({ ...cur, entities: [] }))).toThrow(/锁定/)
+    entity.locked = false
+    entity.body = { anchor: 'screen', source: { bbox: entity.baseBox, z: 1 } }
+    const next = updateStageEntity(scene, entity.id, (e) => ({ ...e, baseBox: [10, 20, 80, 90], body: { anchor: 'world', z: 3 } }))
+    expect(next.entities[0]!.body).toMatchObject({ anchor: 'screen', source: { bbox: [10, 20, 80, 90], z: 3 } })
+    expect(projectStage3D(next).entities[entity.id]!.bbox).toEqual([10, 20, 80, 90])
+    const stage = createStageCanvas([])
+    const moved = updateStageCanvasScene(stage, (cur) => ({ ...cur, camera: { ...cur.camera, orbit: 10 } }))
+    expect(moved.stage3d!.entities).toBe(stage.stage3d!.entities)
+  })
+
+  it.each(['session', 'delete', 'edit', 'project'])('guards pending PNG import against %s', async (change) => {
+    const stage = createStageCanvas([])
+    const project = { sessionKey: 1, projectId: 'p', canvasesRef: { current: [stage] } }
+    const camera = { ...stage.stage3d!.camera, orbit: 32 }
+    const pair = await prepareStageReference(
+      stage,
+      camera,
+      () => project,
+      async () => null,
+      async (scene, resolved) => {
+        expect(scene.revision).toBe(1)
+        expect(resolved.orbit).toBe(32)
+        return new Uint8Array([1])
+      },
+      async (id) => {
+        expect(id).toBe('p')
+        await Promise.resolve()
+        if (change === 'session') project.sessionKey++
+        if (change === 'delete') project.canvasesRef.current = []
+        if (change === 'project') project.projectId = 'other'
+        camera.orbit = 90
+        stage.stage3d!.revision++
+        stage.stage3d!.entities = []
+        return 'asset'
+      },
+    )
+    if (change !== 'edit') expect(pair).toBeNull()
+    else {
+      const { created } = captureStageCanvasToLayout(pair!.snapshot, [stage], defaultSettings(), { camera: pair!.resolvedCamera })
+      expect(created.capturedFrom).toMatchObject({ stageRevision: 1, camera: { orbit: 32 } })
+      expect(created.layers).toHaveLength(1)
+    }
+  })
+
   it('requires a matching scene on save and rejects bad drafts without leaking changes', () => {
     const stage = createStageCanvas([])
     const scene = stage.stage3d!

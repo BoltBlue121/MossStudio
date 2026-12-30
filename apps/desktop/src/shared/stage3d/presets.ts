@@ -2,6 +2,7 @@ import type {
   JointAngles,
   MannequinBodyType,
   MannequinJointId,
+  ProjectedHead,
   StageCamera,
   StageEntity,
   StageMannequin,
@@ -84,10 +85,10 @@ export function isBaseCamera(camera: Partial<StageCamera> | undefined): boolean 
   return (Object.keys(CAMERA_LIMITS) as Array<keyof typeof CAMERA_LIMITS>).every((key) => Math.abs(normalized[key] - base[key]) < 1e-8)
 }
 
-/** 35mm full-frame equivalent focal length in millimetres for display. */
+/** Three.js uses vertical FOV, so use the 24 mm height of a 35 mm full-frame sensor. */
 export function cameraFocalLengthMm(fovDeg: number): number {
   const clamped = clamp(num(fovDeg, BASE_FOV), CAMERA_LIMITS.fov[0], CAMERA_LIMITS.fov[1])
-  return Math.round(36 / (2 * Math.tan((clamped * Math.PI) / 360)))
+  return 24 / (2 * Math.tan((clamped * Math.PI) / 360))
 }
 
 export interface CameraPreset {
@@ -379,15 +380,17 @@ export function describeCameraHints(camera: StageCamera): string[] {
   return hints
 }
 
-/** Optional relative facing hint for a character entity under the active camera orbit. */
-export function describeEntityFacingHint(camera: StageCamera, entity: StageEntity): string | null {
+/** Body framing and projected gaze can disagree, especially in a look-back pose. */
+export function describeEntityFacingHint(camera: StageCamera, entity: StageEntity, direction?: ProjectedHead['direction']): string | null {
   if (entity.kind !== 'character') return null
   const c = normalizeCamera(camera)
   const bodyYaw = entity.body?.yaw ?? 0
-  const bodyTurn = entity.mannequin?.joints?.body?.turn ?? 0
+  const body = normalizeMannequin(entity.mannequin).joints.body
+  const bodyTurn = body.y ?? body.turn ?? 0
   const signed = wrapDeg(c.orbit - bodyYaw - bodyTurn)
   const rel = Math.abs(signed)
-  if (rel >= 135) return 'from behind'
-  if (rel >= 60 && rel <= 120) return signed < 0 ? 'side view, facing right' : 'side view, facing left'
-  return null
+  const framing = rel >= 135 ? 'from behind' : rel >= 60 && rel <= 120 ? 'side view' : null
+  const dx = direction ? direction.b.x - direction.a.x : 0
+  const gaze = Math.abs(dx) < 0.5 ? null : dx > 0 ? 'facing right' : 'facing left'
+  return [framing, gaze].filter(Boolean).join(', ') || null
 }

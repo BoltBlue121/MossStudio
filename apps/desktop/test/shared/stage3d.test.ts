@@ -235,7 +235,7 @@ describe('shared/stage3d projection, Three.js parity, and capture', () => {
   it('promotes 2D layouts non-destructively and validates strict Zod schemas', () => {
     const defaultScene = createDefaultStageScene(1024, 1536)
     expect(stage3DSceneSchema.safeParse(defaultScene).success).toBe(true)
-    expect(cameraFocalLengthMm(50)).toBeGreaterThan(30)
+    expect(cameraFocalLengthMm(50)).toBeCloseTo(25.734, 2)
 
     const promoted = createStageFromLayout({
       width: 1024,
@@ -325,6 +325,24 @@ describe('shared/stage3d projection, Three.js parity, and capture', () => {
     const atEps = projectStage3D(depthScene, undefined, { orbit: 0.01 }).order
     expect(atZero).toEqual(['far', 'near'])
     expect(atEps).toEqual(['far', 'near'])
+  })
+
+  it.each([
+    [-90, 'right'],
+    [90, 'left'],
+  ] as const)('uses the projected lookback gaze at %i degrees', (orbit, side) => {
+    const scene = createDefaultStageScene()
+    scene.entities[0]!.mannequin = { preset: 'lookback' }
+    const capture = captureStageToLayout(scene, { stageId: 's', camera: { orbit }, includeCameraHints: true })
+    const { a, b } = capture.projection.entities['entity-char-1']!.skeleton!.head!.direction!
+    expect(Math.sign(b.x - a.x)).toBe(-Math.sign(orbit))
+    expect(capture.layers[0]!.caption).toContain('facing ' + side)
+    const front = captureStageToLayout(scene, { stageId: 's', includeCameraHints: true })
+    expect(front.layers[0]!.caption).toContain('from behind, facing')
+    scene.entities[0]!.mannequin = { preset: 'stand' }
+    expect(
+      captureStageToLayout(scene, { stageId: 's', camera: { orbit: 0.001 }, includeCameraHints: true }).layers[0]!.caption,
+    ).not.toContain('facing')
   })
 
   it('infers explicit left/right side facing hints matching Three.js yaw sign for face-to-face staging', () => {

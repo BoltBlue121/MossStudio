@@ -5,6 +5,9 @@ import {
   createDefaultStageScene,
   createStageFromLayout,
   validatedStageScene,
+  normalizeEntityBody,
+  normalizeCamera,
+  type StageEntity,
   type Stage3DScene,
   type StageCamera,
   type StageCaptureChannel,
@@ -12,7 +15,7 @@ import {
 } from '@shared/stage3d'
 import type { ProjectCanvas } from '@shared/types'
 import { nextFreeSpot, type Rect } from './boardLayout'
-import { createLayoutCanvas, resizeCanvas, type CanvasSettings } from './canvases'
+import { createLayoutCanvas, type CanvasSettings } from './canvases'
 import { nextNodeTitle } from './defaults'
 import { canvasDescription, withDescription } from './prompt'
 import { boardCanvases, spotBeside } from './runs'
@@ -102,15 +105,58 @@ export function createStageFromLayoutCanvas(
   return desc ? validatedCanvas(withDescription(created, desc)) : created
 }
 
+export function addStageEntity(scene: Stage3DScene, entity: StageEntity): Stage3DScene {
+  return { ...scene, entities: [...scene.entities, entity] }
+}
+
+export function updateStageEntity(scene: Stage3DScene, id: string, update: (entity: StageEntity) => StageEntity): Stage3DScene {
+  const entity = scene.entities.find((e) => e.id === id)
+  if (!entity) throw new Error('找不到 3D 舞台实体：' + id)
+  if (entity.locked) throw new Error('实体已锁定：' + entity.label)
+  const body = normalizeEntityBody(entity, scene)
+  const next = update({ ...entity, body: { ...body } })
+  const source = body.source
+  const moved = next.baseBox !== entity.baseBox
+  const z = next.body?.z ?? body.z
+  const updated = {
+    ...next,
+    body: {
+      ...body,
+      ...next.body,
+      anchor: body.anchor,
+      ...(source ? { source: { bbox: moved ? next.baseBox : source.bbox, z: z !== body.z ? z : source.z } } : {}),
+    },
+  }
+  return { ...scene, entities: scene.entities.map((e) => (e === entity ? updated : e)) }
+}
+
+export function removeStageEntity(scene: Stage3DScene, id: string): Stage3DScene {
+  if (scene.entities.some((e) => e.locked && (e.id === id || e.attachment?.holderId === id))) throw new Error('实体或挂接的道具已锁定')
+  const entities = scene.entities
+    .filter((e) => e.id !== id)
+    .map((e) => (e.attachment?.holderId === id ? { ...e, attachment: undefined } : e))
+  return { ...scene, entities }
+}
+
 /** Immutable update helper for `stage3d` cards: bumps scene revision and syncs card dimensions. */
 export function updateStageCanvasScene(canvas: ProjectCanvas, updater: (scene: Stage3DScene) => Stage3DScene): ProjectCanvas {
   if (canvas.kind !== 'stage3d') return canvas
   const base = stageScene(canvas)
-  const nextRaw = updater(structuredClone(base))
+  const draft = structuredClone(base)
+  const nextRaw = updater(draft)
   const nextScene = validatedStageScene({
     ...nextRaw,
     revision: Math.max(base.revision + 1, nextRaw.revision),
   })
+  // Validation clones the tree; restore structural sharing for camera and bookmark edits.
+  if (JSON.stringify(nextRaw.entities) === JSON.stringify(base.entities)) {
+    nextScene.entities = base.entities
+  } else if (base.entities.some((e) => e.locked)) {
+    const byId = new Map(nextRaw.entities.map((entity) => [entity.id, entity]))
+    for (const entity of base.entities) {
+      if (entity.locked && JSON.stringify(byId.get(entity.id)) !== JSON.stringify(entity)) throw new Error('实体已锁定：' + entity.label)
+    }
+  }
   return validatedCanvas({
     ...canvas,
     width: nextScene.width,
@@ -140,8 +186,6 @@ export function captureStageCanvasToLayout(
   const scene = stageScene(validatedCanvas(stageCanvas))
   const capture = captureStageToLayout(scene, {
     stageId: stageCanvas.id,
-    width: scene.width,
-    height: scene.height,
     shotId: options.shotId,
     camera: options.camera,
     includeCameraHints: options.includeCameraHints ?? true,
@@ -161,21 +205,53 @@ export function captureStageCanvasToLayout(
   const hintSuffix = options.includeCameraHints !== false && capture.cameraHints.length ? capture.cameraHints.join(', ') : ''
   const mergedCaption = appendStageHint(baseCaption, hintSuffix)
 
-  let created: ProjectCanvas = resizeCanvas(
-    {
-      ...placed,
-      title: cardTitle(options.title?.trim() || `${stageCanvas.title} · ${shotName || '切图'}`),
-      x: spot.x,
-      y: spot.y,
-      layers: capture.layers,
-      capturedFrom: capture.capturedFrom,
-    },
-    capture.width,
-    capture.height,
-  )
+  let created: ProjectCanvas = {
+    ...placed,
+    title: cardTitle(options.title?.trim() || `${stageCanvas.title} · ${shotName || '切图'}`),
+    x: spot.x,
+    y: spot.y,
+    layers: capture.layers,
+    capturedFrom: capture.capturedFrom,
+  }
   if (mergedCaption) {
     created = withDescription(created, mergedCaption)
   }
 
   return { created: validatedCanvas(created), capture }
+}
+
+interface CaptureProject {
+  sessionKey: number
+  projectId: string | null
+  canvasesRef: { current: readonly ProjectCanvas[] }
+}
+
+/** Snapshot before even saving a new project. A later edit may change the master, not this pair. */
+export async function prepareStageReference<T>(
+  stage: ProjectCanvas,
+  camera: StageCamera,
+  current: () => CaptureProject,
+  save: () => Promise<string | null>,
+  render: (scene: Stage3DScene, camera: StageCamera) => Promise<Uint8Array>,
+  importPng: (projectId: string, bytes: Uint8Array) => Promise<T>,
+) {
+  const { sessionKey, projectId: initialId } = current()
+  const snapshot = structuredClone(stage)
+  const scene = stageScene(snapshot)
+  const resolvedCamera = normalizeCamera({ ...camera, enabled: true })
+  const projectId = initialId ?? (await save())
+  const valid = (): boolean => {
+    const live = current()
+    return (
+      live.sessionKey === sessionKey &&
+      (live.projectId === projectId || (initialId === null && live.projectId === null)) &&
+      live.canvasesRef.current.some((c) => c.kind === 'stage3d' && c.stage3d && c.id === snapshot.id)
+    )
+  }
+  if (!valid()) return null
+  if (!projectId) throw new Error('项目尚未保存好，暂时无法保存 3D 参考图')
+  const bytes = await render(scene, resolvedCamera)
+  if (!valid()) return null
+  const imported = await importPng(projectId, bytes)
+  return valid() ? { snapshot, resolvedCamera, imported, valid } : null
 }

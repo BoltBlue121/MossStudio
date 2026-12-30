@@ -166,6 +166,7 @@ export const STUDIO_ACTION_SCHEMAS = {
       .max(120)
       .optional()
       .describe('Existing entity id to update; omit with createKind to add a new entity.'),
+    box: boxSchema.refine(({ x, y, w, h }) => x + w <= 1 && y + h <= 1, '区域超出舞台').optional(),
     createKind: z.enum(['character', 'object', 'text']).optional().describe('Create a new entity of this kind when entityId is omitted.'),
     label: z.string().trim().min(1).max(120).optional(),
     caption: z.string().trim().max(4000).optional(),

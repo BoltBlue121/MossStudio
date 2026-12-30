@@ -169,8 +169,10 @@ export function normalizeEntityBody(entity: StageEntity, scene: Pick<Stage3DScen
   }
 }
 
-export function getCameraFrame(
-  scene: Stage3DScene,
+type WorldInput = Pick<Stage3DScene, 'entities' | 'width' | 'height' | 'horizonY'>
+
+function cameraFrame(
+  scene: WorldInput & { camera?: StageCamera },
   cameraOverride?: Partial<StageCamera>,
   outputSize?: { width: number; height: number },
 ): CameraFrame {
@@ -198,7 +200,8 @@ export function getCameraFrame(
   const eye = add(add([0, 0, D0], mul(dir, D0 * camera.distance)), pan)
   const focal = H / 2 / Math.tan(rad(camera.fov) / 2)
   const near = Math.max(1e-3, D0 * 0.02)
-  const far = Math.max(near * 2000, D0 * 30)
+  // The binding frame has no far clip; viewing frames bound it after resolving attachments.
+  const far = Infinity
 
   const three: ThreeCameraSpec = {
     position: toThreeVec3(eye),
@@ -216,7 +219,7 @@ export function getCameraFrame(
 export function projectPoint3D(point: Vec3, frame: CameraFrame): ProjectedPoint | null {
   const delta = sub(point, frame.eye)
   const z = dot(delta, frame.fwd)
-  if (z < frame.near) return null
+  if (z < frame.near || z > frame.three.far) return null
   return {
     x: frame.width / 2 + (frame.focal * dot(delta, frame.right)) / z,
     y: frame.height / 2 + (frame.focal * dot(delta, frame.down)) / z,
@@ -256,7 +259,7 @@ export interface WorldEntityGeometry {
 
 export function computeEntityGeometry3D(
   entity: StageEntity,
-  scene: Stage3DScene,
+  scene: WorldInput,
   body = normalizeEntityBody(entity, scene),
 ): WorldEntityGeometry {
   const W = scene.width
@@ -313,7 +316,17 @@ export interface WorldMannequinSkeleton {
   type: string
   joints: Record<string, Vec3>
   segments: WorldSkeletonSegment[]
-  head: { center: Vec3; nose: Vec3; lEye: Vec3; rEye: Vec3; lEar: Vec3; rEar: Vec3; surface: Vec3[]; radius: number }
+  head: {
+    center: Vec3
+    nose: Vec3
+    lEye: Vec3
+    rEye: Vec3
+    lEar: Vec3
+    rEar: Vec3
+    surface: Vec3[]
+    radius: number
+    radiusVectors: [Vec3, Vec3, Vec3]
+  }
   origin: Vec3
   scale: number
 }
@@ -348,7 +361,7 @@ function jointRotation(q: JointAngles, kind: 'body' | 'torso' | 'head' | 'limb' 
 
 export function computeMannequinSkeleton3D(
   entity: StageEntity,
-  scene: Stage3DScene,
+  scene: WorldInput,
   body = normalizeEntityBody(entity, scene),
 ): WorldMannequinSkeleton {
   const mannequin = normalizeMannequin(entity.mannequin)
@@ -432,23 +445,30 @@ export function computeMannequinSkeleton3D(
   const headCenter = add(hf.p, mv(hf.r, [0, 2 * headScale, 0]))
   const headRadii: Vec3 = [4.5 * headScale, 6 * headScale, 3.75 * headScale]
   const surface: Vec3[] = []
-  for (let lat = 0; lat <= 8; lat++) {
-    for (let lon = 0; lon < 16; lon++) {
-      const a = (Math.PI * lat) / 8
-      const b = (Math.PI * 2 * lon) / 16
+  for (let lat = 0; lat <= HEAD_ROWS; lat++) {
+    for (let lon = 0; lon < HEAD_COLUMNS; lon++) {
+      const a = (Math.PI * lat) / HEAD_ROWS
+      const b = (Math.PI * 2 * lon) / HEAD_COLUMNS
       const v: Vec3 = [headRadii[0] * Math.sin(a) * Math.cos(b), headRadii[1] * Math.cos(a), headRadii[2] * Math.sin(a) * Math.sin(b)]
       surface.push(nativeToWorld(add(headCenter, mv(hf.r, v))))
     }
   }
 
   const headWorld = (local: Vec3): Vec3 => nativeToWorld(add(headCenter, mv(hf.r, local)))
+  const center = nativeToWorld(headCenter)
   return {
     id: entity.id,
     type: mannequin.type,
     joints,
     segments,
     head: {
-      center: nativeToWorld(headCenter),
+      center,
+      // World semi-axes preserve rotation, non-uniform scale and shear.
+      radiusVectors: [
+        sub(headWorld([headRadii[0], 0, 0]), center),
+        sub(headWorld([0, headRadii[1], 0]), center),
+        sub(headWorld([0, 0, headRadii[2]]), center),
+      ],
       nose: headWorld([headRadii[0] * 1.25, 0, 0]),
       rEye: headWorld([headRadii[0] * 0.95, headRadii[1] * 0.25, headRadii[2] * 0.42]),
       lEye: headWorld([headRadii[0] * 0.95, headRadii[1] * 0.25, -headRadii[2] * 0.42]),
@@ -593,7 +613,7 @@ interface ResolvedAttachment {
 
 function resolvePropAttachment(
   entity: StageEntity,
-  scene: Stage3DScene,
+  scene: WorldInput,
   worldSkeletons: Record<string, WorldMannequinSkeleton>,
   baseFrame: CameraFrame,
 ): ResolvedAttachment | null {
@@ -665,6 +685,97 @@ function finalizeProjectedBox(
   }
 }
 
+export const HEAD_ROWS = 8
+export const HEAD_COLUMNS = 16
+export interface StageWorldEntity {
+  entity: StageEntity
+  anchor: StageBody3D['anchor']
+  cornersWorld: Vec3[]
+  centerWorld: Vec3
+  skeleton?: WorldMannequinSkeleton
+  attachment: ProjectedStageEntity['attachment']
+}
+
+/** Bind props in the authored frame, independent of the viewing camera. */
+export function resolveStageWorldGeometry(scene: WorldInput): StageWorldEntity[] {
+  const baseFrame = cameraFrame(scene, defaultCamera())
+  const worldSkeletons: Record<string, WorldMannequinSkeleton> = Object.create(null)
+  const seenIds = new Set<string>()
+  for (const entity of scene.entities) {
+    if (seenIds.has(entity.id)) {
+      throw new Error(`舞台场景中存在重复的实体 ID：${entity.id}`)
+    }
+    seenIds.add(entity.id)
+    const body = normalizeEntityBody(entity, scene)
+    if (entity.kind === 'character' && entity.mannequin?.enabled !== false && body.anchor === 'world') {
+      worldSkeletons[entity.id] = computeMannequinSkeleton3D(entity, scene, body)
+    }
+  }
+
+  return scene.entities.map((entity) => {
+    const geo = computeEntityGeometry3D(entity, scene)
+    const attach = geo.anchor === 'world' ? resolvePropAttachment(entity, scene, worldSkeletons, baseFrame) : null
+    let cornersWorld = geo.corners
+    let centerWorld = geo.center
+    if (attach) {
+      const scale = attach.explicit ? 1 : Math.max(0.01, attach.point[2] / Math.max(1e-6, geo.center[2]))
+      const offset: Vec3 = attach.explicit ? add(sub(attach.point, geo.center), attach.offset) : [0, 0, 0]
+      cornersWorld = geo.corners.map((p) => add(mul(p, scale), offset))
+      centerWorld = add(mul(geo.center, scale), offset)
+    }
+    return {
+      entity,
+      anchor: geo.anchor,
+      cornersWorld,
+      centerWorld,
+      skeleton: worldSkeletons[entity.id],
+      attachment: attach ? { holderId: attach.holderId, joint: attach.joint } : null,
+    }
+  })
+}
+
+export function stageDepthRange(
+  world: readonly StageWorldEntity[],
+  frame: CameraFrame,
+  visible?: StageProjectionResult['entities'],
+): { minDepth: number; maxDepth: number } {
+  let minDepth = Infinity
+  let maxDepth = -Infinity
+  const include = (p: Vec3, radius = 0): void => {
+    const d = dot(sub(p, frame.eye), frame.fwd)
+    if (d + radius < frame.near) return
+    minDepth = Math.min(minDepth, Math.max(frame.near, d - radius))
+    maxDepth = Math.max(maxDepth, d + radius)
+  }
+  for (const { entity, anchor, cornersWorld, skeleton } of world) {
+    if (anchor !== 'world' || !entity.visible || (visible && !visible[entity.id]?.visible)) continue
+    // Layout envelopes participate in clipping but are not depth solids.
+    if (!skeleton || !visible) for (const point of cornersWorld) include(point)
+    if (!skeleton) continue
+    for (const seg of skeleton.segments) {
+      const radius = Math.max(1, seg.radius, Math.hypot(...seg.radiusVectors.map((v) => dot(v, frame.fwd))))
+      include(seg.a, radius)
+      include(seg.b, radius)
+    }
+    for (const p of Object.values(skeleton.joints)) include(p, Math.max(4, skeleton.scale * 1.6))
+    for (const p of skeleton.head.surface) include(p)
+    if (!visible) include(skeleton.head.nose, Math.max(3, skeleton.head.radius * 0.18))
+  }
+  if (!Number.isFinite(minDepth)) return { minDepth: frame.near, maxDepth: frame.near + 1 }
+  return { minDepth, maxDepth: Math.max(minDepth + 0.001, maxDepth) }
+}
+
+export function getCameraFrame(
+  scene: Stage3DScene,
+  cameraOverride?: Partial<StageCamera>,
+  outputSize?: { width: number; height: number },
+  world = resolveStageWorldGeometry(scene),
+): CameraFrame {
+  const frame = cameraFrame(scene, cameraOverride, outputSize)
+  frame.three.far = Math.max(frame.near * 2000, stageDepthRange(world, frame).maxDepth * 1.01)
+  return frame
+}
+
 /**
  * Pure non-destructive projection of a `Stage3DScene` under either its active camera or an explicit camera override.
  * Never mutates the scene; outputs exact pixel bboxes aligned with both `layout.ts` and `CameraFrame.three`.
@@ -673,34 +784,17 @@ export function projectStage3D(
   scene: Stage3DScene,
   outputSize?: { width: number; height: number },
   cameraOverride?: Partial<StageCamera>,
+  geometry = resolveStageWorldGeometry(scene),
 ): StageProjectionResult {
   const effectiveCam = normalizeCamera(cameraOverride ? { ...scene.camera, ...cameraOverride } : scene.camera)
   const activeCamera = effectiveCam.enabled ? effectiveCam : defaultCamera()
-  const frame = getCameraFrame(scene, activeCamera, outputSize)
-  const baseFrame = getCameraFrame(scene, defaultCamera(), { width: scene.width, height: scene.height })
-
-  const geometries: Record<string, WorldEntityGeometry> = {}
-  const worldSkeletons: Record<string, WorldMannequinSkeleton> = {}
-  const seenIds = new Set<string>()
-  for (const entity of scene.entities) {
-    if (seenIds.has(entity.id)) {
-      throw new Error(`舞台场景中存在重复的实体 ID：${entity.id}`)
-    }
-    seenIds.add(entity.id)
-    const body = normalizeEntityBody(entity, scene)
-    geometries[entity.id] = computeEntityGeometry3D(entity, scene, body)
-    if (entity.kind === 'character' && entity.mannequin?.enabled !== false && body.anchor === 'world') {
-      worldSkeletons[entity.id] = computeMannequinSkeleton3D(entity, scene, body)
-    }
-  }
-
+  const frame = getCameraFrame(scene, activeCamera, outputSize, geometry)
   const scaleX = frame.width / scene.width
   const scaleY = frame.height / scene.height
-  const projectedEntities: Record<string, ProjectedStageEntity> = {}
+  const projectedEntities: Record<string, ProjectedStageEntity> = Object.create(null)
 
-  for (const entity of scene.entities) {
-    const body = normalizeEntityBody(entity, scene)
-    if (body.anchor !== 'world') {
+  for (const { entity, anchor, cornersWorld, centerWorld, attachment, skeleton: skeletonWorld } of geometry) {
+    if (anchor !== 'world') {
       const scaledBox: PixelBox4 = [
         entity.baseBox[0] * scaleX,
         entity.baseBox[1] * scaleY,
@@ -711,9 +805,9 @@ export function projectStage3D(
       projectedEntities[entity.id] = {
         id: entity.id,
         kind: entity.kind,
-        anchor: body.anchor,
+        anchor,
         ...finalized,
-        depth: body.anchor === 'backdrop' ? Infinity : 0,
+        depth: anchor === 'backdrop' ? Infinity : 0,
         corners: null,
         skeleton: null,
         attachment: null,
@@ -721,20 +815,8 @@ export function projectStage3D(
       continue
     }
 
-    const geo = geometries[entity.id]!
-    const attach = resolvePropAttachment(entity, scene, worldSkeletons, baseFrame)
-    let cornersWorld = geo.corners
-    let centerWorld = geo.center
-    if (attach) {
-      const scale = attach.explicit ? 1 : Math.max(0.01, attach.point[2] / Math.max(1e-6, geo.center[2]))
-      const offset: Vec3 = attach.explicit ? add(sub(attach.point, geo.center), attach.offset) : [0, 0, 0]
-      cornersWorld = geo.corners.map((p) => add(mul(p, scale), offset))
-      centerWorld = add(mul(geo.center, scale), offset)
-    }
-
     const corners = cornersWorld.map((p) => projectPoint3D(p, frame))
     const clipped = CUBE_EDGES.flatMap(([a, b]) => clipSegment(cornersWorld[a]!, cornersWorld[b]!, frame) ?? [])
-    const skeletonWorld = worldSkeletons[entity.id]
     const skeleton = skeletonWorld ? projectMannequinSkeleton3D(skeletonWorld, frame) : null
 
     let raw: PixelBox4 | null = clipped.length ? boundsOf2D(clipped) : null
@@ -753,7 +835,7 @@ export function projectStage3D(
       depth: depthPoint?.z ?? -1,
       corners,
       skeleton,
-      attachment: attach ? { holderId: attach.holderId, joint: attach.joint } : null,
+      attachment,
     }
   }
 

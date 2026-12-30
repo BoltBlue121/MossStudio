@@ -64,6 +64,31 @@ function makeHost() {
 }
 
 describe('studioCapabilities stage3d handlers (CAS concurrency & idempotent capture)', () => {
+  it('respects locks and screen-space text boxes through the capability host', async () => {
+    const { state, callAction, dispose } = makeHost()
+    try {
+      await callAction('studio.stage3d.create', {})
+      const scene = state.canvases[0]!.stage3d!
+      const hero = scene.entities[0]!
+      hero.locked = true
+      const action = 'studio.stage3d.edit_entity'
+      expect((await callAction(action, { entityId: hero.id, visible: false })).parsed.error).toContain('锁定')
+      expect(state.canvases[0]!.stage3d!.revision).toBe(1)
+      const box = { x: 0.1, y: 0.2, w: 0.3, h: 0.4 }
+      const result = await callAction(action, { createKind: 'text', box, text: '台词' })
+      expect(result.ok).toBe(true)
+      const entityId = result.parsed.entityId
+      expect((await callAction(action, { entityId, text: '新台词', box: { ...box, x: 0.2 } })).ok).toBe(true)
+      expect(state.canvases[0]!.stage3d!.entities[1]).toMatchObject({
+        text: '新台词',
+        body: { anchor: 'screen' },
+        baseBox: [205, 307, 512, 922],
+      })
+    } finally {
+      dispose()
+    }
+  })
+
   it('refuses capacity overflows without writing a new revision', async () => {
     const { state, callAction, dispose } = makeHost()
     try {

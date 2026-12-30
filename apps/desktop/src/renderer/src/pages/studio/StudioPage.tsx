@@ -22,8 +22,9 @@ import { Assistant } from './assistant/Assistant'
 import { CollabPanel } from './assistant/CollabPanel'
 import { Board, type BoardHandle } from './Board'
 import { Stage3DDirectorModal } from './Stage3DDirectorModal'
-import { captureStageCanvasToLayout, createStageCanvas, createStageFromLayoutCanvas } from './stage3dNodes'
-import { renderStageChannelToPngBytes, type StageRenderChannel } from './stage3dRenderer'
+import type { StageCamera } from '@shared/stage3d'
+import { prepareStageReference, captureStageCanvasToLayout, createStageCanvas, createStageFromLayoutCanvas } from './stage3dNodes'
+import { referenceLabels, renderStageChannelToPngBytes, type StageRenderChannel } from './stage3dRenderer'
 import {
   addRegion,
   canvasFromPicture,
@@ -948,7 +949,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
   }
 
   /** Cut a standalone editable layout canvas out of a 3D 场景 card (single-step undoable, master untouched). */
-  const captureStage3D = (stageId: string, options?: { shotId?: string; includeCameraHints?: boolean }): void => {
+  const captureStage3D = (stageId: string, options?: { camera?: StageCamera; shotId?: string; includeCameraHints?: boolean }): void => {
     const list = project.canvasesRef.current
     const stage = list.find((canvas) => canvas.id === stageId)
     if (!stage || stage.kind !== 'stage3d') return
@@ -968,39 +969,26 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
     }
   }
 
-  /**
-   * Renders a clean reference image (`clay` / `depth` / `pose`) from the exact same Three.js camera,
-   * imports it into project assets, creates a standalone `image` + `layout` pair, and wires the image
-   * into the layout's `reference` slot in a single undoable step.
-   */
-  const captureStage3DWithReference = async (
-    stageId: string,
-    channel: StageRenderChannel,
-    options?: { shotId?: string; includeCameraHints?: boolean },
-  ): Promise<void> => {
-    const list = project.canvasesRef.current
-    const stage = list.find((canvas) => canvas.id === stageId)
-    if (!stage || stage.kind !== 'stage3d' || !stage.stage3d) return
-    const projectId = project.projectId ?? (await project.saveNow())?.id ?? null
-    if (!projectId) {
-      toast.push('项目尚未保存好，暂时无法保存 3D 参考图', 'error')
-      return
-    }
+  const captureStage3DWithReference = async (stage: ProjectCanvas, channel: StageRenderChannel, camera: StageCamera): Promise<void> => {
     try {
-      const rendered = await renderStageChannelToPngBytes(stage.stage3d, channel)
-      const imported = await call<{ path: string; width: number; height: number }>(Ipc.studioImportImage, {
-        projectId,
-        bytes: rendered.bytes,
-      })
-      const latest = project.canvasesRef.current
-      const latestStage = latest.find((canvas) => canvas.id === stageId) ?? stage
+      const pair = await prepareStageReference(
+        stage,
+        camera,
+        () => live.current.project,
+        async () => (await project.saveNow())?.id ?? null,
+        async (scene, resolved) => (await renderStageChannelToPngBytes(scene, channel, resolved)).bytes,
+        (projectId, bytes) => call<{ path: string; width: number; height: number }>(Ipc.studioImportImage, { projectId, bytes }),
+      )
+      if (!pair?.valid()) return
+      const { snapshot, resolvedCamera, imported } = pair
+      const latest = live.current.project.canvasesRef.current
       const baseSettings = settingsFrom(latest.find((c) => c.kind === 'layout') ?? null)
-      const { created } = captureStageCanvasToLayout(latestStage, latest, baseSettings, {
-        ...options,
+      const { created } = captureStageCanvasToLayout(snapshot, latest, baseSettings, {
+        camera: resolvedCamera,
         channels: ['layout', channel],
         extraOccupied: stickyBoundsRef.current,
       })
-      const refTitle = `${latestStage.title} · ${channel === 'depth' ? '深度图' : channel === 'pose' ? '姿态骨架' : '白模参考'}`
+      const refTitle = `${snapshot.title} · ${referenceLabels[channel]}`.slice(0, 200)
       const imageCard = createImageCanvas([...latest, created], imported, created, undefined, refTitle, stickyBoundsRef.current)
       const linkedLayout = setLink(created, 'reference', { canvasId: imageCard.id })
       project.setCanvases((previous) => [...previous, imageCard, linkedLayout])
@@ -2057,13 +2045,14 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
             if (!modalStage) return null
             return (
               <Stage3DDirectorModal
+                key={project.sessionKey}
                 canvas={modalStage}
                 onChange={(updater) => project.updateCanvas(modalStage.id, updater)}
                 onCaptureLayout={(opts) => {
                   captureStage3D(modalStage.id, opts)
                   setActiveStageModalId(null)
                 }}
-                onCaptureWithReference={(ch, opts) => captureStage3DWithReference(modalStage.id, ch, opts)}
+                onCaptureWithReference={(ch, camera) => captureStage3DWithReference(modalStage, ch, camera)}
                 onClose={() => setActiveStageModalId(null)}
               />
             )

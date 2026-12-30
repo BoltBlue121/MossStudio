@@ -1,3 +1,4 @@
+import { fitImageSize } from '../imageGeometry'
 import type { ProjectCanvas, ProjectLayer } from '../types'
 import { defaultCamera, describeCameraHints, describeEntityFacingHint, normalizeCamera, normalizeMannequin } from './presets'
 import { estimateEntityBody, projectStage3D } from './projection'
@@ -96,8 +97,10 @@ function assertValidStageDimension(value: number, label: string): number {
  * independent `ProjectLayer[]` ready for a standard Studio `layout` canvas — without mutating the 3D master scene.
  */
 export function captureStageToLayout(scene: Stage3DScene, options: StageCaptureOptions): StageCaptureResult {
-  const targetWidth = assertValidStageDimension(options.width ?? scene.width, '画面宽度')
-  const targetHeight = assertValidStageDimension(options.height ?? scene.height, '画面高度')
+  const target = fitImageSize(
+    assertValidStageDimension(options.width ?? scene.width, '画面宽度'),
+    assertValidStageDimension(options.height ?? scene.height, '画面高度'),
+  )
 
   let selectedShot: StageShot | undefined
   if (options.shotId) {
@@ -113,7 +116,7 @@ export function captureStageToLayout(scene: Stage3DScene, options: StageCaptureO
     enabled: true,
   })
 
-  const projection = projectStage3D(scene, { width: targetWidth, height: targetHeight }, resolvedCamera)
+  const projection = projectStage3D(scene, target, resolvedCamera)
   const entityById = new Map(scene.entities.map((entity) => [entity.id, entity]))
   const layers: ProjectLayer[] = []
   const droppedEntityIds: string[] = []
@@ -132,7 +135,9 @@ export function captureStageToLayout(scene: Stage3DScene, options: StageCaptureO
     }
     if (projected.partial) partialEntityIds.push(id)
 
-    const facingHint = options.includeCameraHints ? describeEntityFacingHint(resolvedCamera, entity) : null
+    const facingHint = options.includeCameraHints
+      ? describeEntityFacingHint(resolvedCamera, entity, projected.skeleton?.head?.direction)
+      : null
     const caption = appendStageHint(entity.caption || entity.label, facingHint)
     layers.push({
       id: makeId(entity, layerIndex++),
@@ -149,8 +154,7 @@ export function captureStageToLayout(scene: Stage3DScene, options: StageCaptureO
   const channels: StageCaptureChannel[] = options.channels?.length ? [...new Set(options.channels)] : ['layout']
 
   return {
-    width: targetWidth,
-    height: targetHeight,
+    ...target,
     layers,
     capturedFrom: {
       stageId: options.stageId,

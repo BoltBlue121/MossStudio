@@ -1,12 +1,16 @@
 import * as THREE from 'three'
+import { fitImageSize } from '@shared/imageGeometry'
 import {
   CUBE_EDGES,
   OPENPOSE_18_LIMBS,
   cameraFocalLengthMm,
-  computeEntityGeometry3D,
-  computeMannequinSkeleton3D,
-  getCameraFrame,
-  normalizeEntityBody,
+  HEAD_ROWS,
+  HEAD_COLUMNS,
+  CUBE_FACES,
+  resolveStageWorldGeometry,
+  stageDepthRange,
+  type StageProjectionResult,
+  type StageWorldEntity,
   projectStage3D,
   toThreeVec3,
   type Stage3DScene,
@@ -74,16 +78,7 @@ function buildCapsuleBetween(a: THREE.Vector3, b: THREE.Vector3, radius: number,
 function buildBoxFromCorners(corners: readonly Vec3[], material: THREE.Material): THREE.Mesh {
   const pts = corners.map(v3)
   const positions: number[] = []
-  // 6 quads (12 triangles) matching CUBE_FACES winding
-  const quads: ReadonlyArray<readonly [number, number, number, number]> = [
-    [0, 1, 2, 3],
-    [7, 6, 5, 4],
-    [0, 4, 5, 1],
-    [3, 2, 6, 7],
-    [0, 3, 7, 4],
-    [1, 5, 6, 2],
-  ]
-  for (const [i0, i1, i2, i3] of quads) {
+  for (const [i0, i1, i2, i3] of CUBE_FACES) {
     const p0 = pts[i0]!
     const p1 = pts[i1]!
     const p2 = pts[i2]!
@@ -97,56 +92,83 @@ function buildBoxFromCorners(corners: readonly Vec3[], material: THREE.Material)
   return new THREE.Mesh(geo, material)
 }
 
-/** Populate a Three.js scene group from `Stage3DScene` using exact `toThreeVec3` coordinates. */
+export function disposeStageGroup(group: THREE.Group): void {
+  const resources = new Set<THREE.BufferGeometry | THREE.Material>()
+  group.traverse((child) => {
+    if (!(child instanceof THREE.Mesh || child instanceof THREE.LineSegments)) return
+    resources.add(child.geometry)
+    for (const material of [child.material].flat()) resources.add(material)
+  })
+  group.clear()
+  for (const resource of resources) resource.dispose()
+}
+
+export const referenceLabels = { clay: '白模参考图', depth: '深度图', pose: '姿态骨架图', annotated: '审图标注图' }
+
+function linearDepthMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    side: THREE.DoubleSide,
+    toneMapped: false,
+    uniforms: { depthRange: { value: new THREE.Vector2() } },
+    vertexShader: `varying float cameraDepth;
+      void main() {
+        vec4 view = modelViewMatrix * vec4(position, 1.0);
+        cameraDepth = -view.z;
+        gl_Position = projectionMatrix * view;
+      }`,
+    fragmentShader: `uniform vec2 depthRange;
+      varying float cameraDepth;
+      void main() {
+        float t = clamp((cameraDepth - depthRange.x) / (depthRange.y - depthRange.x), 0.0, 1.0);
+        gl_FragColor = vec4(vec3(mix(245.0, 40.0, t) / 255.0), 1.0);
+      }`,
+  })
+}
+
+export function updateStageDepth(material: THREE.ShaderMaterial, world: StageWorldEntity[], projection: StageProjectionResult): void {
+  const { minDepth, maxDepth } = stageDepthRange(world, projection.frame, projection.entities)
+  material.uniforms.depthRange!.value.set(minDepth, maxDepth)
+}
+
 export function populateThreeStageGroup(
   group: THREE.Group,
   scene: Stage3DScene,
   channel: StageRenderChannel,
   selectedEntityId?: string | null,
-): void {
-  while (group.children.length > 0) {
-    const child = group.children.pop()!
-    if (child instanceof THREE.Mesh) {
-      child.geometry.dispose()
-      if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose())
-      else child.material.dispose()
-    }
-  }
-
-  const isDepth = channel === 'depth'
-  const depthMaterial = () => new THREE.MeshDepthMaterial({ side: THREE.DoubleSide })
+  world = resolveStageWorldGeometry(scene),
+  projection = projectStage3D(scene, undefined, undefined, world),
+): THREE.ShaderMaterial | null {
+  disposeStageGroup(group)
+  const depth = channel === 'depth' && world.some((w) => w.anchor === 'world' && w.entity.visible) ? linearDepthMaterial() : null
+  if (depth) updateStageDepth(depth, world, projection)
 
   // Subtle floor grid on clay/annotated views (never in depth/pose)
   if (channel === 'clay' || channel === 'annotated') {
-    const frame = getCameraFrame(scene)
-    const pivotThree = v3(frame.pivot)
+    const pivotThree = v3(projection.frame.pivot)
     const grid = new THREE.GridHelper(scene.width * 4, 24, 0x475569, 0x263042)
     grid.position.set(pivotThree.x, -scene.height * 0.55, pivotThree.z)
     group.add(grid)
   }
 
-  for (const entity of scene.entities) {
-    if (!entity.visible) continue
-    const body = normalizeEntityBody(entity, scene)
-    if (body.anchor !== 'world') continue
+  for (const { entity, anchor, skeleton: skel, cornersWorld } of world) {
+    if (!entity.visible || anchor !== 'world') continue
     const isSelected = Boolean(selectedEntityId && entity.id === selectedEntityId)
 
-    if (entity.kind === 'character' && entity.mannequin?.enabled !== false) {
-      const skel = computeMannequinSkeleton3D(entity, scene, body)
-      const mat = isDepth
-        ? depthMaterial()
-        : new THREE.MeshStandardMaterial({
-            color: isSelected ? 0xc4b5fd : 0xe2e8f0,
-            roughness: 0.58,
-            metalness: 0.05,
-          })
-      const jointMat = isDepth
-        ? depthMaterial()
-        : new THREE.MeshStandardMaterial({
-            color: isSelected ? 0x8b5cf6 : 0x94a3b8,
-            roughness: 0.45,
-            metalness: 0.1,
-          })
+    if (skel) {
+      const mat =
+        depth ??
+        new THREE.MeshStandardMaterial({
+          color: isSelected ? 0xc4b5fd : 0xe2e8f0,
+          roughness: 0.58,
+          metalness: 0.05,
+        })
+      const jointMat =
+        depth ??
+        new THREE.MeshStandardMaterial({
+          color: isSelected ? 0x8b5cf6 : 0x94a3b8,
+          roughness: 0.45,
+          metalness: 0.1,
+        })
 
       for (const seg of skel.segments) {
         group.add(buildCapsuleBetween(v3(seg.a), v3(seg.b), seg.radius, mat))
@@ -156,12 +178,13 @@ export function populateThreeStageGroup(
         sphere.position.copy(v3(pt))
         group.add(sphere)
       }
-      const headMesh = new THREE.Mesh(new THREE.SphereGeometry(Math.max(8, skel.head.radius), 18, 14), mat)
-      headMesh.scale.set(0.76, 1.0, 0.88)
-      headMesh.position.copy(v3(skel.head.center))
+      const headMesh = new THREE.Mesh(new THREE.SphereGeometry(1, HEAD_COLUMNS, HEAD_ROWS), mat)
+      const [x, y, z] = skel.head.radiusVectors
+      headMesh.matrixAutoUpdate = false
+      headMesh.matrix.makeBasis(v3(x), v3(y), v3(z)).setPosition(v3(skel.head.center))
       group.add(headMesh)
 
-      if (!isDepth) {
+      if (!depth) {
         const noseMarker = new THREE.Mesh(
           new THREE.SphereGeometry(Math.max(3, skel.head.radius * 0.18), 8, 8),
           new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.35 }),
@@ -172,19 +195,19 @@ export function populateThreeStageGroup(
       continue
     }
 
-    const geo3d = computeEntityGeometry3D(entity, scene, body)
-    const boxMat = isDepth
-      ? depthMaterial()
-      : new THREE.MeshStandardMaterial({
-          color: isSelected ? 0x7dd3fc : 0xcbd5e1,
-          roughness: 0.65,
-          metalness: 0.05,
-          transparent: channel === 'annotated',
-          opacity: channel === 'annotated' ? 0.72 : 1,
-          side: THREE.DoubleSide,
-        })
-    group.add(buildBoxFromCorners(geo3d.corners, boxMat))
+    const boxMat =
+      depth ??
+      new THREE.MeshStandardMaterial({
+        color: isSelected ? 0x7dd3fc : 0xcbd5e1,
+        roughness: 0.65,
+        metalness: 0.05,
+        transparent: channel === 'annotated',
+        opacity: channel === 'annotated' ? 0.72 : 1,
+        side: THREE.DoubleSide,
+      })
+    group.add(buildBoxFromCorners(cornersWorld, boxMat))
   }
+  return depth
 }
 
 /** Draw OpenPose18 or MOSS alignment overlay onto a 2D canvas using the exact same `projectStage3D()` coordinates. */
@@ -195,8 +218,9 @@ export function drawStage2DOverlay(
   height: number,
   mode: 'pose' | 'annotated' | 'moss-boxes' | 'clay-fallback' | 'depth-fallback',
   cameraOverride?: Partial<StageCamera>,
+  world = resolveStageWorldGeometry(scene),
+  projection = projectStage3D(scene, { width, height }, cameraOverride, world),
 ): void {
-  const projection = projectStage3D(scene, { width, height }, cameraOverride)
   const entityMap = new Map(scene.entities.map((e) => [e.id, e]))
 
   if (mode === 'pose') {
@@ -231,20 +255,19 @@ export function drawStage2DOverlay(
   }
 
   if (mode === 'clay-fallback' || mode === 'depth-fallback') {
-    ctx.fillStyle = mode === 'depth-fallback' ? '#050505' : '#181d29'
+    ctx.fillStyle = mode === 'depth-fallback' ? '#000000' : '#181d29'
     ctx.fillRect(0, 0, width, height)
-    const depths = projection.order.map((id) => projection.entities[id]?.depth ?? 1).filter((d) => Number.isFinite(d) && d > 0)
-    const minD = Math.min(...depths, 1)
-    const maxD = Math.max(...depths, minD + 1)
+    const { minDepth, maxDepth } = stageDepthRange(world, projection.frame, projection.entities)
+    const fill = (depth: number): string => {
+      const gray = Math.round(245 - 205 * Math.max(0, Math.min(1, (depth - minDepth) / (maxDepth - minDepth))))
+      return mode === 'depth-fallback' ? 'rgb(' + gray + ',' + gray + ',' + gray + ')' : '#d6dce6'
+    }
     for (const id of projection.order) {
       const item = projection.entities[id]
-      if (!item?.visible) continue
-      const normDepth = 1 - Math.max(0, Math.min(1, ((item.depth || minD) - minD) / Math.max(1e-3, maxD - minD)))
-      const gray = Math.round(70 + normDepth * 175)
-      const fill = mode === 'depth-fallback' ? `rgb(${gray},${gray},${gray})` : '#d6dce6'
+      if (!item?.visible || item.anchor !== 'world') continue
       if (item.skeleton) {
         for (const seg of item.skeleton.segments) {
-          ctx.strokeStyle = fill
+          ctx.strokeStyle = fill(seg.depth)
           ctx.lineWidth = Math.max(6, seg.radius * 1.7)
           ctx.lineCap = 'round'
           ctx.beginPath()
@@ -253,22 +276,14 @@ export function drawStage2DOverlay(
           ctx.stroke()
         }
         if (item.skeleton.head) {
-          ctx.fillStyle = fill
+          ctx.fillStyle = fill(item.skeleton.head.center.z)
           ctx.beginPath()
-          ctx.ellipse(
-            item.skeleton.head.center.x,
-            item.skeleton.head.center.y,
-            Math.max(8, item.skeleton.head.rx),
-            Math.max(8, item.skeleton.head.ry),
-            0,
-            0,
-            Math.PI * 2,
-          )
+          for (const p of item.skeleton.head.outline) ctx.lineTo(p.x, p.y)
           ctx.fill()
         }
       } else {
         const [x1, y1, x2, y2] = item.bbox
-        ctx.fillStyle = fill
+        ctx.fillStyle = fill(item.depth)
         ctx.fillRect(x1, y1, x2 - x1, y2 - y1)
       }
     }
@@ -287,6 +302,11 @@ export function drawStage2DOverlay(
     ctx.setLineDash([])
   }
 
+  const focalMm = Math.round(cameraFocalLengthMm(projection.frame.camera.fov))
+  const hud = `${width}×${height} · ${focalMm}mm · orbit ${Math.round(projection.frame.camera.orbit)}° pitch ${Math.round(projection.frame.camera.pitch)}°`
+  const hudFont = `600 ${Math.min(22, Math.max(14, Math.round(width * 0.018)))}px sans-serif`
+  ctx.font = hudFont
+  const hudWidth = Math.min(width - 24, ctx.measureText(hud).width + 20)
   for (const id of projection.order) {
     const item = projection.entities[id]
     const entity = entityMap.get(id)
@@ -318,19 +338,19 @@ export function drawStage2DOverlay(
     ctx.fillStyle = '#0f172a'
     const tag = `${entity.label || entity.id}`
     const tw = ctx.measureText(tag).width
-    ctx.fillRect(x1, Math.max(0, y1 - fontPx - 8), tw + 12, fontPx + 8)
+    const above = Math.max(0, y1 - fontPx - 8)
+    const tagY = mode === 'annotated' && above < 48 && x1 < 12 + hudWidth && x1 + tw + 12 > 12 ? Math.max(48, y1 + 2) : above
+    ctx.fillRect(x1, tagY, tw + 12, fontPx + 8)
     ctx.fillStyle = '#f8fafc'
-    ctx.fillText(tag, x1 + 6, Math.max(fontPx, y1 - 6))
+    ctx.fillText(tag, x1 + 6, tagY + fontPx + 2)
   }
 
   if (mode === 'annotated') {
-    const focalMm = Math.round(cameraFocalLengthMm(projection.frame.camera.fov))
-    const label = `${width}×${height} · ${focalMm}mm · orbit ${Math.round(projection.frame.camera.orbit)}° pitch ${Math.round(projection.frame.camera.pitch)}°`
-    ctx.font = `600 ${Math.max(14, Math.round(width * 0.018))}px sans-serif`
+    ctx.font = hudFont
     ctx.fillStyle = 'rgba(15, 23, 42, 0.78)'
-    ctx.fillRect(12, 12, ctx.measureText(label).width + 20, 32)
+    ctx.fillRect(12, 12, hudWidth, 36)
     ctx.fillStyle = '#f8fafc'
-    ctx.fillText(label, 22, 33)
+    ctx.fillText(hud, 22, 36, Math.max(1, hudWidth - 20))
   }
 }
 
@@ -341,37 +361,41 @@ async function canvasToPngBytes(canvas: HTMLCanvasElement): Promise<Uint8Array> 
 }
 
 /**
- * Renders the chosen Stage3D channel (`clay` / `depth` / `pose` / `annotated`) at exact scene resolution
+ * Renders the chosen Stage3D channel (`clay` / `depth` / `pose` / `annotated`) at fitted layout resolution
  * to PNG bytes ready for `Ipc.studioImportImage`. Uses Three.js WebGL when available and falls back cleanly
- * to the mathematically identical Canvas 2D renderer in headless/no-WebGL environments.
+ * to the approximate Canvas 2D renderer in headless/no-WebGL environments.
  */
 export async function renderStageChannelToPngBytes(
   scene: Stage3DScene,
   channel: StageRenderChannel,
   cameraOverride?: Partial<StageCamera>,
 ): Promise<{ bytes: Uint8Array; width: number; height: number }> {
-  const width = scene.width
-  const height = scene.height
+  const { width, height } = fitImageSize(scene.width, scene.height)
+  const world = resolveStageWorldGeometry(scene)
+  const projection = projectStage3D(scene, { width, height }, cameraOverride, world)
   const outCanvas = document.createElement('canvas')
   outCanvas.width = width
   outCanvas.height = height
   const ctx2d = outCanvas.getContext('2d')
   if (!ctx2d) throw new Error('无法初始化离屏画布上下文')
 
+  const draw = (mode: Parameters<typeof drawStage2DOverlay>[4]): void =>
+    drawStage2DOverlay(ctx2d, scene, width, height, mode, cameraOverride, world, projection)
   if (channel === 'pose') {
-    drawStage2DOverlay(ctx2d, scene, width, height, 'pose', cameraOverride)
+    draw('pose')
     return { bytes: await canvasToPngBytes(outCanvas), width, height }
   }
 
-  let renderedWebgl = false
+  const group = new THREE.Group()
+  let renderer: THREE.WebGLRenderer | undefined
   try {
     const glCanvas = document.createElement('canvas')
     glCanvas.width = width
     glCanvas.height = height
-    const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true, preserveDrawingBuffer: true, alpha: false })
+    renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true, preserveDrawingBuffer: true, alpha: false })
     renderer.setSize(width, height, false)
     renderer.setPixelRatio(1)
-    renderer.setClearColor(channel === 'depth' ? 0x050505 : 0x161b26, 1)
+    renderer.setClearColor(channel === 'depth' ? 0x000000 : 0x161b26, 1)
 
     const threeScene = new THREE.Scene()
     if (channel !== 'depth') {
@@ -383,32 +407,21 @@ export async function renderStageChannelToPngBytes(
       rim.position.set(-1400, 800, -1000)
       threeScene.add(rim)
     }
-    const group = new THREE.Group()
-    populateThreeStageGroup(group, scene, channel)
+    populateThreeStageGroup(group, scene, channel, null, world, projection)
     threeScene.add(group)
 
-    const frame = getCameraFrame(scene, cameraOverride, { width, height })
-    const camera = new THREE.PerspectiveCamera(frame.three.fov, frame.three.aspect, frame.three.near, frame.three.far)
-    applyThreeCameraSpec(camera, frame.three)
-
+    const camera = new THREE.PerspectiveCamera()
+    applyThreeCameraSpec(camera, projection.frame.three)
     renderer.render(threeScene, camera)
     ctx2d.drawImage(glCanvas, 0, 0, width, height)
-    if (channel === 'annotated') {
-      drawStage2DOverlay(ctx2d, scene, width, height, 'annotated', cameraOverride)
-    }
-    populateThreeStageGroup(group, { ...scene, entities: [] }, channel)
-    renderer.dispose()
-    renderedWebgl = true
   } catch {
-    renderedWebgl = false
+    draw(channel === 'depth' ? 'depth-fallback' : 'clay-fallback')
+  } finally {
+    disposeStageGroup(group)
+    renderer?.dispose()
+    renderer?.forceContextLoss()
   }
-
-  if (!renderedWebgl) {
-    drawStage2DOverlay(ctx2d, scene, width, height, channel === 'depth' ? 'depth-fallback' : 'clay-fallback', cameraOverride)
-    if (channel === 'annotated') {
-      drawStage2DOverlay(ctx2d, scene, width, height, 'annotated', cameraOverride)
-    }
-  }
+  if (channel === 'annotated') draw('annotated')
 
   return { bytes: await canvasToPngBytes(outCanvas), width, height }
 }

@@ -55,6 +55,8 @@ import {
   createStageCanvas,
   createStageFromLayoutCanvas,
   updateStageCanvasScene,
+  updateStageEntity,
+  addStageEntity,
   validatedCanvas,
 } from './stage3dNodes'
 import { clampDimension, samplingForBundle } from './defaults'
@@ -524,6 +526,7 @@ export function registerStudioCapabilities(
             expectedRevision,
             entityId,
             createKind,
+            box,
             label,
             caption,
             text: textBody,
@@ -548,12 +551,14 @@ export function registerStudioCapabilities(
                   label: label ?? `${createKind} ${scene.entities.length + 1}`,
                   caption: caption ?? (createKind === 'character' ? 'character standing' : 'scene object'),
                   ...(createKind === 'text' ? { text: textBody ?? '' } : {}),
-                  baseBox: [
-                    Math.round(scene.width * 0.32),
-                    Math.round(scene.height * 0.2),
-                    Math.round(scene.width * 0.68),
-                    Math.round(scene.height * 0.84),
-                  ],
+                  baseBox: box
+                    ? pixelsOf(box, stage)
+                    : [
+                        Math.round(scene.width * 0.32),
+                        Math.round(scene.height * 0.2),
+                        Math.round(scene.width * 0.68),
+                        Math.round(scene.height * 0.84),
+                      ],
                   body: { anchor: createKind === 'text' ? 'screen' : 'world', z: z ?? 1.4, thickness: 0.45, yaw: yaw ?? 0 },
                   ...(createKind === 'character'
                     ? { mannequin: normalizeMannequin({ enabled: true, type: 'Female', preset: posePreset ?? 'stand' }) }
@@ -561,43 +566,40 @@ export function registerStudioCapabilities(
                   visible: visible ?? true,
                   locked: false,
                 }
-                return { ...scene, entities: [...scene.entities, created] }
+                return addStageEntity(scene, created)
               }
-              const exists = scene.entities.some((e) => e.id === entityId)
-              if (!exists) throw new CapabilityFailure(`找不到 3D 舞台实体：${entityId}`)
-              return {
-                ...scene,
-                entities: scene.entities.map((entity) => {
-                  if (entity.id !== entityId) return entity
-                  let mannequin = entity.mannequin
-                  if (entity.kind === 'character') {
-                    if (posePreset) {
-                      mannequin = normalizeMannequin({ enabled: true, type: mannequin?.type ?? 'Female', preset: posePreset })
-                    }
-                    if (mirrorPose) {
-                      mannequin = mirrorMannequinPose(normalizeMannequin(mannequin))
-                    }
+              const target = scene.entities.find((e) => e.id === entityId)
+              if (!target) throw new CapabilityFailure('找不到 3D 舞台实体：' + entityId)
+              if (target.locked) throw new CapabilityFailure('实体已锁定：' + target.label)
+              return updateStageEntity(scene, entityId, (entity) => {
+                let mannequin = entity.mannequin
+                if (entity.kind === 'character') {
+                  if (posePreset) {
+                    mannequin = normalizeMannequin({ enabled: true, type: mannequin?.type ?? 'Female', preset: posePreset })
                   }
-                  return {
-                    ...entity,
-                    ...(label !== undefined ? { label } : {}),
-                    ...(caption !== undefined ? { caption } : {}),
-                    ...(textBody !== undefined ? { text: textBody } : {}),
-                    ...(visible !== undefined ? { visible } : {}),
-                    ...(mannequin ? { mannequin } : {}),
-                    ...(z !== undefined || yaw !== undefined
-                      ? {
-                          body: {
-                            ...entity.body,
-                            anchor: entity.body?.anchor ?? 'world',
-                            ...(z !== undefined ? { z } : {}),
-                            ...(yaw !== undefined ? { yaw } : {}),
-                          },
-                        }
-                      : {}),
+                  if (mirrorPose) {
+                    mannequin = mirrorMannequinPose(normalizeMannequin(mannequin))
                   }
-                }),
-              }
+                }
+                return {
+                  ...entity,
+                  ...(box ? { baseBox: pixelsOf(box, stage) } : {}),
+                  ...(label !== undefined ? { label } : {}),
+                  ...(caption !== undefined ? { caption } : {}),
+                  ...(textBody !== undefined ? { text: textBody } : {}),
+                  ...(visible !== undefined ? { visible } : {}),
+                  ...(mannequin ? { mannequin } : {}),
+                  ...(z !== undefined || yaw !== undefined
+                    ? {
+                        body: {
+                          ...entity.body,
+                          ...(z !== undefined ? { z } : {}),
+                          ...(yaw !== undefined ? { yaw } : {}),
+                        },
+                      }
+                    : {}),
+                }
+              })
             })
             project.updateCanvas(stage.id, () => next)
             return { id: next.id, revision: next.stage3d!.revision, entityId: affectedId }

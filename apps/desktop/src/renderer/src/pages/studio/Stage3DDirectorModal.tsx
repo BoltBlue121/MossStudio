@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { BookmarkPlus, Camera, FlipHorizontal2, ImagePlus, RotateCcw, X } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   CAMERA_LIMITS,
   CAMERA_PRESETS,
@@ -9,7 +9,9 @@ import {
   cameraFocalLengthMm,
   createDefaultStageScene,
   defaultCamera,
-  getCameraFrame,
+  normalizeEntityBody,
+  resolveStageWorldGeometry,
+  projectStage3D,
   mirrorMannequinPose,
   normalizeCamera,
   normalizeMannequin,
@@ -17,17 +19,26 @@ import {
   type StageCamera,
   type StageEntity,
 } from '@shared/stage3d'
+import { fitImageSize } from '@shared/imageGeometry'
 import type { ProjectCanvas } from '@shared/types'
 import { Button, FieldLabel, IconButton, Input, Pill, Segmented, Select, cn } from '../../components/ui'
 import { SliderField } from './InputControls'
-import { updateStageCanvasScene } from './stage3dNodes'
-import { applyThreeCameraSpec, drawStage2DOverlay, populateThreeStageGroup, type StageRenderChannel } from './stage3dRenderer'
+import { updateStageEntity, updateStageCanvasScene } from './stage3dNodes'
+import {
+  referenceLabels,
+  disposeStageGroup,
+  updateStageDepth,
+  applyThreeCameraSpec,
+  drawStage2DOverlay,
+  populateThreeStageGroup,
+  type StageRenderChannel,
+} from './stage3dRenderer'
 
 export interface Stage3DDirectorModalProps {
   canvas: ProjectCanvas
   onChange: (update: (canvas: ProjectCanvas) => ProjectCanvas) => void
-  onCaptureLayout: (options?: { shotId?: string; includeCameraHints?: boolean }) => void
-  onCaptureWithReference: (channel: StageRenderChannel, options?: { shotId?: string; includeCameraHints?: boolean }) => Promise<void>
+  onCaptureLayout: (options?: { camera?: StageCamera; includeCameraHints?: boolean }) => void
+  onCaptureWithReference: (channel: StageRenderChannel, camera: StageCamera) => Promise<void>
   onClose: () => void
 }
 
@@ -62,6 +73,11 @@ export function Stage3DDirectorModal({
   const liveSceneRef = useRef(liveScene)
   liveSceneRef.current = liveScene
 
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  const { entities, width, height, horizonY } = committedScene
+  const { width: outputWidth, height: outputHeight } = fitImageSize(width, height)
+  const world = useMemo(() => resolveStageWorldGeometry({ entities, width, height, horizonY }), [entities, width, height, horizonY])
+  const [viewport, setViewport] = useState({ pw: 1, ph: 1, dpr: 1 })
   const stageWrapRef = useRef<HTMLDivElement>(null)
   const glCanvasRef = useRef<HTMLCanvasElement>(null)
   const overlayCanvasRef = useRef<HTMLCanvasElement>(null)
@@ -69,9 +85,11 @@ export function Stage3DDirectorModal({
     renderer: THREE.WebGLRenderer
     scene: THREE.Scene
     camera: THREE.PerspectiveCamera
+    depth: THREE.ShaderMaterial | null
     group: THREE.Group
   } | null>(null)
   const dragRef = useRef<{
+    pointerId: number
     mode: 'orbit' | 'pan'
     startX: number
     startY: number
@@ -88,26 +106,23 @@ export function Stage3DDirectorModal({
     commitScene((cur) => ({ ...cur, camera: normalized }))
   }
 
-  // Esc closes the director overlay cleanly back to the board.
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        event.stopPropagation()
-        onClose()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown, true)
-    return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [onClose])
+  const cancelDrag = ({ pointerId }: React.PointerEvent): void => {
+    if (dragRef.current?.pointerId !== pointerId) return
+    dragRef.current = null
+    setDraftCamera(null)
+  }
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current!
+    dialog.showModal()
+    return () => dialog.close()
+  }, [])
 
   // Initialize Three.js renderer once while modal is mounted (gracefully degrades if WebGL unavailable).
   useEffect(() => {
     const glCanvas = glCanvasRef.current
     if (!glCanvas) return
-    let disposed = false
     try {
       const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true, preserveDrawingBuffer: true, alpha: false })
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
       const threeScene = new THREE.Scene()
       threeScene.add(new THREE.AmbientLight(0xffffff, 0.72))
       const key = new THREE.DirectionalLight(0xfff7ed, 0.95)
@@ -118,91 +133,94 @@ export function Stage3DDirectorModal({
       threeScene.add(rim)
       const group = new THREE.Group()
       threeScene.add(group)
-      const camera = new THREE.PerspectiveCamera(50, 1, 1, 50000)
-      threeRef.current = { renderer, scene: threeScene, camera, group }
+      const camera = new THREE.PerspectiveCamera()
+      threeRef.current = { renderer, scene: threeScene, camera, group, depth: null }
       setWebglReady(true)
     } catch {
       threeRef.current = null
       setWebglReady(false)
     }
     return () => {
-      if (disposed) return
-      disposed = true
       if (threeRef.current) {
-        populateThreeStageGroup(threeRef.current.group, { ...liveSceneRef.current, entities: [] }, 'clay')
+        disposeStageGroup(threeRef.current.group)
         threeRef.current.renderer.dispose()
         threeRef.current = null
       }
     }
   }, [])
 
-  // Render live Three.js viewport + aligned MOSS / OpenPose 2D overlay on any scene/camera/channel change.
   useEffect(() => {
-    const wrap = stageWrapRef.current
-    const overlay = overlayCanvasRef.current
-    if (!wrap || !overlay) return
-
-    const renderFrame = (): void => {
-      const rect = wrap.getBoundingClientRect()
-      const maxW = Math.max(240, rect.width - 32)
-      const maxH = Math.max(240, rect.height - 32)
-      const aspect = liveScene.width / liveScene.height
-      let viewW = maxW
-      let viewH = viewW / aspect
-      if (viewH > maxH) {
-        viewH = maxH
-        viewW = viewH * aspect
-      }
-      const pw = Math.max(64, Math.round(viewW))
-      const ph = Math.max(64, Math.round(viewH))
-
-      const glCanvas = glCanvasRef.current
-      if (glCanvas) {
-        glCanvas.style.width = `${pw}px`
-        glCanvas.style.height = `${ph}px`
-      }
-      overlay.width = pw
-      overlay.height = ph
-      overlay.style.width = `${pw}px`
-      overlay.style.height = `${ph}px`
-
-      const ctx2d = overlay.getContext('2d')
-      if (!ctx2d) return
-      ctx2d.clearRect(0, 0, pw, ph)
-
-      const three = threeRef.current
-      if (three && channel !== 'pose') {
-        three.renderer.setSize(pw, ph, false)
-        three.renderer.setClearColor(channel === 'depth' ? 0x050505 : 0x161b26, 1)
-        populateThreeStageGroup(three.group, liveScene, channel, selectedEntityId)
-        const frame = getCameraFrame(liveScene, undefined, { width: pw, height: ph })
-        applyThreeCameraSpec(three.camera, frame.three)
-        three.renderer.render(three.scene, three.camera)
-      } else if (channel === 'pose') {
-        drawStage2DOverlay(ctx2d, liveScene, pw, ph, 'pose')
-      } else {
-        drawStage2DOverlay(ctx2d, liveScene, pw, ph, channel === 'depth' ? 'depth-fallback' : 'clay-fallback')
-      }
-
-      if (showMossOverlay && channel !== 'pose') {
-        drawStage2DOverlay(ctx2d, liveScene, pw, ph, channel === 'annotated' ? 'annotated' : 'moss-boxes')
-      }
+    const wrap = stageWrapRef.current!
+    let query: MediaQueryList | undefined
+    const measure = (): void => {
+      const dpr = window.devicePixelRatio || 1
+      const scale = Math.min(Math.max(1, wrap.clientWidth - 32) / outputWidth, Math.max(1, wrap.clientHeight - 32) / outputHeight)
+      const pw = Math.max(1, Math.round(outputWidth * scale)),
+        ph = Math.max(1, Math.round(outputHeight * scale))
+      setViewport((prev) => (prev.pw === pw && prev.ph === ph && prev.dpr === dpr ? prev : { pw, ph, dpr }))
+      query?.removeEventListener('change', measure)
+      query = window.matchMedia(`(resolution: ${dpr}dppx)`)
+      query.addEventListener('change', measure)
     }
-
-    renderFrame()
-    const observer = new ResizeObserver(renderFrame)
+    const observer = new ResizeObserver(measure)
     observer.observe(wrap)
-    return () => observer.disconnect()
-  }, [liveScene, channel, showMossOverlay, selectedEntityId, webglReady])
+    measure()
+    return () => {
+      observer.disconnect()
+      query?.removeEventListener('change', measure)
+    }
+  }, [outputWidth, outputHeight])
+
+  useEffect(() => {
+    const { pw, ph, dpr } = viewport
+    const overlay = overlayCanvasRef.current!
+    for (const canvas of [glCanvasRef.current!, overlay]) {
+      canvas.style.width = pw + 'px'
+      canvas.style.height = ph + 'px'
+    }
+    overlay.width = Math.floor(pw * dpr)
+    overlay.height = Math.floor(ph * dpr)
+    overlay.getContext('2d')?.setTransform(dpr, 0, 0, dpr, 0, 0)
+    threeRef.current?.renderer.setDrawingBufferSize(pw, ph, dpr)
+  }, [viewport])
+
+  useEffect(() => {
+    const three = threeRef.current
+    if (!three) return
+    if (channel === 'pose') {
+      disposeStageGroup(three.group)
+      three.depth = null
+      return
+    }
+    three.depth = populateThreeStageGroup(three.group, liveSceneRef.current, channel, selectedEntityId, world)
+    three.renderer.setClearColor(channel === 'depth' ? 0x000000 : 0x161b26, 1)
+  }, [world, channel, selectedEntityId])
+
+  useEffect(() => {
+    const { pw, ph } = viewport
+    const ctx = overlayCanvasRef.current!.getContext('2d')
+    if (!ctx) return
+    ctx.clearRect(0, 0, pw, ph)
+    const three = threeRef.current
+    const projection = projectStage3D(liveScene, { width: pw, height: ph }, undefined, world)
+    const draw = (mode: Parameters<typeof drawStage2DOverlay>[4]): void =>
+      drawStage2DOverlay(ctx, liveScene, pw, ph, mode, undefined, world, projection)
+    if (channel === 'pose') return draw('pose')
+    if (three) {
+      applyThreeCameraSpec(three.camera, projection.frame.three)
+      if (three.depth) updateStageDepth(three.depth, world, projection)
+      three.renderer.render(three.scene, three.camera)
+    } else draw(channel === 'depth' ? 'depth-fallback' : 'clay-fallback')
+    if (channel === 'annotated' || showMossOverlay) draw(channel === 'annotated' ? 'annotated' : 'moss-boxes')
+  }, [world, liveScene, viewport, channel, showMossOverlay, selectedEntityId])
 
   const activeEntity = liveScene.entities.find((e) => e.id === selectedEntityId) ?? liveScene.entities[0] ?? null
+  const body = activeEntity ? normalizeEntityBody(activeEntity, liveScene) : null
+  const spatialDisabled = activeEntity?.locked || body?.anchor !== 'world'
   const focalMm = Math.round(cameraFocalLengthMm(liveScene.camera.fov))
 
   const updateEntity = (id: string, updater: (entity: StageEntity) => StageEntity): void => {
-    commitScene((cur) => ({
-      ...cur,
-      entities: cur.entities.map((entity) => (entity.id === id ? updater(entity) : entity)),
-    }))
+    commitScene((cur) => updateStageEntity(cur, id, updater))
   }
 
   const shotsFull = committedScene.shots.length >= MAX_STAGE_SHOTS
@@ -228,35 +246,39 @@ export function Stage3DDirectorModal({
     if (exporting) return
     setExporting(true)
     try {
-      const exportChannel: StageRenderChannel = channel === 'annotated' ? 'clay' : channel
-      await onCaptureWithReference(exportChannel, { includeCameraHints: true })
+      await onCaptureWithReference(channel, liveSceneRef.current.camera)
     } finally {
       setExporting(false)
     }
   }
 
   return (
-    <div
-      role="dialog"
+    <dialog
+      ref={dialogRef}
+      onCancel={(event) => {
+        event.preventDefault()
+        onClose()
+      }}
+      onKeyDown={(event) => event.stopPropagation()}
       aria-modal="true"
       aria-label={`3D 导演舞台：${canvas.title}`}
       data-stage3d-modal
-      className="fixed inset-0 z-50 flex flex-col bg-bg/95 backdrop-blur-sm"
+      className="fixed inset-0 m-0 h-full max-h-none w-full max-w-none flex-col bg-well p-0 text-ink open:flex"
       onWheel={(event) => event.stopPropagation()}
       onPointerDown={(event) => event.stopPropagation()}
       onContextMenu={(event) => event.preventDefault()}
     >
       {/* Top director toolbar */}
-      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-line bg-surface px-4 py-2.5">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 bg-surface px-4 py-2.5">
         <div className="flex items-center gap-2.5">
-          <span className="text-control font-semibold text-ink">{canvas.title} · 3D 导演舞台</span>
+          <span className="max-w-64 truncate text-control font-semibold text-ink">{canvas.title} · 3D 导演舞台</span>
           <Pill tone="accent">
-            {liveScene.width}×{liveScene.height} · {focalMm}mm · {Math.round(liveScene.camera.orbit)}°/{Math.round(liveScene.camera.pitch)}°
+            {outputWidth}×{outputHeight} · {focalMm}mm · {Math.round(liveScene.camera.orbit)}°/{Math.round(liveScene.camera.pitch)}°
           </Pill>
           {!webglReady ? <Pill tone="warn">2D 数学预览模式</Pill> : null}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Segmented<StageRenderChannel>
             label="渲染视图通道"
             value={channel}
@@ -272,7 +294,8 @@ export function Stage3DDirectorModal({
           <label className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-well px-2.5 py-1 text-caption text-ink">
             <input
               type="checkbox"
-              checked={showMossOverlay}
+              checked={channel === 'annotated' || (channel !== 'pose' && showMossOverlay)}
+              disabled={channel === 'annotated' || channel === 'pose'}
               onChange={(event) => setShowMossOverlay(event.target.checked)}
               className="accent-accent"
             />
@@ -291,14 +314,19 @@ export function Stage3DDirectorModal({
             复位
           </Button>
 
-          <Button size="sm" tone="secondary" data-stage3d-modal-capture onClick={() => onCaptureLayout({ includeCameraHints: true })}>
+          <Button
+            size="sm"
+            tone="secondary"
+            data-stage3d-modal-capture
+            onClick={() => onCaptureLayout({ camera: liveSceneRef.current.camera, includeCameraHints: true })}
+          >
             <Camera className="size-3.5" strokeWidth={1.7} />
             切出画面
           </Button>
 
           <Button size="sm" tone="primary" disabled={exporting} data-stage3d-modal-capture-ref onClick={() => void handleCaptureWithRef()}>
             <ImagePlus className="size-3.5" strokeWidth={1.7} />
-            {exporting ? '渲染导出中…' : '切出画面 + 参考图'}
+            {exporting ? '渲染导出中…' : '切出画面 + ' + referenceLabels[channel]}
           </Button>
 
           <IconButton label="关闭 3D 导演舞台" data-stage3d-modal-close onClick={onClose}>
@@ -312,12 +340,14 @@ export function Stage3DDirectorModal({
         <div
           ref={stageWrapRef}
           data-stage3d-viewport
-          className="relative flex min-h-0 flex-1 cursor-grab items-center justify-center overflow-hidden bg-[#0e121a] active:cursor-grabbing"
+          className="relative flex min-h-0 flex-1 cursor-grab items-center justify-center overflow-hidden bg-well touch-none active:cursor-grabbing"
           onPointerDown={(event) => {
+            if (dragRef.current || (event.button !== 0 && event.button !== 2)) return
             event.currentTarget.setPointerCapture(event.pointerId)
             const mode = event.button === 2 || event.shiftKey ? 'pan' : 'orbit'
             const baseCam = liveSceneRef.current.camera
             dragRef.current = {
+              pointerId: event.pointerId,
               mode,
               startX: event.clientX,
               startY: event.clientY,
@@ -325,9 +355,11 @@ export function Stage3DDirectorModal({
               latestCam: baseCam,
             }
           }}
+          onPointerCancel={cancelDrag}
+          onLostPointerCapture={cancelDrag}
           onPointerMove={(event) => {
             const drag = dragRef.current
-            if (!drag) return
+            if (!drag || drag.pointerId !== event.pointerId) return
             const dx = event.clientX - drag.startX
             const dy = event.clientY - drag.startY
             const next =
@@ -349,13 +381,20 @@ export function Stage3DDirectorModal({
           }}
           onPointerUp={(event) => {
             const drag = dragRef.current
-            if (!drag) return
+            if (!drag || drag.pointerId !== event.pointerId) return
             dragRef.current = null
             if (event.currentTarget.hasPointerCapture(event.pointerId)) {
               event.currentTarget.releasePointerCapture(event.pointerId)
             }
             setDraftCamera(null)
-            commitCamera(drag.latestCam)
+            const { startCam, latestCam } = drag
+            if (
+              startCam.orbit !== latestCam.orbit ||
+              startCam.pitch !== latestCam.pitch ||
+              startCam.pan_x !== latestCam.pan_x ||
+              startCam.pan_y !== latestCam.pan_y
+            )
+              commitCamera(latestCam)
           }}
           onWheel={(event) => {
             event.preventDefault()
@@ -370,7 +409,7 @@ export function Stage3DDirectorModal({
             )
           }}
         >
-          <div className="relative overflow-hidden rounded-lg border border-white/10 shadow-2xl">
+          <div className="relative overflow-hidden rounded-lg shadow-2xl">
             <canvas ref={glCanvasRef} className={cn('block', (!webglReady || channel === 'pose') && 'hidden')} />
             <canvas
               ref={overlayCanvasRef}
@@ -384,7 +423,7 @@ export function Stage3DDirectorModal({
         </div>
 
         {/* Right director sidebar */}
-        <aside className="flex w-[300px] shrink-0 flex-col gap-3 overflow-y-auto border-l border-line bg-surface p-3 studio-scroll">
+        <aside className="flex w-[300px] shrink-0 flex-col gap-3 overflow-y-auto bg-surface p-3 studio-scroll">
           <section className="flex flex-col gap-2 rounded-xl bg-well p-2.5">
             <span className="text-caption font-medium text-ink">13 种导演机位预设</span>
             <div className="flex flex-wrap gap-1">
@@ -491,6 +530,7 @@ export function Stage3DDirectorModal({
                   <div className="flex items-center justify-between">
                     <FieldLabel htmlFor="modal-pose-select">姿态预设</FieldLabel>
                     <Button
+                      disabled={spatialDisabled}
                       size="xs"
                       tone="ghost"
                       onClick={() =>
@@ -505,6 +545,7 @@ export function Stage3DDirectorModal({
                     </Button>
                   </div>
                   <Select
+                    disabled={spatialDisabled}
                     id="modal-pose-select"
                     aria-label="导演台姿态预设"
                     value={activeEntity.mannequin?.preset ?? 'stand'}
@@ -526,26 +567,28 @@ export function Stage3DDirectorModal({
               ) : null}
               <SliderField
                 label="景深 (Z)"
-                value={activeEntity.body?.z ?? 1.2}
-                min={0.4}
-                max={6}
-                step={0.1}
-                format={(v) => v.toFixed(1)}
-                onChange={(z) => updateEntity(activeEntity.id, (cur) => ({ ...cur, body: { ...cur.body, anchor: 'world', z } }))}
+                disabled={spatialDisabled}
+                value={body?.z ?? 1.2}
+                min={0.15}
+                max={12}
+                step={0.05}
+                format={(v) => v.toFixed(2)}
+                onChange={(z) => updateEntity(activeEntity.id, (cur) => ({ ...cur, body: { ...cur.body, z } }))}
               />
               <SliderField
                 label="自身朝向 (Yaw)"
-                value={activeEntity.body?.yaw ?? 0}
+                disabled={spatialDisabled}
+                value={body?.yaw ?? 0}
                 min={-180}
                 max={180}
                 step={5}
                 format={(v) => `${Math.round(v)}°`}
-                onChange={(yaw) => updateEntity(activeEntity.id, (cur) => ({ ...cur, body: { ...cur.body, anchor: 'world', yaw } }))}
+                onChange={(yaw) => updateEntity(activeEntity.id, (cur) => ({ ...cur, body: { ...cur.body, yaw } }))}
               />
             </section>
           ) : null}
         </aside>
       </div>
-    </div>
+    </dialog>
   )
 }

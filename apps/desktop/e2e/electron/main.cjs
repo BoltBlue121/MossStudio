@@ -58,10 +58,16 @@ app.whenReady().then(() => {
     height: 1000,
     useContentSize: true,
     frame: false,
-    // capturePage fails for hidden windows under xvfb, so the window is always shown.
-    show: true,
+    // Linux uses xvfb; Windows needs offscreen rendering for screenshots without a visible window.
+    show: process.platform !== 'win32',
     backgroundColor: '#1c1c1e',
-    webPreferences: { sandbox: false, contextIsolation: true, backgroundThrottling: false, spellcheck: false },
+    webPreferences: {
+      offscreen: process.platform === 'win32',
+      sandbox: false,
+      contextIsolation: true,
+      backgroundThrottling: false,
+      spellcheck: false,
+    },
   })
   void win.loadURL(`${pathToFileURL(join(appDir, 'index.html')).href}?scenario=ready#/studio`)
 })
