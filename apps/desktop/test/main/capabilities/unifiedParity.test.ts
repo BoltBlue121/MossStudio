@@ -6,11 +6,17 @@ import {
   createBuiltinMainDispatcher,
   dispatchRegistryLeaf,
   enforcePermissionAndApproval,
+  executeMemoryOperation,
+  executeSettingsOperation,
+  executeSkillOperation,
+  executeWorkspaceOperation,
   resolveMemoryScope,
   stripRoutingDiscriminator,
   type UnifiedExecutionContext,
 } from '@main/capabilities'
-import { updateSettings } from '@main/services/settings'
+import { appendMemoryLesson, getMemoryOverview, getMemoryRevisionKey, saveMemoryProfile } from '@main/mossBot/memoryStore'
+import { saveMossBotSkill } from '@main/mossBot/skillStore'
+import { getSettings, updateSettings } from '@main/services/settings'
 import { useTempDataRoot } from '../../helpers/tempDir'
 
 useTempDataRoot()
@@ -223,5 +229,95 @@ describe('PR6: ExternalSessionRegistry & unified execution core boundaries', () 
     expect(regionEditSchema.properties).toHaveProperty('op')
     expect(regionEditSchema.properties).toHaveProperty('bbox')
     expect(regionEditSchema.properties).toHaveProperty('layerId')
+  })
+
+  it('enforces read-only hit gating, mandatory CAS, createOnly skill drafts, workspace remove approvals, and validated settings patches', async () => {
+    const dispatcher = createBuiltinMainDispatcher()
+    const baseCtx: UnifiedExecutionContext = {
+      source: 'external-agent',
+      permissionMode: 'auto',
+      delivery: 'lazy',
+      allowedOriginalIds: allCatalogLeafIds(),
+      allowedMemoryScopes: ['project', 'global'],
+      boundProjectId: 'proj-native-1',
+      memoryWriteAllowed: false,
+      requestApproval: async () => true,
+    }
+
+    // 1. P0-11: Read-only memory grant never persists lesson hitCount on recall.
+    const { lesson } = await appendMemoryLesson({ summary: '赛璐璐平涂控光原则', scope: 'project', projectId: 'proj-native-1' })
+    const recallOp = UNIFIED_TOOL_BY_ID.get('memory.read')!.operations.find((o) => o.op === 'recall')!
+    const recallRes = await executeMemoryOperation(recallOp, { query: '赛璐璐平涂' }, baseCtx)
+    expect(recallRes.ok).toBe(true)
+    await new Promise((r) => setTimeout(r, 30))
+    const afterRecall = getMemoryOverview('proj-native-1').projectLessons?.find((l) => l.id === lesson.id)
+    expect(afterRecall?.hitCount ?? 0).toBe(0)
+
+    // 2. P0-12: Maintenance memory edits require non-empty content (or explicit clear: true) and matching expectedRevision.
+    await saveMemoryProfile('保留的原始画像')
+    const writeCtx: UnifiedExecutionContext = { ...baseCtx, memoryWriteAllowed: true }
+    const editProfileOp = UNIFIED_TOOL_BY_ID.get('memory.edit')!.operations.find((o) => o.originalId === 'moss_bot_memory_update_profile')!
+    const missingContent = await executeMemoryOperation(
+      editProfileOp,
+      { scope: 'global', expectedRevision: getMemoryRevisionKey() },
+      writeCtx,
+    )
+    expect(missingContent.ok).toBe(false)
+    expect(missingContent.error?.code).toBe('E_INVALID_ARGS')
+    expect(getMemoryOverview().profile).toBe('保留的原始画像')
+
+    const missingRev = await executeMemoryOperation(editProfileOp, { scope: 'global', text: '新画像' }, writeCtx)
+    expect(missingRev.ok).toBe(false)
+    expect(missingRev.error?.code).toBe('E_MEMORY_CONFLICT')
+
+    // 3. P0-13: skill.draft uses createOnly and refuses to overwrite an existing enabled custom skill.
+    const existing = await saveMossBotSkill(
+      { name: '已有自定义规范', description: 'enabled', content: '# original', enabled: true },
+      dispatcher,
+    )
+    const draftSaveOp = UNIFIED_TOOL_BY_ID.get('skill.draft')!.operations.find((o) => o.op === 'save')!
+    const overwriteAttempt = await executeSkillOperation(
+      dispatcher,
+      draftSaveOp,
+      { slug: existing.skill.slug, name: '已有自定义规范', content: '# hijacked' },
+      writeCtx,
+    )
+    expect(overwriteAttempt.ok).toBe(false)
+    expect(overwriteAttempt.error?.code).toBe('E_ALREADY_EXISTS')
+
+    // 4. P0-04: workspace.remove independently enforces approval even in auto mode.
+    const deleteStickyOp = UNIFIED_TOOL_BY_ID.get('workspace.remove')!.operations.find((o) => o.originalId === 'moss_bot_sticky_delete')!
+    const removeDenied = await executeWorkspaceOperation(
+      deleteStickyOp,
+      { cardId: 'card-1' },
+      { ...writeCtx, requestApproval: async () => false },
+    )
+    expect(removeDenied.ok).toBe(false)
+    expect(removeDenied.error?.code).toBe('E_APPROVAL_DENIED')
+
+    // 5. P0-14: settings.edit validates through schemas.settingsUpdate, blocks secret keys, and invokes applySettingsPatch.
+    const settingsEditOp = UNIFIED_TOOL_BY_ID.get('settings.edit')!.operations[0]!
+    const badKey = await executeSettingsOperation(settingsEditOp, { patch: { hfToken: 'secret' } }, writeCtx)
+    expect(badKey.ok).toBe(false)
+    expect(badKey.error?.code).toBe('E_POLICY_DENIED')
+
+    const badValue = await executeSettingsOperation(settingsEditOp, { patch: { theme: 'neon-invalid' } }, writeCtx)
+    expect(badValue.ok).toBe(false)
+    expect(badValue.error?.code).toBe('E_INVALID_ARGS')
+
+    const appliedPatches: Array<Record<string, unknown>> = []
+    const okPatch = await executeSettingsOperation(
+      settingsEditOp,
+      { patch: { theme: 'dark' } },
+      {
+        ...writeCtx,
+        applySettingsPatch: (patch) => {
+          appliedPatches.push(patch as Record<string, unknown>)
+          return { ...getSettings(), ...patch }
+        },
+      },
+    )
+    expect(okPatch.ok).toBe(true)
+    expect(appliedPatches).toEqual([{ theme: 'dark' }])
   })
 })

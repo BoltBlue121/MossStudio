@@ -315,7 +315,7 @@ export function buildSkillDirectoryPrompt(dispatcher?: MainCapabilityDispatcher 
 }
 
 export function saveMossBotSkill(
-  input: { slug?: string; name: string; description: string; content: string; enabled?: boolean },
+  input: { slug?: string; name: string; description: string; content: string; enabled?: boolean; createOnly?: boolean },
   dispatcher?: MainCapabilityDispatcher | null,
 ): Promise<{ skill: MossBotSkill; skills: MossBotSkill[] }> {
   return withSkillLock(async () => {
@@ -323,6 +323,9 @@ export function saveMossBotSkill(
     const slug = slugifySkill(input.name, input.slug)
     if (BUILTIN_SLUGS.has(slug)) throw codedError('E_SKILL_BUILTIN', '内置技能不能直接覆盖，请另建新技能')
     const existingIdx = index.custom.findIndex((item) => item.slug === slug)
+    if (input.createOnly && existingIdx >= 0) {
+      throw codedError('E_ALREADY_EXISTS', `自定义技能「${slug}」已存在，请改用 skill.manage 走确认修改`)
+    }
     if (existingIdx < 0 && index.custom.length >= MAX_CUSTOM_SKILLS) {
       throw codedError('E_SKILL_LIMIT', `自定义技能最多保留 ${MAX_CUSTOM_SKILLS} 个`)
     }

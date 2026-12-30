@@ -450,7 +450,7 @@ export function deleteBoard(boardId: string): Promise<{ activeBoardId: string; b
 export function upsertStickyCard(
   patch: Partial<MossBotStickyCard>,
   boardId?: string,
-  options?: { onlyIfExists?: boolean; avoidCollisions?: boolean },
+  options?: { onlyIfExists?: boolean; avoidCollisions?: boolean; source?: 'moss-bot' | 'external-agent' | 'assistant' | 'ipc' | 'system' },
 ): Promise<{ card: MossBotStickyCard | null; board: MossBotBoard; boards: MossBotBoardSummary[] }> {
   return withBoardLock(async () => {
     const index = readIndexStrict()
@@ -458,7 +458,7 @@ export function upsertStickyCard(
     const targetId = boardId ?? index.activeBoardId
     const board = loadBoardStrict(targetId)
     const now = new Date().toISOString()
-    const verifiedImagePath = patch.imagePath ? await agentPicturePath(patch.imagePath, 'moss-bot') : undefined
+    const verifiedImagePath = patch.imagePath ? await agentPicturePath(patch.imagePath, options?.source ?? 'moss-bot') : undefined
     const existing = patch.id ? board.cards.find((item) => item.id === patch.id) : undefined
 
     if (!existing && options?.onlyIfExists) {
