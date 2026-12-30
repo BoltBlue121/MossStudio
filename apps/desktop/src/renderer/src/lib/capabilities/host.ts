@@ -38,7 +38,7 @@ export interface PackRegistrationOptions {
   /** Live selection probe for actions that need an editable card. */
   checkState?: () => HostSelectionState
   /** What the selected card still lacks, reported after a change. */
-  readProblems?: () => string[]
+  readProblems?: (args: Record<string, unknown>) => string[]
 }
 
 /** A capability refusing to run for a reason the caller can act on. */
@@ -111,10 +111,10 @@ function precheck(descriptor: ActionDescriptor, checkState?: () => HostSelection
   return null
 }
 
-function problemsOf(readProblems?: () => string[]): string[] {
+function problemsOf(args: Record<string, unknown>, readProblems?: (args: Record<string, unknown>) => string[]): string[] {
   if (!readProblems) return []
   try {
-    return readProblems()
+    return readProblems(args)
   } catch {
     return []
   }
@@ -180,7 +180,7 @@ export function createRendererCapabilityHost(registry: CapabilityRegistry = BUIL
       const data = await entry.handler(args, context)
       if (descriptor.effects.includes('interact')) return ok(data, { summary })
       if (!mutating) return ok(data)
-      return ok(data, { summary, problems: problemsOf(entry.options.readProblems) })
+      return ok(data, { summary, problems: problemsOf(args, entry.options.readProblems) })
     } catch (error) {
       if (error instanceof CapabilityFailure) return fail(error.message, error.fix)
       return fail(error instanceof Error ? error.message : String(error))

@@ -934,7 +934,13 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
     const list = project.canvasesRef.current
     const source = list.find((canvas) => canvas.id === layoutId)
     if (!source || source.kind !== 'layout') return
-    const stage = createStageFromLayoutCanvas(source, list, { extraOccupied: stickyBoundsRef.current })
+    let stage: ProjectCanvas
+    try {
+      stage = createStageFromLayoutCanvas(source, list, { extraOccupied: stickyBoundsRef.current })
+    } catch (error) {
+      toast.push(error instanceof Error ? error.message : String(error), 'error')
+      return
+    }
     project.setCanvases((previous) => [...previous, stage])
     project.select(stage.id)
     requestAnimationFrame(() => board.current?.reveal(stage.id))
@@ -1168,11 +1174,11 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
     remoteHosts: hosts,
     refreshRemoteHosts,
     selectRemoteHost,
-    problems: () => {
+    problems: (canvasId) => {
       const { project: p } = live.current
-      const canvas = p.canvasesRef.current.find((item) => item.id === p.selectedRef.current)
-      if (!canvas) return []
-      const compiled = compileCanvasPrompt(canvas)
+      const canvas = p.canvasesRef.current.find((item) => item.id === (canvasId ?? p.selectedRef.current))
+      if (canvas?.kind !== 'layout') return []
+      const compiled = compileCanvasPrompt(generationCanvas(canvas, p.canvasesRef.current))
       return compiled.ok ? [] : compiled.errors
     },
   }
@@ -1372,8 +1378,8 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
       },
       problems: () => {
         const canvas = current()
-        if (!canvas) return []
-        const compiled = compileCanvasPrompt(canvas)
+        if (canvas?.kind !== 'layout') return []
+        const compiled = compileCanvasPrompt(generationCanvas(canvas, live.current.project.canvasesRef.current))
         return compiled.ok ? [] : compiled.errors
       },
       isLoaded: () => live.current.project.loaded,
@@ -1694,6 +1700,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
               regions={
                 <InspectorPanel
                   canvas={selected}
+                  effectiveCaption={generating ? canvasDescription(generating) : undefined}
                   selectedRegionId={selectedRegionId}
                   onSelectRegion={setSelectedRegionId}
                   onChangeLayers={(update) => {

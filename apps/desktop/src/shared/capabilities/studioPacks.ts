@@ -34,6 +34,8 @@ const adapterSchema = z.strictObject({
   strength: z.number().min(ADAPTER_STRENGTH_MIN).max(ADAPTER_STRENGTH_MAX).describe('LoRA weight, 0-2 (default 1).'),
 })
 
+const fixChoiceError = '请仅指定一个 fixId，或明确传入 fixAll: true'
+
 export const STUDIO_ACTION_SCHEMAS = {
   // ---- studio.board.read ----
   'studio.board.read_context': TOOL_SCHEMAS.studio_read_context,
@@ -95,17 +97,22 @@ export const STUDIO_ACTION_SCHEMAS = {
       .optional()
       .describe('Specific canvas ids to arrange neatly; omit to arrange every visible board card.'),
   }),
-  'studio.board.apply_fix': z.strictObject({
-    canvasId: optionalCanvasId,
-    fixId: z
-      .string()
-      .trim()
-      .min(1)
-      .max(160)
-      .optional()
-      .describe('Specific lint issue id returned by board.inspect(op="lint"). Omit with fixAll=true to apply every safe fix.'),
-    fixAll: z.boolean().optional().describe('Apply all safe automatic layout fixes in one undoable step (locked regions are preserved).'),
-  }),
+  'studio.board.apply_fix': z
+    .strictObject({
+      canvasId: optionalCanvasId,
+      fixId: z
+        .string()
+        .trim()
+        .min(1)
+        .max(160)
+        .optional()
+        .describe('Specific lint issue id returned by board.inspect(op="lint"). Omit with fixAll=true to apply every safe fix.'),
+      fixAll: z
+        .literal(true, { error: fixChoiceError })
+        .optional()
+        .describe('Only true, mutually exclusive with fixId. Fix geometry only; preserve text, kinds and locks.'),
+    })
+    .refine(({ fixId, fixAll }) => (fixId !== undefined) !== (fixAll === true), fixChoiceError),
   'studio.stage3d.create': z.strictObject({
     title: z.string().trim().min(1).max(60).optional().describe('Optional title for the new 3D stage card.'),
     prompt: z.string().trim().max(4000).optional().describe('Optional overall scene description inherited by captured layouts.'),
@@ -680,7 +687,11 @@ export const STUDIO_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
         policyFloor: 'auto',
         requires: [],
         headless: 'requires-ui',
-        summarize: (args) => (text(args.fixId) ? `修复构图项 ${short(text(args.fixId), 20)}` : '一键修复全部构图问题'),
+        summarize: (args) => {
+          const choice = STUDIO_ACTION_SCHEMAS['studio.board.apply_fix'].safeParse(args)
+          if (!choice.success) return fixChoiceError
+          return choice.data.fixId !== undefined ? `修复构图项 ${short(choice.data.fixId, 20)}` : '修复全部安全的构图尺寸和位置问题'
+        },
       },
       {
         id: 'studio.stage3d.create',

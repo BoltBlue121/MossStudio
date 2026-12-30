@@ -171,7 +171,7 @@ export const jobInputsSchema = z
     }
   })
 
-const projectCanvasSchema = z.object({
+const canvasFields = z.object({
   id: z.string().min(1).max(120),
   kind: z.enum(['layout', 'result', 'image', 'style', 'stage3d']),
   stage3d: stage3DSceneSchema.optional(),
@@ -304,6 +304,15 @@ const projectCanvasSchema = z.object({
     .max(16)
     .optional(),
   seedLocked: z.boolean().optional(),
+})
+
+export const projectCanvasSchema = canvasFields.superRefine((canvas, ctx) => {
+  if (canvas.kind !== 'stage3d') return
+  if (!canvas.stage3d) {
+    ctx.addIssue({ code: 'custom', path: ['stage3d'], message: '3D 场景数据缺失' })
+  } else if (canvas.width !== canvas.stage3d.width || canvas.height !== canvas.stage3d.height) {
+    ctx.addIssue({ code: 'custom', path: ['stage3d'], message: '3D 场景尺寸与画面不一致' })
+  }
 })
 
 const hostSaveSchema = z.object({

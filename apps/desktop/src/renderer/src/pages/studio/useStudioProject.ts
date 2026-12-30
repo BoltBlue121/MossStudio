@@ -4,6 +4,7 @@ import type { JobRecord, ProjectCanvas, ProjectDocument, ProjectSummary } from '
 import { call } from '../../lib/api'
 import { electronStudioClient, type StudioClient } from '../../lib/studioClient'
 import type { Rect } from './boardLayout'
+import { validatedCanvas } from './stage3dNodes'
 import { applyJobs, copyAsLayout, createLayoutCanvas, migrateCanvases, removeCanvasFrom, settingsFrom } from './canvases'
 import {
   applyStep,
@@ -495,6 +496,8 @@ export function useStudioProject(options: {
           return false
         }
         const list = Array.isArray(doc.canvases) ? migrateCanvases(doc.canvases) : []
+        // Reject damaged stages before replacing the open project or starting autosave.
+        for (const canvas of list) if (canvas.kind === 'stage3d') validatedCanvas(canvas)
         if (list.length === 0) {
           const first = createLayoutCanvas([], settingsFrom(null))
           adopt({ ...doc, canvases: [first], selectedCanvasId: first.id }, false)

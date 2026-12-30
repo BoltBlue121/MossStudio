@@ -269,6 +269,10 @@ describe('shared/stage3d projection, Three.js parity, and capture', () => {
     expect(promoted.entities[2]!.body?.anchor).toBe('screen')
 
     const captured = captureStageToLayout(promoted, { stageId: 'stage-promoted' })
+    const longIdCapture = captureStageToLayout(promoted, { stageId: 's'.repeat(120) })
+    expect(longIdCapture.layers.every((l) => l.id.length <= 120)).toBe(true)
+    expect(new Set(longIdCapture.layers.map((l) => l.id)).size).toBe(longIdCapture.layers.length)
+    expect(() => createStageFromLayout({ width: 1025, height: 1024, layers: [] })).toThrow(/16 的倍数/)
     expect(stageCaptureOriginSchema.safeParse(captured.capturedFrom).success).toBe(true)
   })
 

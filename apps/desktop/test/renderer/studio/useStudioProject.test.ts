@@ -109,6 +109,16 @@ afterEach(() => {
 })
 
 describe('useStudioProject', () => {
+  it('keeps the current document open when a saved stage is missing its scene', async () => {
+    const fake = fakeClient([doc('a'), doc('broken', { canvases: [canvas({ kind: 'stage3d', title: '失效场景' })] })])
+    const { get, errors } = await mount(fake.client)
+    await act(async () => {
+      expect(await get().openProject('broken')).toBe(false)
+    })
+    expect(get().projectId).toBe('a')
+    expect(errors.join('')).toContain('失效场景')
+    expect(fake.control.sent).toEqual([])
+  })
   it('opens the most recent project and migrates old seeds', async () => {
     const old = doc('a', { canvases: [canvas({ id: 'kept', seed: 1234 }), canvas({ id: 'default', seed: 42 })] })
     const { client } = fakeClient([old])

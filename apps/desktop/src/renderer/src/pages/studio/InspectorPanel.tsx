@@ -12,12 +12,14 @@ const KINDS = Object.keys(KIND_LABEL) as ProjectLayerKind[]
 /** The selected layer and layer list for the selected canvas. */
 export function InspectorPanel({
   canvas,
+  effectiveCaption,
   selectedRegionId,
   onSelectRegion,
   onChangeLayers,
   onChangeCanvas,
 }: {
   canvas: ProjectCanvas | null
+  effectiveCaption?: string
   selectedRegionId: string | null
   onSelectRegion: (id: string | null) => void
   onChangeLayers: (update: (layers: ProjectLayer[]) => ProjectLayer[]) => void
@@ -82,7 +84,13 @@ export function InspectorPanel({
 
   return (
     <div className="flex min-w-0 flex-col gap-5">
-      <LayoutLintBar canvas={canvas} onSelectRegion={onSelectRegion} onApplyCanvas={applyCanvasUpdate} />
+      <LayoutLintBar
+        key={canvas.id}
+        canvas={canvas}
+        effectiveCaption={effectiveCaption}
+        onSelectRegion={onSelectRegion}
+        onApplyCanvas={applyCanvasUpdate}
+      />
 
       <div data-layer-actions className="flex flex-wrap gap-2">
         <Button size="xs" onClick={createLayer}>

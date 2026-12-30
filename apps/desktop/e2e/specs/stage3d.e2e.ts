@@ -25,6 +25,9 @@ describe('real Electron E2E: Stage3D board card, expandable Three.js director st
     const panel = page.locator('[data-stage3d-panel]')
     await panel.waitFor()
     await panel.locator('[data-stage3d-add-object]').click()
+    expect(await panel.getByLabel('实体名称').getAttribute('maxlength')).toBe('120')
+    expect(await panel.getByLabel('实体描述（切出后作为区域描述）').getAttribute('maxlength')).toBe('4000')
+    expect(await panel.getByLabel('新机位书签名称').getAttribute('maxlength')).toBe('120')
     await panel.getByLabel('新机位书签名称').fill('测试机位')
     await panel.locator('[data-stage3d-save-shot]').click()
     await expect.poll(() => panel.locator('[data-stage3d-shot]').count()).toBe(1)
@@ -38,6 +41,7 @@ describe('real Electron E2E: Stage3D board card, expandable Three.js director st
     await panel.locator('[data-stage3d-open-modal]').click()
     const modal = page.locator('[data-stage3d-modal]')
     await modal.waitFor()
+    expect(await modal.getByLabel('书签名称', { exact: true }).getAttribute('maxlength')).toBe('120')
 
     // Switch render channels (Depth -> Pose -> Clay) without errors
     await modal.getByRole('button', { name: '深度 Depth' }).click()
@@ -58,8 +62,8 @@ describe('real Electron E2E: Stage3D board card, expandable Three.js director st
     expect(await page.locator('article[data-canvas-kind="stage3d"]').count()).toBe(1)
   })
 
-  it('lints a layout card, applies one-click auto-fix while preserving locked regions, and undoes in one Ctrl+Z', async () => {
-    const page = await app.open({ scenario: 'ready', route: '/studio' })
+  it.each(['light', 'dark'] as const)('fixes geometry in one undo step and confirms text separately (%s)', async (theme) => {
+    const page = await app.open({ scenario: 'layoutLint', route: '/studio', theme })
 
     const layoutCard = page.locator('article[data-canvas-kind="layout"]').first()
     await layoutCard.waitFor()
@@ -69,34 +73,36 @@ describe('real Electron E2E: Stage3D board card, expandable Three.js director st
     const lintBar = page.locator('[data-layout-lint]')
     await lintBar.waitFor()
 
-    // Create a text region containing Arabic digits in a Chinese line
-    await page.getByRole('button', { name: '新建图层' }).click()
-    await page.getByRole('button', { name: '文字', exact: true }).click()
-    await page.getByLabel('区域描述').fill('vertical Chinese speech bubble')
-    const textInput = page.getByLabel('要显示的文字')
-    await textInput.fill('第 15 章的最后防线！')
-
-    // Create a second locked text region with digits to verify locked preservation
-    await page.getByRole('button', { name: '新建图层' }).click()
-    await page.getByRole('button', { name: '文字', exact: true }).click()
-    await page.getByLabel('区域描述').fill('locked Chinese speech bubble')
-    await page.getByLabel('要显示的文字').fill('倒计时 3 秒')
-    await page.getByRole('button', { name: '锁定区域' }).click()
-
-    // Lint bar must report warnings and expose 一键全部修复 for the unlocked region
     await lintBar.locator('[data-lint-toggle]').click()
+    const row = lintBar.locator('[data-lint-issue="ROW_YMIN_MISALIGNED"]')
+    const narrow = lintBar.locator('[data-lint-issue="LONG_BUBBLE_TOO_NARROW"]')
+    const digits = lintBar.locator('[data-lint-issue="ARABIC_DIGITS_IN_BUBBLE"]')
+    expect(await lintBar.locator('[data-lint-issue="EMPTY_SUMMARY_CAPTION"] button').count()).toBe(0)
+    await row.getByRole('button').first().click()
+    expect(await page.getByLabel('区域描述').inputValue()).toBe('right')
+    expect(await narrow.count()).toBe(1)
     await expect.poll(() => lintBar.locator('[data-lint-issue="ARABIC_DIGITS_IN_BUBBLE"]').count()).toBe(2)
     await expect.poll(() => lintBar.locator('[data-lint-locked]').count()).toBe(1)
 
     await lintBar.locator('[data-lint-fix-all]').click()
 
-    // Unlocked region fixed, locked region still shows 倒计时 3 秒 and remains locked
-    await expect.poll(() => lintBar.locator('[data-lint-issue="ARABIC_DIGITS_IN_BUBBLE"]').count()).toBe(1)
+    await expect.poll(() => narrow.count()).toBe(0)
+    expect(await row.count()).toBe(0)
+    expect(await digits.count()).toBe(2)
+    expect(await lintBar.getByRole('status').innerText()).toContain('已修复 2 项')
+    expect(await lintBar.locator('[data-lint-fix-all]').count()).toBe(0)
+    await digits.first().getByRole('button').click()
     expect(await page.getByLabel('要显示的文字').inputValue()).toBe('倒计时 3 秒')
-
-    // Single Ctrl+Z undoes the auto-fix back to 2 Arabic-digit warnings
-    await page.locator('[data-board]').click({ position: { x: 40, y: 40 } })
     await page.keyboard.press('Control+z')
+    await expect.poll(() => narrow.count()).toBe(1)
+    expect(await row.count()).toBe(1)
     await expect.poll(() => lintBar.locator('[data-lint-issue="ARABIC_DIGITS_IN_BUBBLE"]').count()).toBe(2)
+    await digits.locator('[data-lint-fix-item]').click()
+    await page.getByText(/转换后：第十五章/).waitFor()
+    expect(await digits.count()).toBe(2)
+    await page.getByRole('button', { name: '确认修改' }).click()
+    await expect.poll(() => digits.count()).toBe(1)
+    expect(await digits.locator('[data-lint-locked]').count()).toBe(1)
+    expect(await page.getByLabel('要显示的文字').inputValue()).toBe('倒计时 3 秒')
   })
 })

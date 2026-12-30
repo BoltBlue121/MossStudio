@@ -51,6 +51,7 @@ function makeHost() {
     controlAdaptersLoaded: true,
     engineReadiness: { ready: true, blockers: [] },
     jobs: [],
+    problems: (id?: string) => (id ? [id] : []),
     runPrimary: () => undefined,
   } as unknown as StudioCapabilityDeps
 
@@ -63,6 +64,42 @@ function makeHost() {
 }
 
 describe('studioCapabilities stage3d handlers (CAS concurrency & idempotent capture)', () => {
+  it('refuses capacity overflows without writing a new revision', async () => {
+    const { state, callAction, dispose } = makeHost()
+    try {
+      await callAction('studio.stage3d.create', {})
+      const scene = state.canvases[0]!.stage3d!
+      scene.entities = Array.from({ length: 200 }, (_, i) => ({ ...scene.entities[0]!, id: String(i) }))
+      scene.shots = Array.from({ length: 64 }, (_, i) => ({ id: String(i), camera: scene.camera, name: 'view', createdAt: 'today' }))
+      const before = structuredClone(state.canvases)
+      expect((await callAction('studio.stage3d.edit_entity', { createKind: 'object' })).parsed.error).toContain('200')
+      expect((await callAction('studio.stage3d.save_shot', { name: 'extra' })).parsed.error).toContain('64')
+      expect(state.canvases).toEqual(before)
+    } finally {
+      dispose()
+    }
+  })
+
+  it('lints the wired description without persisting it, including post-fix checks', async () => {
+    const { state, callAction, dispose } = makeHost()
+    try {
+      await callAction('studio.cards.create', { title: 'local' })
+      const local = state.canvases[0]!
+      local.prompt = local.summary.caption = ''
+      local.width = 1025
+      state.canvases.push({ ...local, id: 'style', kind: 'style', prompt: 'watercolor' })
+      local.inputs = { styles: { links: [{ canvasId: 'style' }] } }
+      const args = { canvasId: local.id }
+      const lint = await callAction('studio.board.lint', args)
+      expect(lint.parsed.errorCount).toBe(1)
+      const fixed = await callAction('studio.board.apply_fix', { ...args, fixAll: true })
+      expect(fixed.parsed.report).toMatchObject({ ok: true })
+      expect(fixed.parsed.problems).toEqual([local.id])
+      expect(state.canvases[0]).toMatchObject({ prompt: '', summary: { caption: '' }, width: 1024 })
+    } finally {
+      dispose()
+    }
+  })
   it('creates, inspects, edits camera/entities with expectedRevision CAS, saves shots, and captures idempotently', async () => {
     const { state, callAction, dispose } = makeHost()
     try {
@@ -178,6 +215,11 @@ describe('studioCapabilities stage3d handlers (CAS concurrency & idempotent capt
         expect.arrayContaining(['ARABIC_DIGITS_IN_BUBBLE', 'LONG_BUBBLE_TOO_NARROW']),
       )
 
+      const snapshot = structuredClone(state.canvases)
+      for (const args of [{}, { fixAll: false }, { fixId: 'issue', fixAll: true }]) {
+        expect((await callAction('studio.board.apply_fix', { canvasId: layoutId, ...args })).ok).toBe(false)
+        expect(state.canvases).toEqual(snapshot)
+      }
       const fixed = await callAction('studio.board.apply_fix', { canvasId: layoutId, fixAll: true })
       expect(fixed.ok).toBe(true)
       expect(fixed.parsed.changed).toBe(true)
@@ -185,7 +227,12 @@ describe('studioCapabilities stage3d handlers (CAS concurrency & idempotent capt
 
       const updated = state.canvases.find((c) => c.id === layoutId)!
       expect(updated.layers.find((l) => l.id === 'locked-text')!.text).toBe('倒计时 9 秒')
-      expect(updated.layers.find((l) => l.id === 'free-text')!.text).toBe('第十五章的决战现在正式打响，绝不退缩！')
+      expect(updated.layers.find((l) => l.id === 'free-text')!.text).toBe('第 15 章的决战现在正式打响，绝不退缩！')
+      const issue = (linted.parsed.issues as Array<{ id: string; layerId: string; code: string }>).find(
+        (i) => i.layerId === 'free-text' && i.code === 'ARABIC_DIGITS_IN_BUBBLE',
+      )!
+      expect((await callAction('studio.board.apply_fix', { canvasId: layoutId, fixId: issue.id })).parsed.changed).toBe(true)
+      expect(state.canvases.find((c) => c.id === layoutId)!.layers[1]!.text).toBe('第十五章的决战现在正式打响，绝不退缩！')
       const freeBox = updated.layers.find((l) => l.id === 'free-text')!.bbox
       expect(freeBox[2] - freeBox[0]).toBeGreaterThanOrEqual(220)
     } finally {

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   CAMERA_LIMITS,
   CAMERA_PRESETS,
+  MAX_STAGE_SHOTS,
   POSE_PRESETS,
   cameraFocalLengthMm,
   createDefaultStageScene,
@@ -204,14 +205,16 @@ export function Stage3DDirectorModal({
     }))
   }
 
+  const shotsFull = committedScene.shots.length >= MAX_STAGE_SHOTS
   const saveShot = (): void => {
+    if (shotsFull) return
     const name = shotName.trim() || `机位 ${committedScene.shots.length + 1}`
     commitScene((cur) => ({
       ...cur,
       shots: [
         ...cur.shots,
         {
-          id: `shot-${crypto.randomUUID().slice(0, 6)}`,
+          id: crypto.randomUUID(),
           name,
           camera: structuredClone(liveScene.camera),
           createdAt: new Date().toISOString(),
@@ -440,11 +443,12 @@ export function Stage3DDirectorModal({
               <Input
                 aria-label="书签名称"
                 value={shotName}
+                maxLength={120}
                 placeholder="保存当前机位…"
                 onChange={(event) => setShotName(event.target.value)}
                 className="h-7 flex-1 text-micro"
               />
-              <Button size="xs" tone="secondary" onClick={saveShot}>
+              <Button size="xs" tone="secondary" disabled={shotsFull} onClick={saveShot}>
                 <BookmarkPlus className="size-3.5" strokeWidth={1.6} />
                 存机位
               </Button>

@@ -3,6 +3,8 @@ import { useState } from 'react'
 import {
   CAMERA_LIMITS,
   CAMERA_PRESETS,
+  MAX_STAGE_ENTITIES,
+  MAX_STAGE_SHOTS,
   POSE_PRESETS,
   cameraFocalLengthMm,
   createDefaultStageScene,
@@ -39,6 +41,8 @@ export function Stage3DPanel({ canvas, onChange, onCapture, onOpenStage }: Stage
   const [selectedEntityId, setSelectedEntityId] = useState<string>(scene.entities[0]?.id ?? '')
   const [includeHints, setIncludeHints] = useState(true)
   const [shotName, setShotName] = useState('')
+  const entitiesFull = scene.entities.length >= MAX_STAGE_ENTITIES
+  const shotsFull = scene.shots.length >= MAX_STAGE_SHOTS
 
   const patchScene = (updater: (current: Stage3DScene) => Stage3DScene): void => {
     onChange((current) => updateStageCanvasScene(current, updater))
@@ -52,8 +56,9 @@ export function Stage3DPanel({ canvas, onChange, onCapture, onOpenStage }: Stage
   }
 
   const addEntity = (kind: StageEntityKind): void => {
+    if (entitiesFull) return
     const count = scene.entities.filter((e) => e.kind === kind).length + 1
-    const id = `stage-${kind}-${crypto.randomUUID().slice(0, 6)}`
+    const id = crypto.randomUUID()
     const cx = scene.width * (0.28 + ((scene.entities.length * 0.14) % 0.44))
     const w = kind === 'character' ? scene.width * 0.34 : scene.width * 0.24
     const h = kind === 'character' ? scene.height * 0.68 : scene.height * 0.26
@@ -70,7 +75,7 @@ export function Stage3DPanel({ canvas, onChange, onCapture, onOpenStage }: Stage
         Math.min(scene.width, Math.round(cx + w / 2)),
         Math.min(scene.height, Math.round(y1 + h)),
       ],
-      body: { anchor: kind === 'text' ? 'screen' : 'world', z: 1.2 + scene.entities.length * 0.2, thickness: 0.45, yaw: 0 },
+      body: { anchor: kind === 'text' ? 'screen' : 'world', z: Math.min(12, 1.2 + scene.entities.length * 0.2), thickness: 0.45, yaw: 0 },
       ...(kind === 'character' ? { mannequin: normalizeMannequin({ enabled: true, type: 'Female', preset: 'stand' }) } : {}),
       visible: true,
       locked: false,
@@ -97,8 +102,9 @@ export function Stage3DPanel({ canvas, onChange, onCapture, onOpenStage }: Stage
   }
 
   const saveShot = (): void => {
+    if (shotsFull) return
     const name = shotName.trim() || `机位 ${scene.shots.length + 1}`
-    const id = `shot-${crypto.randomUUID().slice(0, 6)}`
+    const id = crypto.randomUUID()
     patchScene((current) => ({
       ...current,
       shots: [
@@ -159,6 +165,7 @@ export function Stage3DPanel({ canvas, onChange, onCapture, onOpenStage }: Stage
         <FieldLabel htmlFor="stage3d-scene-desc">场景整体描述（切出画面时继承）</FieldLabel>
         <Textarea
           id="stage3d-scene-desc"
+          maxLength={4000}
           rows={2}
           value={canvasDescription(canvas)}
           placeholder="例如：palace throne hall, dramatic shafts of sunlight"
@@ -225,11 +232,12 @@ export function Stage3DPanel({ canvas, onChange, onCapture, onOpenStage }: Stage
           <Input
             aria-label="新机位书签名称"
             value={shotName}
+            maxLength={120}
             placeholder="例如：仰拍特写"
             onChange={(event) => setShotName(event.target.value)}
             className="h-7 flex-1 text-micro"
           />
-          <Button size="xs" tone="secondary" data-stage3d-save-shot onClick={saveShot}>
+          <Button size="xs" tone="secondary" data-stage3d-save-shot disabled={shotsFull} onClick={saveShot}>
             <BookmarkPlus className="size-3.5" strokeWidth={1.6} />
             保存
           </Button>
@@ -269,11 +277,11 @@ export function Stage3DPanel({ canvas, onChange, onCapture, onOpenStage }: Stage
         <div className="flex items-center justify-between gap-1">
           <span className="text-caption font-medium text-ink">场景实体（{scene.entities.length}）</span>
           <div className="flex items-center gap-1">
-            <Button size="xs" tone="ghost" data-stage3d-add-character onClick={() => addEntity('character')}>
+            <Button size="xs" tone="ghost" data-stage3d-add-character disabled={entitiesFull} onClick={() => addEntity('character')}>
               <Plus className="size-3" strokeWidth={1.6} />
               角色
             </Button>
-            <Button size="xs" tone="ghost" data-stage3d-add-object onClick={() => addEntity('object')}>
+            <Button size="xs" tone="ghost" data-stage3d-add-object disabled={entitiesFull} onClick={() => addEntity('object')}>
               <Plus className="size-3" strokeWidth={1.6} />
               物体
             </Button>
@@ -319,6 +327,7 @@ export function Stage3DPanel({ canvas, onChange, onCapture, onOpenStage }: Stage
             <Input
               aria-label="实体名称"
               value={activeEntity.label}
+              maxLength={120}
               onChange={(event) => updateEntity(activeEntity.id, (cur) => ({ ...cur, label: event.target.value }))}
               className="h-7 text-micro"
             />
@@ -326,6 +335,7 @@ export function Stage3DPanel({ canvas, onChange, onCapture, onOpenStage }: Stage
               aria-label="实体描述（切出后作为区域描述）"
               rows={2}
               value={activeEntity.caption}
+              maxLength={4000}
               onChange={(event) => updateEntity(activeEntity.id, (cur) => ({ ...cur, caption: event.target.value }))}
               placeholder="切出为普通画图卡片后，这段描述会自动写入对应的 MOSS 区域框"
             />

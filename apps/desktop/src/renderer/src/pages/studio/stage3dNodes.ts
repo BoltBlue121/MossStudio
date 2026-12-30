@@ -1,7 +1,10 @@
+import { projectCanvasSchema } from '@shared/schemas'
 import {
+  appendStageHint,
   captureStageToLayout,
   createDefaultStageScene,
   createStageFromLayout,
+  validatedStageScene,
   type Stage3DScene,
   type StageCamera,
   type StageCaptureChannel,
@@ -16,6 +19,24 @@ import { boardCanvases, spotBeside } from './runs'
 
 export const DEFAULT_STAGE_SIZE = { width: 1024, height: 1536 } as const
 
+export function validatedCanvas(canvas: ProjectCanvas): ProjectCanvas {
+  const result = projectCanvasSchema.safeParse(canvas)
+  if (!result.success) {
+    const issue = result.error.issues[0]!
+    throw new Error(`请检查画面「${canvas.title}」的 ${issue.path.join('.')}：${issue.message}`)
+  }
+  return canvas
+}
+
+function stageScene(canvas: ProjectCanvas): Stage3DScene {
+  if (canvas.kind !== 'stage3d' || !canvas.stage3d) throw new Error('缺少 3D 场景数据，请重新打开项目检查')
+  return canvas.stage3d
+}
+
+function cardTitle(title: string): string {
+  return title.slice(0, 200).replace(/[\uD800-\uDBFF]$/, '')
+}
+
 /** Create a brand-new `stage3d` master scene card on the Studio board. */
 export function createStageCanvas(
   existing: readonly ProjectCanvas[],
@@ -28,9 +49,7 @@ export function createStageCanvas(
     extraOccupied?: readonly Rect[]
   } = {},
 ): ProjectCanvas {
-  const scene = options.scene
-    ? structuredClone(options.scene)
-    : createDefaultStageScene(DEFAULT_STAGE_SIZE.width, DEFAULT_STAGE_SIZE.height)
+  const scene = validatedStageScene(options.scene ?? createDefaultStageScene(DEFAULT_STAGE_SIZE.width, DEFAULT_STAGE_SIZE.height))
   const size = { width: scene.width, height: scene.height }
   const spot = options.at
     ? { x: Math.round(options.at.x), y: Math.round(options.at.y) }
@@ -38,12 +57,12 @@ export function createStageCanvas(
       ? spotBeside(options.near, size, boardCanvases(existing), options.extraOccupied)
       : nextFreeSpot(boardCanvases(existing), size, 4, options.extraOccupied)
 
-  return {
+  return validatedCanvas({
     id: options.id ?? crypto.randomUUID(),
     kind: 'stage3d',
     stage3d: scene,
     title:
-      options.title?.trim() ||
+      cardTitle(options.title?.trim() ?? '') ||
       nextNodeTitle(
         '3D 场景',
         existing.map((item) => item.title),
@@ -59,7 +78,7 @@ export function createStageCanvas(
     seed: 0,
     steps: 1,
     cfg: 0,
-  }
+  })
 }
 
 /**
@@ -79,25 +98,25 @@ export function createStageFromLayoutCanvas(
     id: options.id,
     extraOccupied: options.extraOccupied,
   })
-  const desc = canvasDescription(source).trim()
-  return desc ? withDescription(created, desc) : created
+  const desc = canvasDescription(source)
+  return desc ? validatedCanvas(withDescription(created, desc)) : created
 }
 
 /** Immutable update helper for `stage3d` cards: bumps scene revision and syncs card dimensions. */
 export function updateStageCanvasScene(canvas: ProjectCanvas, updater: (scene: Stage3DScene) => Stage3DScene): ProjectCanvas {
   if (canvas.kind !== 'stage3d') return canvas
-  const base = canvas.stage3d ?? createDefaultStageScene(canvas.width, canvas.height)
-  const nextRaw = updater(base)
-  const nextScene: Stage3DScene = {
+  const base = stageScene(canvas)
+  const nextRaw = updater(structuredClone(base))
+  const nextScene = validatedStageScene({
     ...nextRaw,
     revision: Math.max(base.revision + 1, nextRaw.revision),
-  }
-  return {
+  })
+  return validatedCanvas({
     ...canvas,
     width: nextScene.width,
     height: nextScene.height,
     stage3d: nextScene,
-  }
+  })
 }
 
 /**
@@ -118,7 +137,7 @@ export function captureStageCanvasToLayout(
     extraOccupied?: readonly Rect[]
   } = {},
 ): { created: ProjectCanvas; capture: StageCaptureResult } {
-  const scene = stageCanvas.stage3d ?? createDefaultStageScene(stageCanvas.width, stageCanvas.height)
+  const scene = stageScene(validatedCanvas(stageCanvas))
   const capture = captureStageToLayout(scene, {
     stageId: stageCanvas.id,
     width: scene.width,
@@ -127,7 +146,6 @@ export function captureStageCanvasToLayout(
     camera: options.camera,
     includeCameraHints: options.includeCameraHints ?? true,
     channels: options.channels ?? ['layout'],
-    idFactory: () => crypto.randomUUID(),
   })
 
   const shotName = options.shotId ? scene.shots.find((s) => s.id === options.shotId)?.name : undefined
@@ -139,14 +157,14 @@ export function captureStageCanvasToLayout(
   )
   const spot = spotBeside(stageCanvas, { width: capture.width, height: capture.height }, boardCanvases(existing), options.extraOccupied)
 
-  const baseCaption = canvasDescription(stageCanvas).trim()
+  const baseCaption = canvasDescription(stageCanvas)
   const hintSuffix = options.includeCameraHints !== false && capture.cameraHints.length ? capture.cameraHints.join(', ') : ''
-  const mergedCaption = [baseCaption, hintSuffix].filter(Boolean).join(baseCaption && hintSuffix ? ', ' : '')
+  const mergedCaption = appendStageHint(baseCaption, hintSuffix)
 
   let created: ProjectCanvas = resizeCanvas(
     {
       ...placed,
-      title: options.title?.trim() || (shotName ? `${stageCanvas.title} · ${shotName}` : `${stageCanvas.title} · 切图`),
+      title: cardTitle(options.title?.trim() || `${stageCanvas.title} · ${shotName || '切图'}`),
       x: spot.x,
       y: spot.y,
       layers: capture.layers,
@@ -159,5 +177,5 @@ export function captureStageCanvasToLayout(
     created = withDescription(created, mergedCaption)
   }
 
-  return { created, capture }
+  return { created: validatedCanvas(created), capture }
 }

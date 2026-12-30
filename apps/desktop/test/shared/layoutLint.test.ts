@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ProjectCanvas } from '@shared/types'
+import type { ProjectCanvas, ProjectLayer } from '@shared/types'
 import {
   applyAllSafeLayoutFixes,
   applyLayoutLintFix,
@@ -29,7 +29,85 @@ function makeLayout(overrides: Partial<ProjectCanvas> = {}): ProjectCanvas {
   }
 }
 
+function box(index: number, top: number, locked = false): ProjectLayer {
+  return {
+    id: String(index).repeat(120),
+    kind: 'character',
+    caption: 'wearing a coat',
+    bbox: [index * 200, top, index * 200 + 160, top + 120],
+    visible: true,
+    locked,
+    opacity: 1,
+  }
+}
+
 describe('P2-06 layoutLint: composition linter & safe undoable auto-fix', () => {
+  it('preserves newlines, codes, prices and clock times and refuses overflow', () => {
+    expect(normalizeVerticalChineseText('编号007，时间10:05，价格3.14元\n第 15 章\n你\t好\n')).toBe(
+      '编号007，时间10:05，价格3.14元\n第十五章\n你好\n',
+    )
+    const text = '字'.repeat(3997) + '720'
+    expect(normalizeVerticalChineseText(text)).toBe(text)
+    const canvas = makeLayout({ layers: [{ ...box(0, 0), kind: 'text', text }] })
+    expect(applyLayoutLintFix(canvas, { type: 'NORMALIZE_BUBBLE_TEXT', layerId: canvas.layers[0]!.id }).changed).toBe(false)
+    expect(lintLayoutCanvas(makeLayout({ layers: [box(0, 0)] })).issues).toEqual([])
+    for (const caption of ['eyes', 'ears', 'feet', 'close-up', 'hands', 'lips', 'fingers'])
+      expect(lintLayoutCanvas(makeLayout({ layers: [{ ...box(0, 0), caption }] })).issues[0]?.code).toBe('CLOSEUP_SHOULD_BE_OBJECT')
+  })
+
+  it('reads effective descriptions without writing them into the local card', () => {
+    const canvas = makeLayout({ summary: { caption: '  ', meta: [], canvas: 'single' } })
+    expect(lintLayoutCanvas(canvas).ok).toBe(true)
+    const local = { ...canvas, prompt: '', width: 1025 }
+    expect(lintLayoutCanvas(local).issues.some((i) => i.code === 'EMPTY_SUMMARY_CAPTION')).toBe(true)
+    const res = applyAllSafeLayoutFixes(local, { effectiveCaption: 'wired style' })
+    expect(res.report.ok).toBe(true)
+    expect(res.canvas.prompt).toBe('')
+    expect(res.canvas.summary.caption).toBe('  ')
+  })
+
+  it('rounds up for locked extents without touching hidden layers and blocks over-budget snaps', () => {
+    const locked: ProjectLayer = { ...box(0, 0, true), bbox: [800, 0, 1025, 1025] }
+    const hidden: ProjectLayer = { ...box(1, 0), visible: false, bbox: [-5, 0, 1600, 1800] }
+    const canvas = makeLayout({ width: 1025, height: 1025, layers: [locked, hidden] })
+    const fixed = applyAllSafeLayoutFixes(canvas)
+    expect(fixed.canvas).toMatchObject({ width: 1040, height: 1040, layers: [locked, hidden] })
+    expect(fixed.report.ok).toBe(true)
+    expect(applyLayoutLintFix(canvas, { type: 'CLAMP_LAYER_BBOX', layerId: hidden.id }).changed).toBe(false)
+    const huge = applyAllSafeLayoutFixes({ ...canvas, height: 4096 })
+    expect(huge.changed).toBe(false)
+    expect(huge.report.issues[0]).toMatchObject({ fix: null, blockedByLock: true })
+    expect(huge.skippedLockedLayerIds).toEqual([locked.id])
+  })
+
+  it.each([
+    [false, false],
+    [true, false],
+    [true, true],
+  ])('groups [0,9,18] once, with locked ends %s and %s', (left, right) => {
+    const canvas = makeLayout({ layers: [box(0, 0, left), box(1, 9), box(2, 18, right)] })
+    const issues = lintLayoutCanvas(canvas).issues
+    expect(issues).toHaveLength(1)
+    const row = issues[0]!
+    expect(row.id.length).toBeLessThanOrEqual(64)
+    expect(lintLayoutCanvas({ ...canvas, layers: [...canvas.layers].reverse() }).issues[0]?.id).toBe(row.id)
+    expect(row.layerId).toBe(canvas.layers[left ? 1 : 0]!.id)
+    const fixed = applyAllSafeLayoutFixes(canvas)
+    if (left && right) {
+      expect(row).toMatchObject({ fix: null, blockedByLock: true })
+      expect(fixed.canvas).toBe(canvas)
+      expect(fixed.skippedLockedLayerIds).toEqual([canvas.layers[0]!.id, canvas.layers[2]!.id])
+    } else {
+      expect(fixed.appliedFixIds).toEqual([row.id])
+      expect(fixed.canvas.layers.map((l) => l.bbox[1])).toEqual([0, 0, 0])
+      expect(fixed.canvas.layers.map((l) => l.bbox[3])).toEqual([120, 120, 120])
+      expect(applyLayoutLintFix(canvas, row.id).canvas).toEqual(fixed.canvas)
+    }
+    const again = applyAllSafeLayoutFixes(fixed.canvas)
+    expect(again.changed).toBe(false)
+    expect(again.canvas).toBe(fixed.canvas)
+    expect(again.appliedFixIds).toEqual([])
+  })
   it('converts Arabic numerals and trims CJK spaces for Chinese bubbles', () => {
     expect(numberToChinese('0')).toBe('零')
     expect(numberToChinese('15')).toBe('十五')
@@ -162,9 +240,14 @@ describe('P2-06 layoutLint: composition linter & safe undoable auto-fix', () => 
 
     const fixed = applyAllSafeLayoutFixes(canvas)
     expect(fixed.changed).toBe(true)
-    expect(fixed.report.issues).toHaveLength(0)
-
-    const byId = new Map(fixed.canvas.layers.map((l) => [l.id, l]))
+    expect(fixed.report.issues.map((i) => i.code)).toEqual(['CLOSEUP_SHOULD_BE_OBJECT', 'ARABIC_DIGITS_IN_BUBBLE'])
+    expect(fixed.report.safeAutoFixCount).toBe(0)
+    expect(fixed.canvas.layers[2]!.kind).toBe('character')
+    expect(fixed.canvas.layers[3]!.text).toBe(canvas.layers[3]!.text)
+    const retyped = applyLayoutLintFix(fixed.canvas, fixed.report.issues[0]!.id)
+    const normalized = applyLayoutLintFix(retyped.canvas, fixed.report.issues[1]!.id)
+    expect(normalized.report.issues).toHaveLength(0)
+    const byId = new Map(normalized.canvas.layers.map((l) => [l.id, l]))
     expect(byId.get('panel-left')!.bbox[1]).toBe(byId.get('panel-right')!.bbox[1])
     expect(byId.get('eye-closeup')!.kind).toBe('object')
     expect(byId.get('cn-bubble')!.text).toBe('第十五章的最后防线绝对不能退后半步！')

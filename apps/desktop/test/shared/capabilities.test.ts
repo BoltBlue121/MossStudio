@@ -123,6 +123,16 @@ describe('shared/capabilities protocol and registry', () => {
     )
   })
 
+  it('requires exactly one explicit layout fix choice and summarizes the same choice', () => {
+    const id = 'studio.board.apply_fix'
+    for (const args of [{}, { fixAll: false }, { fixId: '   ' }, { fixId: 'x', fixAll: true }, { fixId: 'x', fixAll: false }]) {
+      expect(STUDIO_ACTION_SCHEMAS[id].safeParse(args).success).toBe(false)
+      expect(BUILTIN_CAPABILITY_REGISTRY.summarizeAction(id, args)).toContain('请仅指定')
+    }
+    expect(BUILTIN_CAPABILITY_REGISTRY.summarizeAction(id, { fixAll: true })).toContain('全部安全')
+    expect(BUILTIN_CAPABILITY_REGISTRY.summarizeAction(id, { fixId: 'one' })).toContain('修复构图项 one')
+  })
+
   it('registers all 20 MossStudio packs with closed top-level JSON Schemas and zero duplicate ids or aliases', () => {
     const allFlags = {
       gbcEnabled: true,

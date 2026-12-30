@@ -15,6 +15,8 @@ import { normalizeCanvasAdapters } from '@shared/adapters'
 import { applyAllSafeLayoutFixes, applyLayoutLintFix, lintLayoutCanvas } from '@shared/layoutLint'
 import {
   CAMERA_PRESETS,
+  MAX_STAGE_ENTITIES,
+  MAX_STAGE_SHOTS,
   createDefaultStageScene,
   mirrorMannequinPose,
   normalizeCamera,
@@ -25,6 +27,7 @@ import {
 import { cliGpuUuids, generationGpus } from '@shared/bundleFit'
 import { activeCanvasBranchIds } from '@shared/canvasJobBranch'
 import type { AppActionArgs, AppActionId, StudioActionArgs, StudioActionId } from '@shared/capabilities'
+import { STUDIO_ACTION_SCHEMAS } from '@shared/capabilities'
 import { Ipc } from '@shared/channels'
 import type { LayerBox } from '../../lib/agentTools'
 import { call } from '../../lib/api'
@@ -47,7 +50,13 @@ import {
   settingsFrom,
 } from './canvases'
 import { canConnect } from './connect'
-import { captureStageCanvasToLayout, createStageCanvas, createStageFromLayoutCanvas, updateStageCanvasScene } from './stage3dNodes'
+import {
+  captureStageCanvasToLayout,
+  createStageCanvas,
+  createStageFromLayoutCanvas,
+  updateStageCanvasScene,
+  validatedCanvas,
+} from './stage3dNodes'
 import { clampDimension, samplingForBundle } from './defaults'
 import { resolveJobInputs } from './jobInputs'
 import { ACTIVE_JOB_STATES } from './jobStatus'
@@ -114,7 +123,7 @@ export interface StudioCapabilityDeps {
   gpuInventory: GpuInventorySnapshot | null
   jobs: readonly JobRecord[]
   /** What the selected card still lacks, reported after a change. */
-  problems: () => string[]
+  problems: (canvasId?: string) => string[]
   /** The SSH hosts 运行位置 offers (loaded while the 远程主机 feature is on). */
   remoteHosts?: readonly ManagedHost[]
   /** Reload SSH hosts on demand when a just-saved host is not in the cached list yet. */
@@ -286,7 +295,7 @@ export function registerStudioCapabilities(
       const canvas = current()
       return { hasSelection: canvas !== null, editable: canvas?.kind === 'layout', selectedKind: canvas?.kind }
     },
-    readProblems: () => getDeps().problems(),
+    readProblems: ({ canvasId }: Record<string, unknown>) => getDeps().problems(typeof canvasId === 'string' ? canvasId : undefined),
   }
 
   const disposers = [
@@ -297,7 +306,9 @@ export function registerStudioCapabilities(
         'studio.board.lint': studio<'studio.board.lint'>(({ canvasId }) => {
           const canvas = editable(canvasId)
           if (canvas.upscale) throw new CapabilityFailure('放大节点按原图重画，不做构图体检')
-          const report = lintLayoutCanvas(canvas)
+          const report = lintLayoutCanvas(canvas, {
+            effectiveCaption: canvasDescription(generationCanvas(canvas, getDeps().project.canvasesRef.current)),
+          })
           return {
             canvasId: canvas.id,
             title: canvas.title,
@@ -402,13 +413,16 @@ export function registerStudioCapabilities(
           )
           return { moved: places.size }
         }),
-        'studio.board.apply_fix': studio<'studio.board.apply_fix'>(({ canvasId, fixId, fixAll }) => {
+        'studio.board.apply_fix': studio<'studio.board.apply_fix'>((args) => {
+          const choice = STUDIO_ACTION_SCHEMAS['studio.board.apply_fix'].safeParse(args)
+          if (!choice.success) throw new CapabilityFailure(choice.error.issues[0]!.message)
+          const { canvasId, fixId } = choice.data
           const { project } = getDeps()
           const canvas = editable(canvasId)
           if (canvas.upscale) throw new CapabilityFailure('放大节点按原图重画，无法应用构图修复')
           ensureNotRunning(canvas)
-          const runAll = fixAll === true || !fixId
-          const res = runAll ? applyAllSafeLayoutFixes(canvas) : applyLayoutLintFix(canvas, fixId)
+          const context = { effectiveCaption: canvasDescription(generationCanvas(canvas, project.canvasesRef.current)) }
+          const res = fixId === undefined ? applyAllSafeLayoutFixes(canvas, context) : applyLayoutLintFix(canvas, fixId, context)
           if (res.changed) {
             project.updateCanvas(canvas.id, () => res.canvas)
           }
@@ -434,7 +448,7 @@ export function registerStudioCapabilities(
             created = createStageCanvas(list, { scene, title, extraOccupied: getDeps().extraOccupied?.() })
           }
           if (prompt !== undefined) created = withDescription(created, prompt)
-          project.setCanvases([...list, created])
+          project.setCanvases([...list, validatedCanvas(created)])
           if (select) project.select(created.id)
           return {
             id: created.id,
@@ -525,7 +539,9 @@ export function registerStudioCapabilities(
             const next = updateStageCanvasScene(stage, (scene) => {
               if (!entityId) {
                 if (!createKind) throw new CapabilityFailure('更新实体请提供 entityId，新增实体请提供 createKind')
-                affectedId = `stage-${createKind}-${crypto.randomUUID().slice(0, 6)}`
+                if (scene.entities.length >= MAX_STAGE_ENTITIES)
+                  throw new CapabilityFailure(`每个场景最多 ${MAX_STAGE_ENTITIES} 个实体，请先删除不需要的实体`)
+                affectedId = crypto.randomUUID()
                 const created: StageEntity = {
                   id: affectedId,
                   kind: createKind,
@@ -590,7 +606,9 @@ export function registerStudioCapabilities(
         'studio.stage3d.save_shot': studio<'studio.stage3d.save_shot'>(({ canvasId, expectedRevision, name, note }) => {
           const { project } = getDeps()
           const stage = findStage(canvasId, expectedRevision)
-          const shotId = `shot-${crypto.randomUUID().slice(0, 6)}`
+          if (stage.stage3d!.shots.length >= MAX_STAGE_SHOTS)
+            throw new CapabilityFailure(`每个场景最多 ${MAX_STAGE_SHOTS} 个机位，请先删除不需要的书签`)
+          const shotId = crypto.randomUUID()
           const next = updateStageCanvasScene(stage, (scene) => ({
             ...scene,
             shots: [

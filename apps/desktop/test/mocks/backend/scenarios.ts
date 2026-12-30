@@ -210,6 +210,7 @@ export type ScenarioName =
   | 'engineInstalledModelMissing'
   | 'modelPartiallyDownloaded'
   | 'ready'
+  | 'layoutLint'
   | 'jobFailure'
   | 'updateAvailable'
   | 'remoteHost'
@@ -354,6 +355,59 @@ export function scenario(name: ScenarioName = 'ready', patch: Partial<MockBacken
     }),
     /** Engine and the recommended bundle installed. */
     ready: () => ({}),
+    layoutLint: () => ({
+      projects: [
+        {
+          schemaVersion: 3,
+          id: 'lint',
+          name: '构图体检',
+          createdAt: FIXTURE_NOW,
+          updatedAt: FIXTURE_NOW,
+          selectedCanvasId: 'layout',
+          canvases: [
+            {
+              id: 'layout',
+              kind: 'layout',
+              title: '画面',
+              x: 40,
+              y: 40,
+              width: 1024,
+              height: 1024,
+              summary: { caption: '', canvas: 'single', meta: [] },
+              prompt: '',
+              negative: '',
+              steps: 20,
+              cfg: 5,
+              seed: 42,
+              layers: [
+                {
+                  id: 'locked',
+                  kind: 'text',
+                  caption: 'locked bubble',
+                  text: '倒计时 3 秒',
+                  bbox: [20, 20, 280, 350],
+                  visible: true,
+                  locked: true,
+                  opacity: 1,
+                },
+                {
+                  id: 'free',
+                  kind: 'text',
+                  caption: 'free bubble',
+                  text: '第 15 章的最后防线绝对不能退后半步！',
+                  bbox: [600, 100, 720, 450],
+                  visible: true,
+                  locked: false,
+                  opacity: 1,
+                },
+                { id: 'anchor', kind: 'object', caption: 'left', bbox: [20, 500, 400, 900], visible: true, locked: true, opacity: 1 },
+                { id: 'mate', kind: 'object', caption: 'right', bbox: [520, 509, 900, 909], visible: true, locked: false, opacity: 1 },
+              ],
+            },
+          ],
+        },
+      ],
+    }),
     /** 导入模型: what the engine says about the files a spec drops or picks (importFixtures), the runtime config already here. */
     modelImport: () => ({
       catalog: catalogFixture({ installed: [...SFT_BUNDLE_IDS, 'moss-runtime-config'] }),

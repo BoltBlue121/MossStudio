@@ -13,6 +13,61 @@ import {
 } from '@renderer/pages/studio/stage3dNodes'
 
 describe('studio/stage3dNodes card lifecycle, persistence, and capture', () => {
+  it('requires a matching scene on save and rejects bad drafts without leaking changes', () => {
+    const stage = createStageCanvas([])
+    const scene = stage.stage3d!
+    const snapshot = structuredClone(stage)
+    for (const invalid of [
+      { ...stage, stage3d: undefined },
+      { ...stage, width: 1025 },
+      { ...stage, height: 1024 },
+    ]) {
+      expect(schemas.projectSave.safeParse({ id: 'p', name: 'test', canvases: [invalid] }).success).toBe(false)
+    }
+    const shot = { id: 's', name: 'shot', camera: scene.camera, createdAt: 'today' }
+    const entity = scene.entities[0]!
+    for (const draft of [
+      ...[{ body: { z: 12.2 } }, { label: 'a'.repeat(121) }, { caption: 'a'.repeat(4001) }].map((patch) => ({
+        ...scene,
+        entities: [{ ...entity, ...patch }],
+      })),
+      { ...scene, entities: Array.from({ length: 201 }, (_, i) => ({ ...entity, id: String(i) })) },
+      { ...scene, shots: Array.from({ length: 65 }, (_, i) => ({ ...shot, id: String(i) })) },
+      { ...scene, shots: [{ ...shot, name: 'a'.repeat(121) }] },
+      { ...scene, width: 4112 },
+    ]) {
+      expect(() => createStageCanvas([], { scene: draft })).toThrow()
+      expect(() =>
+        updateStageCanvasScene(stage, (current) => {
+          current.entities[0]!.caption = 'mutated'
+          return draft
+        }),
+      ).toThrow()
+      expect(stage).toEqual(snapshot)
+    }
+  })
+
+  it('keeps maximum-length prose, ids and titles saveable across promotion and back capture', () => {
+    const prose = '文'.repeat(4000)
+    const source = createLayoutCanvas([], defaultSettings())
+    source.title = '长'.repeat(200)
+    source.prompt = source.summary.caption = prose
+    source.layers = [
+      { id: 'x'.repeat(120), kind: 'character', caption: prose, bbox: [300, 140, 720, 920], visible: true, locked: false, opacity: 1 },
+    ]
+    expect(() => createStageFromLayoutCanvas({ ...source, width: 1025 }, [])).toThrow(/16 的倍数/)
+    const stage = createStageFromLayoutCanvas(source, [source], { id: 's'.repeat(120) })
+    const back = CAMERA_PRESETS.find((c) => c.id === 'back')!.camera
+    const { created } = captureStageCanvasToLayout(stage, [source, stage], defaultSettings(), { camera: back })
+    expect(stage.stage3d!.entities[0]!.id.length).toBeLessThan(120)
+    expect(created.layers[0]!.caption).toBe(prose)
+    expect(created.summary.caption).toBe(prose)
+    expect(created.prompt).toBe(prose)
+    expect(created.title).toHaveLength(200)
+    expect(
+      schemas.projectSave.safeParse({ id: 'p', name: 'test', canvases: [source, stage, created], selectedCanvasId: created.id }).success,
+    ).toBe(true)
+  })
   it('creates, updates, duplicates, and validates stage3d cards under projectSave schema', () => {
     const stage = createStageCanvas([])
     expect(stage.kind).toBe('stage3d')

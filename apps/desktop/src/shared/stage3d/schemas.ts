@@ -1,6 +1,9 @@
 import { z } from 'zod'
 import { CAMERA_LIMITS } from './presets'
 
+export const MAX_STAGE_ENTITIES = 200
+export const MAX_STAGE_SHOTS = 64
+
 const vec3Schema = z.tuple([z.number().finite(), z.number().finite(), z.number().finite()])
 
 const mat3Schema = z.tuple([
@@ -111,8 +114,8 @@ export const stage3DSceneSchema = z
     height: stageDimensionSchema,
     horizonY: z.number().finite().min(0).max(8192).optional(),
     camera: stageCameraSchema,
-    entities: z.array(stageEntitySchema).max(200),
-    shots: z.array(stageShotSchema).max(64),
+    entities: z.array(stageEntitySchema).max(MAX_STAGE_ENTITIES),
+    shots: z.array(stageShotSchema).max(MAX_STAGE_SHOTS),
   })
   .superRefine((scene, ctx) => {
     const entityIds = new Set<string>()
