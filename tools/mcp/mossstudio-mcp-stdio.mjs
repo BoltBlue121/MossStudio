@@ -161,19 +161,54 @@ export async function forwardJsonRpcLine(line, env = process.env, fetchImpl = fe
     // Only the health probe needs to be quick; a busy MossStudio may take a while to list its tools.
     const delegation = method === 'tools/call' && ['bot__agent__run', 'bot.agent.run'].includes(params?.name)
     const timeout = AbortSignal.timeout(isList || method === 'initialize' || method === 'ping' ? 30_000 : delegation ? 510_000 : 300_000)
+    const activeEndpoint = endpointKey(target)
+    if (selection.sessionEndpoint && selection.sessionEndpoint !== activeEndpoint) {
+      delete selection.sessionId
+      delete selection.sessionEndpoint
+    }
+    const reqHeaders = {
+      'content-type': 'application/json',
+      authorization: `Bearer ${target.token}`,
+      ...(selection.sessionId ? { 'mcp-session-id': selection.sessionId } : {}),
+    }
     const response = await fetchImpl(target.url, {
       method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${target.token}`,
-      },
+      headers: reqHeaders,
       body: JSON.stringify(parsed),
       redirect: 'manual',
       signal: signal ? anySignal([signal, timeout]) : timeout,
     })
+    const issuedSession = typeof response.headers?.get === 'function' ? response.headers.get('mcp-session-id') : null
+    if (issuedSession) {
+      selection.sessionId = issuedSession
+      selection.sessionEndpoint = activeEndpoint
+    }
     const text = await response.text()
     // Set only once the body arrived, so a connection lost mid-body still warns the request may have run.
     status = response.status
+    if (status === 404 && selection.sessionId && method !== 'initialize') {
+      // Session expired or revoked on server: clear stale token and re-initialize once before failing.
+      delete selection.sessionId
+      delete selection.sessionEndpoint
+      const reinit = await fetchImpl(target.url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${target.token}` },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: `reinit-${Date.now()}`,
+          method: 'initialize',
+          params: { protocolVersion: '2025-11-25', clientInfo: { name: 'mossstudio-stdio-bridge', version: '1.0.0' } },
+        }),
+        redirect: 'manual',
+        signal: signal ? anySignal([signal, timeout]) : timeout,
+      })
+      const freshSession = typeof reinit.headers?.get === 'function' ? reinit.headers.get('mcp-session-id') : null
+      if (freshSession) {
+        selection.sessionId = freshSession
+        selection.sessionEndpoint = activeEndpoint
+      }
+      throw new Error('HTTP 404 session reinitialized')
+    }
     if (isNotification) return null
     if (status < 200 || status >= 300) throw new Error(`HTTP ${status}`)
     const rpc = JSON.parse(text)
@@ -194,6 +229,8 @@ export async function forwardJsonRpcLine(line, env = process.env, fetchImpl = fe
       return await send(target)
     } catch (err) {
       failure = err
+      const sessionRecovered = err instanceof Error && err.message === 'HTTP 404 session reinitialized'
+      if (sessionRecovered && attempt === 0 && !isNotification && !signal?.aborted) continue
       if (!isList || !target.file || attempt || isNotification || signal?.aborted) break
       target = await resolveTarget(env, selection)
     }

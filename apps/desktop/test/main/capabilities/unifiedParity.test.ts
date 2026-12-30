@@ -16,6 +16,7 @@ import {
   type UnifiedExecutionContext,
 } from '@main/capabilities'
 import { appendMemoryLesson, getMemoryOverview, getMemoryRevisionKey, saveMemoryProfile } from '@main/mossBot/memoryStore'
+import { buildUnifiedOmpTools } from '@main/mossBot/unifiedBridge'
 import { saveMossBotSkill } from '@main/mossBot/skillStore'
 import { getSettings, updateSettings } from '@main/services/settings'
 import { useTempDataRoot } from '../../helpers/tempDir'
@@ -419,5 +420,31 @@ describe('PR6: ExternalSessionRegistry & unified execution core boundaries', () 
     expect(partialSampling.error?.code).toBe('E_PARTIAL_EXECUTION')
     expect((partialSampling.data?.appliedSteps as unknown[])?.length).toBe(1)
     expect(partialSampling.data?.failedStep).toBe('advanced')
+  })
+
+  it('connects real Moss Bot OMP host tools to the unified runtime with <= 9 lazy surface and role isolation (P0-09)', async () => {
+    const dispatcher = createBuiltinMainDispatcher()
+    const ompBundle = buildUnifiedOmpTools({
+      dispatcher,
+      threadId: 'th_main',
+      role: 'concierge',
+      studioProjectId: 'proj-omp-1',
+      delivery: 'lazy',
+      getPermissionMode: () => 'auto',
+      runInRenderer: vi.fn(async () => ({ ok: true, content: JSON.stringify({ ok: true }) })),
+      onBoardChanged: vi.fn(),
+      onMemoryChanged: vi.fn(),
+    })
+    expect(ompBundle.tools.length).toBeLessThanOrEqual(9)
+    expect(ompBundle.tools.map((t) => t.name)).toContain('tools__describe')
+    expect(ompBundle.tools.map((t) => t.name)).toContain('memory__read')
+
+    const describeTool = ompBundle.tools.find((t) => t.name === 'tools__describe')!
+    const described = await describeTool.execute(
+      { domain: 'workspace' },
+      { toolCallId: 'omp-1', signal: new AbortController().signal, sendUpdate: () => undefined },
+    )
+    const content = typeof described === 'string' ? described : String(described.content)
+    expect(content).toContain('workspace.edit')
   })
 })

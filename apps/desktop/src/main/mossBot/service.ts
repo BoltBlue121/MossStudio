@@ -36,6 +36,7 @@ import {
   type MossBotToolPackPreset,
 } from '@shared/mossBotToolPacks'
 import { buildDynamicPolicyDigest, buildMossBotTools, computeOmpHeadHash } from './capabilityBridge'
+import { buildUnifiedOmpTools } from './unifiedBridge'
 import { formatMemoryDigest, getMemoryOverview, getMemoryRevisionKey } from './memoryStore'
 import {
   addProjectBoard,
@@ -793,7 +794,8 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
     }
     const unattended = thread.role === 'worker' && thread.projectKey?.startsWith('ext:') === true
     const dispatcher = boundDispatcher
-    const toolBundle = buildMossBotTools({
+    const buildToolsFn = getSettings().unifiedAgentToolsEnabled === true ? buildUnifiedOmpTools : buildMossBotTools
+    const toolBundle = buildToolsFn({
       agentMode,
       unattended,
       dispatcher: unattended
