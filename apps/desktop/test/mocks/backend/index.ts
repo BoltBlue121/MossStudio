@@ -21,6 +21,7 @@
 import { schemas, type ImageEditChannel } from '@shared/schemas'
 import { bestBundleFor, cliGpuUuids, generationGpus, isFileBundle } from '@shared/bundleFit'
 import { Events, Ipc, type EventChannel } from '@shared/channels'
+import { normalizeExternalAgentPolicy, type ExternalAgentPolicyPatch } from '@shared/externalAgentPolicy'
 import {
   COLLECTOR_VERSION,
   CONTACT_MAX_BYTES,
@@ -578,6 +579,74 @@ function defaultHandlers(): Map<string, Handler> {
     }
     return state.settings
   })
+  let mockSessionSeq = 0
+  let mockSessions: Array<{
+    sessionRef: string
+    displayName: string
+    verified: boolean
+    projectId?: string
+    projectName?: string
+    bindingEpoch: number
+    permissionMode: 'readonly' | 'plan' | 'confirm' | 'auto'
+    delivery: 'lazy' | 'direct'
+    visibleCount: number
+    availableCount: number
+    lastSeenAt: string
+  }> = [
+    {
+      sessionRef: 'ext-mock-1',
+      displayName: 'Mock MCP Client',
+      verified: true,
+      bindingEpoch: 1,
+      permissionMode: 'confirm',
+      delivery: 'lazy',
+      visibleCount: 8,
+      availableCount: 32,
+      lastSeenAt: FIXTURE_NOW,
+    },
+  ]
+  const emitMockSessions = (emit: HandlerContext['emit']) => {
+    mockSessionSeq += 1
+    emit(Events.externalSessionsChanged, { seq: mockSessionSeq, sessions: mockSessions.map((s) => ({ ...s })) })
+  }
+  h.set(Ipc.externalAgentPolicySet, (payload, { state }) => {
+    const input = p<{ expectedRevision?: number; patch: ExternalAgentPolicyPatch }>(payload)
+    const current = normalizeExternalAgentPolicy(state.settings.externalAgentPolicy)
+    if (typeof input.expectedRevision === 'number' && input.expectedRevision !== current.revision) {
+      throw new MockIpcError('E_POLICY_CONFLICT', '外部 Agent 权限配置已被其他窗口更新，请重试')
+    }
+    const next = normalizeExternalAgentPolicy({
+      ...current,
+      ...input.patch,
+      revision: current.revision + 1,
+    })
+    state.settings = { ...state.settings, externalAgentPolicy: next }
+    return { policy: next, settings: state.settings }
+  })
+  h.set(Ipc.externalSessionsList, () => ({ seq: mockSessionSeq, sessions: mockSessions.map((s) => ({ ...s })) }))
+  h.set(Ipc.externalSessionBind, (payload, { emit }) => {
+    const input = p<{ sessionRef: string; projectId: string | null; projectName?: string }>(payload)
+    const target = mockSessions.find((s) => s.sessionRef === input.sessionRef)
+    if (!target) return null
+    target.bindingEpoch += 1
+    if (input.projectId === null) {
+      delete target.projectId
+      delete target.projectName
+    } else {
+      target.projectId = input.projectId
+      target.projectName = input.projectName ?? input.projectId
+    }
+    emitMockSessions(emit)
+    return { ...target }
+  })
+  h.set(Ipc.externalSessionRevoke, (payload, { emit }) => {
+    const { id } = p<{ id: string }>(payload)
+    const before = mockSessions.length
+    mockSessions = mockSessions.filter((s) => s.sessionRef !== id)
+    if (mockSessions.length !== before) emitMockSessions(emit)
+    return { ok: mockSessions.length !== before }
+  })
+  h.set(Ipc.externalActiveProjectSet, () => ({ epoch: mockSessionSeq + 1 }))
 
   // Environment & updates
   h.set(Ipc.envScan, (_, { state }) => state.env)

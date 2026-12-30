@@ -12,6 +12,7 @@ import { Button, Group, LoadingRow, Row, Section, useToast } from '../../compone
 import { SectionBody, SwitchRow, TextSetting, errorText, useSaveSettings } from './fields'
 import { ImageEditSettings } from './ImageEditSettings'
 import { GbcSettings } from './GbcSettings'
+import { ExternalAgentSection } from './ExternalAgentSection'
 
 export function FeaturesSection(): React.JSX.Element {
   const settings = useApp((state) => state.settings)!
@@ -32,6 +33,7 @@ export function FeaturesSection(): React.JSX.Element {
           ))}
         </Group>
       </Section>
+      {settings.externalAgentsEnabled === true && <ExternalAgentSection />}
       {settings.externalImageEditEnabled === true && <ImageEditSettings />}
       {settings.gbcEnabled ? <GbcSettings /> : null}
       {settings.lanWebEnabled ? <LanAccess /> : null}

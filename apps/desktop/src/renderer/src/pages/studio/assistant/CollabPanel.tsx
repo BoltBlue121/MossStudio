@@ -2,11 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { MarkdownProps } from '@openai/apps-sdk-ui/components/Markdown'
 import { BarChart3, Loader2, Plug, Square } from 'lucide-react'
 import type { AgentProject } from '@shared/agentHub'
+import { Ipc } from '@shared/channels'
+import { normalizeExternalAgentPolicy, type ExternalAgentPolicy } from '@shared/externalAgentPolicy'
+import type { Settings } from '@shared/types'
+import { AgentPermissionPicker } from '../../../components/common/AgentPermissionPicker'
 import { Notice } from '../../../components/common/Notice'
 import { safeReplyImages } from '../../../components/common/safeMarkdown'
 import { DesktopSessionBar, useWorkspaceChoice } from './DesktopSessionBar'
 import { Button, cn, EmptyState, Field, FieldLabel, Input, LoadingRow, MarkdownBody, Textarea } from '../../../components/ui'
-import { ApiError } from '../../../lib/api'
+import { ApiError, call } from '../../../lib/api'
+import { useApp } from '../../../store'
 import { AgentSessionBar, AgentSwitcher, type AgentAction } from './AgentBackendBar'
 import { ApprovalDock, useApprovals, useInlineApprovalDock } from './ApprovalDock'
 import { AttachmentTray, imageFilesOf, useAttachments } from './AttachmentTray'
@@ -298,7 +303,33 @@ export function CollabPanel({
       onResolve={(id, decision) => void approvals.resolve(id, decision)}
     />
   )
-  const toolbar = <CollabToolbar client={client} profile={profile} onProfileChange={setProfile} onOpenWizard={() => setWizardOpen(true)} />
+  const settings = useApp((state) => state.settings)
+  const externalPolicy = normalizeExternalAgentPolicy(settings?.externalAgentPolicy)
+  const [savingPermission, setSavingPermission] = useState(false)
+  const toolbar = (
+    <div className="inline-flex shrink-0 items-center gap-1">
+      <AgentPermissionPicker
+        compact
+        value={externalPolicy.permissionMode}
+        disabled={savingPermission}
+        label="外部 Agent 操作许可"
+        dataTestId="external-agent-toolbar"
+        onChange={(permissionMode) => {
+          setSavingPermission(true)
+          void call<{ policy: ExternalAgentPolicy; settings: Settings }>(Ipc.externalAgentPolicySet, {
+            expectedRevision: externalPolicy.revision,
+            patch: { permissionMode },
+          })
+            .then((res) => {
+              if (res?.settings) useApp.setState({ settings: res.settings })
+            })
+            .catch((error: unknown) => fail(error))
+            .finally(() => setSavingPermission(false))
+        }}
+      />
+      <CollabToolbar client={client} profile={profile} onProfileChange={setProfile} onOpenWizard={() => setWizardOpen(true)} />
+    </div>
+  )
   const shared: ChatShared = {
     client,
     board,

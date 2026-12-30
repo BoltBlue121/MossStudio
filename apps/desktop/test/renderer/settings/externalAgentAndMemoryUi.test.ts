@@ -1,9 +1,15 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { Ipc } from '@shared/channels'
 import type { MossBotMemoryOverview } from '@shared/mossBot'
+import { useApp } from '@renderer/store'
 import { ToastProvider } from '@renderer/components/ui'
+import { ExternalAgentSection } from '@renderer/pages/settings/ExternalAgentSection'
 import { MossBotMemoryPanel } from '@renderer/pages/mossBot/MossBotMemoryPanel'
+import { createMockBackend } from '@test/mocks/backend'
+import { settingsFixture } from '@test/mocks/backend/fixtures'
+import { scenario } from '@test/mocks/backend/scenarios'
 
 beforeAll(() => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -33,6 +39,73 @@ function setTextarea(el: HTMLTextAreaElement, value: string): void {
     el.dispatchEvent(new Event('input', { bubbles: true }))
   })
 }
+
+const settle = async (): Promise<void> => {
+  for (let i = 0; i < 4; i++) await act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
+}
+
+function selectValue(el: HTMLSelectElement, value: string): void {
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(el, value)
+    el.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+}
+
+describe('ExternalAgentSection permissions, preset opt-in preservation, and session binding', () => {
+  it('switches 4-tier permissions, preserves explicit memory denial across presets, binds project and revokes live sessions', async () => {
+    const initial = settingsFixture({ externalAgentsEnabled: true })
+    const backend = createMockBackend(scenario('mossBot', { settings: initial }))
+    backend.install()
+    const prev = useApp.getState().settings
+    useApp.setState({ settings: initial })
+
+    try {
+      const view = mount(createElement(ExternalAgentSection))
+      await settle()
+
+      // 1. Default memoryAccess is 'off' (P1-20); switching presets preserves explicit memory denial.
+      expect(useApp.getState().settings?.externalAgentPolicy?.memoryAccess).toBe('off')
+      const paintPreset = [...view.querySelectorAll('button')].find((b) => b.textContent === '绘画创作') as HTMLButtonElement
+      await act(async () => paintPreset.click())
+      await settle()
+      expect(useApp.getState().settings?.externalAgentPolicy?.memoryAccess).toBe('off')
+      expect(useApp.getState().settings?.externalAgentPolicy?.domainIds).not.toContain('memory')
+
+      // 2. 4-tier permission picker updates externalAgentPolicy via optimistic CAS IPC.
+      const picker = view.querySelector<HTMLButtonElement>('[data-permission-picker="external-agent-settings"]')!
+      expect(picker.textContent).toContain('逐步确认')
+      act(() => picker.click())
+      const autoItem = [...document.querySelectorAll('[role="menuitem"]')].find((el) =>
+        el.textContent?.includes('标准自主'),
+      ) as HTMLButtonElement
+      await act(async () => autoItem.click())
+      await settle()
+      expect(useApp.getState().settings?.externalAgentPolicy?.permissionMode).toBe('auto')
+
+      // 3. Explicit project binding dropdown binds and updates the stateful mock session (P1-16 & P1-23).
+      const bindSelect = view.querySelector<HTMLSelectElement>('[data-session-bind-select="ext-mock-1"]')!
+      expect(bindSelect).toBeTruthy()
+      const firstProjectId = [...bindSelect.options].find((o) => o.value !== '')?.value
+      expect(firstProjectId).toBeTruthy()
+      selectValue(bindSelect, firstProjectId!)
+      await settle()
+      expect(backend.callsTo(Ipc.externalSessionBind)).toEqual([
+        expect.objectContaining({ sessionRef: 'ext-mock-1', projectId: firstProjectId }),
+      ])
+
+      // 4. Revoking the session removes it via IPC and Events.externalSessionsChanged.
+      const revokeBtn = view.querySelector<HTMLButtonElement>('[data-session-revoke="ext-mock-1"]')!
+      await act(async () => revokeBtn.click())
+      await settle()
+      expect(backend.callsTo(Ipc.externalSessionRevoke)).toEqual([{ id: 'ext-mock-1' }])
+      expect(view.querySelector('[data-external-session="ext-mock-1"]')).toBeNull()
+    } finally {
+      act(() => root?.unmount())
+      root = null
+      act(() => useApp.setState({ settings: prev }))
+    }
+  })
+})
 
 describe('draft-safe MossBotMemoryPanel', () => {
   const noop = vi.fn(async () => undefined)

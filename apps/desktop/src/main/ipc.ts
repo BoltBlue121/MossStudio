@@ -11,7 +11,7 @@ import { listRemoteWorkerLoras, changeRemoteWorkerLora, listRemoteWorkerModels }
 import { mergeLoraMeta } from './services/loraProfiles'
 import { resolveAdapterFile } from './services/models'
 import type { CapabilityId } from '@shared/capabilities'
-import { createBuiltinMainDispatcher, listCapabilityAudit } from './capabilities'
+import { createBuiltinMainDispatcher, externalSessionRegistry, listCapabilityAudit } from './capabilities'
 import { agentPicturePath } from './capabilities/agentPaths'
 import {
   getActiveMcpServer,
@@ -110,7 +110,7 @@ import {
   submitManualFeedback,
   syncFeedbackSettings,
 } from './services/feedback'
-import { clearLegacyGithubToken, getSettings, updateSettings } from './services/settings'
+import { clearLegacyGithubToken, getSettings, updateExternalAgentPolicy, updateSettings } from './services/settings'
 import { updaterApi } from './update'
 import { clearEngineAutoUpdateHold, recordManualEngineInstall, startEngineAutoUpdate } from './services/engineAutoUpdate'
 import { cancelMossInferDownload, getMossInferDownloadState, listMossInferReleases } from './services/mossInferDownload'
@@ -408,17 +408,37 @@ export async function runToolInStudioWindow(
   return runToolOnWebContents(win.webContents, call, mode, conversationId, timeoutMs, options?.silentMount === true)
 }
 
+function rejectPendingExternalApprovals(): void {
+  for (const item of capabilityApprovalQueue.listPending('external-agent')) {
+    capabilityApprovalQueue.resolve(item.id, 'reject', ['external-agent'])
+  }
+}
+
+let sharedApplySettingsPatch: ((patch: Partial<Settings>) => Promise<Settings>) | undefined
+
+function mcpStartOptions(settings: Settings) {
+  return {
+    runInRenderer: runToolInStudioWindow,
+    useUnifiedCatalog: settings.unifiedAgentToolsEnabled === true,
+    onSessionRevoked: () => rejectPendingExternalApprovals(),
+    applySettingsPatch: (patch: Partial<Settings>) =>
+      sharedApplySettingsPatch ? sharedApplySettingsPatch(patch) : Promise.resolve(updateSettings(patch)),
+  }
+}
+
 /**
  * Starts or stops everything behind 设置 › 功能 › 外部 Agent. Off, nothing
  * listens, the discovery file is gone and every Agent child process is ended.
  */
 export async function syncExternalAgents(settings: Settings): Promise<void> {
   if (externalAgentsOn(settings)) {
-    await startMcpServer({ runInRenderer: runToolInStudioWindow })
+    await startMcpServer(mcpStartOptions(settings))
     // A new app version runs from another folder: clients registered earlier are pointed at it.
     void refreshMcpClientRegistrations().catch((error: unknown) => console.warn('[mcp]', error))
     return
   }
+  externalSessionRegistry.clearAll()
+  rejectPendingExternalApprovals()
   await Promise.all([stopMcpServer(), stopAgentHub()])
   // One left by a crash would point clients at a dead port and token.
   rmSync(paths.mcpDiscovery(), { force: true })
@@ -623,8 +643,35 @@ export function registerIpc(): void {
     return input?.includeToken && state.running ? { ...state, bridge: bridgeLaunch(state) } : state
   })
   handleExternal(Ipc.mcpSetProfile, schemas.mcpSetProfile, async ({ profile, enabledPacks }) => {
-    const server = getActiveMcpServer() ?? (await startMcpServer({ runInRenderer: runToolInStudioWindow }))
+    const server = getActiveMcpServer() ?? (await startMcpServer(mcpStartOptions(getSettings())))
     return server.setProfile(profile, enabledPacks as CapabilityId[] | undefined)
+  })
+  handleExternal(Ipc.externalAgentPolicySet, schemas.externalAgentPolicySet, ({ expectedRevision, patch }) => {
+    const result = updateExternalAgentPolicy(patch, expectedRevision)
+    rejectPendingExternalApprovals()
+    getActiveMcpServer()?.refreshDiscovery()
+    emit(Events.settingsChanged, result.settings)
+    return result
+  })
+  handleExternal(Ipc.externalSessionsList, null, () => externalSessionRegistry.snapshot())
+  handleExternal(Ipc.externalSessionBind, schemas.externalSessionBind, ({ sessionRef, projectId, projectName }) => {
+    const updated = externalSessionRegistry.bindProject(sessionRef, projectId, projectName)
+    rejectPendingExternalApprovals()
+    return updated
+  })
+  handleExternal(Ipc.externalSessionRevoke, schemas.externalSessionRevoke, ({ id }) => {
+    const ok = externalSessionRegistry.revokeSession(id)
+    if (ok) rejectPendingExternalApprovals()
+    return { ok }
+  })
+  handle(Ipc.externalActiveProjectSet, schemas.externalActiveProjectSet, ({ projectId, projectName }) => {
+    const before = externalSessionRegistry.getProjectEpoch()
+    const epoch = externalSessionRegistry.setActiveStudioProject(projectId ? { id: projectId, name: projectName } : null)
+    if (epoch !== before) rejectPendingExternalApprovals()
+    return { epoch }
+  })
+  externalSessionRegistry.onChange((snapshot) => {
+    emit(Events.externalSessionsChanged, snapshot)
   })
 
   const workerProfileFor = async ({ hostId, providerId }: { hostId?: string; providerId?: string }) => {
@@ -1027,7 +1074,7 @@ export function registerIpc(): void {
 
   handle(Ipc.settingsGet, null, () => getSettings())
 
-  handle(Ipc.settingsUpdate, schemas.settingsUpdate, async (patch) => {
+  const applyValidatedSettings = async (patch: Partial<Settings> & { hfToken?: string | null; githubToken?: string | null }) => {
     const before = getSettings()
     const { hfToken, githubToken, ...settingsPatch } = patch
     if (hfToken !== undefined) saveHfToken('local', hfToken)
@@ -1061,6 +1108,9 @@ export function registerIpc(): void {
     }
     if (externalAgentsOn(before) !== externalAgentsOn(settings)) {
       await syncExternalAgents(settings).catch((error: unknown) => console.warn('[mcp]', error))
+    } else if (before.unifiedAgentToolsEnabled !== settings.unifiedAgentToolsEnabled && externalAgentsOn(settings)) {
+      await stopMcpServer().catch(() => undefined)
+      await startMcpServer(mcpStartOptions(settings)).catch((error: unknown) => console.warn('[mcp]', error))
     } else if (before.mossBotEnabled !== settings.mossBotEnabled) {
       getActiveMcpServer()?.refreshDiscovery()
     }
@@ -1071,6 +1121,7 @@ export function registerIpc(): void {
       (before.mossBotProviderId !== settings.mossBotProviderId ||
         before.languageProviderId !== settings.languageProviderId ||
         before.mossBotOmpPath !== settings.mossBotOmpPath ||
+        before.unifiedAgentToolsEnabled !== settings.unifiedAgentToolsEnabled ||
         before.externalImageEditEnabled !== settings.externalImageEditEnabled ||
         before.gbcEnabled !== settings.gbcEnabled ||
         before.trainingEnabled !== settings.trainingEnabled ||
@@ -1092,7 +1143,10 @@ export function registerIpc(): void {
       refreshSharedModelsInBackground(true)
     }
     return settings
-  })
+  }
+  sharedApplySettingsPatch = (patch) => applyValidatedSettings(patch)
+
+  handle(Ipc.settingsUpdate, schemas.settingsUpdate, (patch) => applyValidatedSettings(patch))
 
   handle(Ipc.envScan, null, () => scanEnvironment(getSettings(), (event) => emit(Events.envProgress, event)))
 

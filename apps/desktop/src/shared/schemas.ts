@@ -661,6 +661,15 @@ export const schemas = {
     projectName: z.string().trim().max(120).optional(),
   }),
 
+  externalSessionRevoke: z.strictObject({
+    id: z.string().trim().min(1).max(128),
+  }),
+
+  externalActiveProjectSet: z.strictObject({
+    projectId: z.string().trim().min(1).max(128).nullable(),
+    projectName: z.string().trim().max(120).optional(),
+  }),
+
   mossInferDownload: z.object({
     channel: z.enum(['stable', 'dev']),
     /** Package ids to install; omitted = what the plan says is missing. */

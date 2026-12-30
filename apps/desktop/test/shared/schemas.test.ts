@@ -1799,6 +1799,17 @@ const cases = {
     accepts: { unbind: { sessionRef: 'ext-sess-1', projectId: null } },
     rejects: { emptyRef: { sessionRef: '', projectId: 'proj_1' }, extra: { sessionRef: 'ext-sess-1', projectId: null, extra: 1 } },
   },
+
+  externalSessionRevoke: {
+    valid: { id: 'ext-sess-1' },
+    rejects: { empty: { id: '' }, extra: { id: 'ext-sess-1', extra: 1 } },
+  },
+
+  externalActiveProjectSet: {
+    valid: { projectId: 'proj_1', projectName: 'Poster A' },
+    accepts: { clear: { projectId: null } },
+    rejects: { emptyId: { projectId: '' }, extra: { projectId: null, extra: 1 } },
+  },
 } satisfies Record<keyof Schemas, SchemaCase>
 
 const schemaFor = (name: keyof Schemas) => schemas[name] as unknown as z.ZodType
@@ -1843,6 +1854,8 @@ const STRICT = new Set<keyof Schemas>([
   'mossBotSend',
   'externalAgentPolicySet',
   'externalSessionBind',
+  'externalSessionRevoke',
+  'externalActiveProjectSet',
   'mossBotThreadCreate',
   'mossBotThreadActivate',
   'mossBotThreadProviderSet',

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Ipc } from '@shared/channels'
 import type { JobRecord, ProjectCanvas, ProjectDocument, ProjectSummary } from '@shared/types'
+import { call } from '../../lib/api'
 import { electronStudioClient, type StudioClient } from '../../lib/studioClient'
 import type { Rect } from './boardLayout'
 import { applyJobs, copyAsLayout, createLayoutCanvas, migrateCanvases, removeCanvasFrom, settingsFrom } from './canvases'
@@ -850,6 +852,12 @@ export function useStudioProject(options: {
   const selectedCanvas = canvases.find((canvas) => canvas.id === selectedCanvasId) ?? null
   const dirty = snapshot !== lastSaved.current && (projectId !== null || canvases.length > 0)
   const saveStatus: SaveStatus = saveError ? 'error' : saving > 0 || dirty ? 'saving' : projectId ? 'saved' : 'idle'
+
+  // Sync the active Studio project to the main-process ExternalSessionRegistry for follow-mode binding.
+  useEffect(() => {
+    if (!loaded) return
+    void call(Ipc.externalActiveProjectSet, { projectId, ...(projectId ? { projectName } : {}) }).catch(() => undefined)
+  }, [loaded, projectId, projectName])
 
   return {
     loaded,
