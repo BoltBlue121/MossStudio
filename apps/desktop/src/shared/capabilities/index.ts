@@ -74,6 +74,50 @@ export {
   type ToolProfileOptions,
 } from './profiles'
 
+export { assertUniqueWireNames, fromWireName, toWireName, WIRE_SEPARATOR } from './wire'
+
+export {
+  capabilityFail,
+  capabilityImageResult,
+  capabilityOk,
+  fromLegacyAiToolResult,
+  makeHandoffHint,
+  structuredToolError,
+  toMcpToolCallResult,
+  toOmpToolResult,
+  type CapabilityBlock,
+  type CapabilityErrorInfo,
+  type CapabilityHandoffHint,
+  type CapabilityImageBlock,
+  type CapabilityResult,
+  type CapabilityTextBlock,
+} from './result'
+
+export {
+  ALL_LEGACY_NATIVE_BOT_TOOLS,
+  computeToolAnnotations,
+  LEGACY_ENTRY_TO_UNIFIED,
+  projectUnifiedCatalog,
+  resolveUnifiedTarget,
+  TOOL_DOMAIN_DEFINITIONS,
+  UNIFIED_TOOL_BY_ID,
+  UNIFIED_TOOL_BY_WIRE,
+  UNIFIED_TOOL_CATALOG,
+  validateUnifiedCatalogIntegrity,
+  type AgentPermissionMode,
+  type CallerRestriction,
+  type GatewayChannelId,
+  type ResolvedUnifiedTarget,
+  type ToolAnnotations,
+  type ToolDeliveryMode,
+  type ToolDomainDescriptor,
+  type ToolDomainId,
+  type UnifiedOperationSpec,
+  type UnifiedProjectionOptions,
+  type UnifiedProjectionResult,
+  type UnifiedToolSpec,
+} from './unifiedCatalog'
+
 import { APP_CAPABILITY_PACKS } from './appPacks'
 import { createCapabilityRegistry, type CapabilityRegistry } from './registry'
 import { STUDIO_CAPABILITY_PACKS } from './studioPacks'

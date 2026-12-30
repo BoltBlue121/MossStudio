@@ -8,6 +8,7 @@ import {
   composeOfficialGuide,
   isMutatingEffects,
   sha256Text,
+  toMcpToolCallResult,
   MOSS_PROMPTCRAFT_SKILL_MD,
   MOSS_LAYOUT_DESIGN_SKILL_MD,
   type ActionDescriptor,
@@ -15,7 +16,18 @@ import {
   type GuideTopic,
   type ToolProfileId,
 } from '@shared/capabilities'
-import { createBuiltinMainDispatcher, listCapabilityAudit, type MainCapabilityDispatcher } from '../capabilities'
+import { normalizeExternalAgentPolicy, resolveExternalAgentAllowedOperations, type ExternalAgentPolicy } from '@shared/externalAgentPolicy'
+import {
+  buildUnifiedWireTools,
+  createBuiltinMainDispatcher,
+  executeUnifiedTool,
+  externalSessionRegistry,
+  listCapabilityAudit,
+  type ExternalSessionRegistry,
+  type MainCapabilityDispatcher,
+  type UnifiedExecutionContext,
+} from '../capabilities'
+import { buildScopedMemoryDigest } from '../mossBot/memoryStore'
 import { app } from 'electron'
 import { paths } from '../lib/paths'
 import { getSettings } from '../services/settings'
@@ -69,6 +81,7 @@ export const MCP_RESOURCE_URIS = {
   full: 'mossstudio://skill/full',
   workbenchContext: 'mossstudio://context/workbench',
   recentAudit: 'mossstudio://audit/recent',
+  memoryGlobalDigest: 'mossstudio://memory/global/digest',
 } as const
 
 /** The workflow part of `initialize`'s instructions; the stdio bridge sends a copy when it answers `initialize` offline. */
@@ -101,6 +114,12 @@ export interface McpServerOptions {
   initialPacks?: readonly CapabilityId[]
   discoveryPath?: string
   port?: number
+  /** Enable the unified 65-tool catalog, 4-tier permission mode, lazy gateway and shared L2/L3/L4 memory. */
+  useUnifiedCatalog?: boolean
+  /** Live policy reader (defaults to `getSettings().externalAgentPolicy`). */
+  getPolicy?: () => ExternalAgentPolicy
+  /** Trusted external session registry (defaults to shared `externalSessionRegistry`). */
+  sessions?: ExternalSessionRegistry
 }
 
 interface JsonRpcRequest {
@@ -449,11 +468,56 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
     }
   }
 
-  async function handleRpc(raw: JsonRpcRequest, signal: AbortSignal, selected: ToolProfileId): Promise<{ status: number; body?: unknown }> {
+  const useUnified = options.useUnifiedCatalog === true
+  const readPolicy = (): ExternalAgentPolicy =>
+    normalizeExternalAgentPolicy(options.getPolicy ? options.getPolicy() : getSettings().externalAgentPolicy)
+  const sessions = options.sessions ?? externalSessionRegistry
+  const readFlagsForUnified = (): Record<string, boolean> => {
+    const s = getSettings()
+    return {
+      gbcEnabled: s.gbcEnabled === true,
+      trainingEnabled: s.trainingEnabled === true,
+      remoteHostsEnabled: s.remoteHostsEnabled === true,
+      workerHostsEnabled: s.remoteHostsEnabled === true && s.workerHostsEnabled === true,
+      externalImageEditEnabled: s.externalAgentsEnabled === true && s.externalImageEditEnabled === true,
+      agentProblemReportEnabled: s.agentProblemReportEnabled === true,
+      mossBotDelegateEnabled: s.externalAgentsEnabled === true && s.mossBotEnabled === true,
+    }
+  }
+  const buildUnifiedProjection = (selected: ToolProfileId) => {
+    const policy = readPolicy()
+    const allowedOriginalIds = resolveExternalAgentAllowedOperations(policy, readFlagsForUnified())
+    const botOnly = selected === 'bot-only' || policy.preset === 'bot-only'
+    const projected = buildUnifiedWireTools(
+      {
+        source: 'external-agent',
+        delivery: policy.delivery,
+        permissionMode: policy.permissionMode,
+        allowedOriginalIds,
+        botOnly,
+      },
+      dispatcher,
+    )
+    sessions.setPolicySnapshot({
+      permissionMode: policy.permissionMode,
+      delivery: policy.delivery,
+      visibleCount: projected.visibleCount,
+      availableCount: projected.availableCount,
+    })
+    return { policy, projected }
+  }
+
+  async function handleRpc(
+    raw: JsonRpcRequest,
+    signal: AbortSignal,
+    selected: ToolProfileId,
+    sessionHeader?: string,
+  ): Promise<{ status: number; body?: unknown; headers?: Record<string, string> }> {
     const view = () => activeProjected(selected)
     const id = raw.id === undefined ? null : (raw.id as string | number | null)
     const method = typeof raw.method === 'string' ? raw.method : ''
     const params = raw.params && typeof raw.params === 'object' && !Array.isArray(raw.params) ? (raw.params as Record<string, unknown>) : {}
+    const existingSession = sessions.getByToken(sessionHeader)
 
     if (raw.jsonrpc !== '2.0' || !method) {
       return { status: 400, body: rpcError(id, -32600, 'Invalid JSON-RPC 2.0 request') }
@@ -470,6 +534,45 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
 
     if (method === 'initialize') {
       const requested = typeof params.protocolVersion === 'string' ? params.protocolVersion : ''
+      const clientInfo = params.clientInfo && typeof params.clientInfo === 'object' ? (params.clientInfo as { name?: unknown }) : undefined
+      const displayName = typeof clientInfo?.name === 'string' && clientInfo.name.trim() ? clientInfo.name.trim() : '外部 Agent'
+      const issued = useUnified && !existingSession ? sessions.createSession({ displayName, verified: true }) : null
+      const headers = issued ? { 'Mcp-Session-Id': issued.sessionToken } : undefined
+      if (useUnified) {
+        const { policy, projected } = buildUnifiedProjection(selected)
+        const memoryHint =
+          policy.memoryAccess !== 'off'
+            ? 'Tiered memory (L2 project / L3 global / L4 lessons) is enabled: call memory__read(view="digest") when entering a project and memory__read(view="recall") before creative decisions.'
+            : ''
+        const lazyHint =
+          policy.delivery === 'lazy'
+            ? 'Lazy delivery is active: use tools__describe to browse additional authorized tools and tools__read / tools__apply / tools__maintain to invoke them by risk tier.'
+            : ''
+        return {
+          status: 200,
+          headers,
+          body: rpcOk(id, {
+            protocolVersion: MCP_SUPPORTED_VERSIONS.includes(requested) ? requested : MCP_PROTOCOL_VERSION,
+            capabilities: {
+              tools: { listChanged: true },
+              resources: { listChanged: true },
+              prompts: { listChanged: false },
+            },
+            serverInfo: {
+              name: 'mossstudio',
+              version: appInfo().appVersion,
+            },
+            instructions: [
+              `MossStudio unified MCP server active (mode=${policy.permissionMode}, delivery=${policy.delivery}, visible=${projected.visibleCount}, available=${projected.availableCount}).`,
+              memoryHint,
+              lazyHint,
+              MCP_WORKFLOW_INSTRUCTIONS,
+            ]
+              .filter(Boolean)
+              .join(' '),
+          }),
+        }
+      }
       const projected = view()
       return {
         status: 200,
@@ -494,6 +597,21 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
     }
 
     if (method === 'tools/list') {
+      if (useUnified) {
+        const { projected } = buildUnifiedProjection(selected)
+        return {
+          status: 200,
+          body: rpcOk(id, {
+            tools: projected.tools.map((t) => ({
+              name: t.name,
+              title: t.title,
+              description: `[${t.id}] ${t.description}`,
+              inputSchema: t.inputSchema,
+              annotations: t.annotations,
+            })),
+          }),
+        }
+      }
       const projected = view()
       return {
         status: 200,
@@ -522,10 +640,36 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
           : {}
       const meta =
         params._meta && typeof params._meta === 'object' && !Array.isArray(params._meta) ? (params._meta as Record<string, unknown>) : {}
+      const conversationId = typeof meta.conversationId === 'string' ? meta.conversationId : undefined
+
+      if (useUnified) {
+        const { policy, projected } = buildUnifiedProjection(selected)
+        const followActive = policy.projectBinding === 'follow' ? sessions.getActiveStudioProject() : null
+        const boundProjectId = existingSession?.projectId ?? followActive?.id
+        const bindingEpoch = existingSession?.bindingEpoch ?? followActive?.epoch
+        const effectiveMode = meta.mode === 'advanced' && policy.permissionMode !== 'readonly' ? 'plan' : policy.permissionMode
+        const unifiedCtx: UnifiedExecutionContext = {
+          source: 'external-agent',
+          sessionRef: existingSession?.sessionRef,
+          conversationId,
+          permissionMode: effectiveMode,
+          delivery: policy.delivery,
+          allowedOriginalIds: projected.callableOriginalIds,
+          allowedMemoryScopes: policy.memoryAccess === 'off' ? [] : policy.memoryScopes,
+          boundProjectId,
+          bindingEpoch,
+          botOnly: selected === 'bot-only' || policy.preset === 'bot-only',
+          signal,
+          requestApproval: dispatcher.requestApproval,
+          runInRenderer: options.runInRenderer,
+        }
+        const unifiedResult = await executeUnifiedTool(wireName, args, unifiedCtx, dispatcher)
+        return { status: 200, body: rpcOk(id, toMcpToolCallResult(unifiedResult)) }
+      }
+
       const mode: AgentMode = profile === 'proposal-only' || meta.mode === 'advanced' ? 'advanced' : 'auto'
       // Only what tools/list offered can be called: the profile is a boundary, not a menu.
       const allowed = new Set(view().actions.map((action) => action.id))
-      const conversationId = typeof meta.conversationId === 'string' ? meta.conversationId : undefined
 
       if (canonicalOrAlias === 'system.guide.read' && args.profile === undefined) {
         const projected = activeProjected()
@@ -583,38 +727,89 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
     }
 
     if (method === 'resources/list') {
+      const baseResources: Array<{ uri: string; name: string; description?: string; mimeType: string }> = [
+        { uri: MCP_RESOURCE_URIS.promptcraft, name: 'MOSS Official Promptcraft Skill', mimeType: 'text/markdown' },
+        { uri: MCP_RESOURCE_URIS.layout, name: 'MOSS Official Layout Design Skill', mimeType: 'text/markdown' },
+        { uri: MCP_RESOURCE_URIS.full, name: 'MossStudio Full Drawing Skill', mimeType: 'text/markdown' },
+        {
+          uri: MCP_RESOURCE_URIS.activeSkill,
+          name: 'MossStudio Active Skill (SKILL.md)',
+          description: `Dynamically synthesized Markdown Skill matching the active Tool Profile (${selected}).`,
+          mimeType: 'text/markdown',
+        },
+        {
+          uri: MCP_RESOURCE_URIS.workbenchContext,
+          name: 'MossStudio Workbench Context',
+          description: 'Live snapshot of projects, models, engine, jobs, and active capability summary.',
+          mimeType: 'application/json',
+        },
+        {
+          uri: MCP_RESOURCE_URIS.recentAudit,
+          name: 'MossStudio Recent Audit Log',
+          description: 'Recent capability execution audit records (操作留痕).',
+          mimeType: 'application/json',
+        },
+      ]
+      if (useUnified && selected !== 'bot-only') {
+        const policy = readPolicy()
+        if (policy.memoryAccess !== 'off' && policy.memoryScopes.includes('global')) {
+          baseResources.push({
+            uri: MCP_RESOURCE_URIS.memoryGlobalDigest,
+            name: 'MossStudio Global Memory Digest (L3/L4)',
+            description: 'Read-only fixed-budget digest of global creative profile, topics, and active lessons.',
+            mimeType: 'application/json',
+          })
+        }
+        const boundProj =
+          existingSession?.projectId ?? (policy.projectBinding === 'follow' ? sessions.getActiveStudioProject()?.id : undefined)
+        if (policy.memoryAccess !== 'off' && policy.memoryScopes.includes('project') && boundProj) {
+          baseResources.push({
+            uri: `mossstudio://memory/projects/${boundProj}/digest`,
+            name: `MossStudio Project Memory Digest (${boundProj})`,
+            description: 'Read-only fixed-budget L2 project memory digest for the bound project.',
+            mimeType: 'application/json',
+          })
+        }
+      }
       return {
         status: 200,
-        body: rpcOk(id, {
-          resources: [
-            { uri: MCP_RESOURCE_URIS.promptcraft, name: 'MOSS Official Promptcraft Skill', mimeType: 'text/markdown' },
-            { uri: MCP_RESOURCE_URIS.layout, name: 'MOSS Official Layout Design Skill', mimeType: 'text/markdown' },
-            { uri: MCP_RESOURCE_URIS.full, name: 'MossStudio Full Drawing Skill', mimeType: 'text/markdown' },
-            {
-              uri: MCP_RESOURCE_URIS.activeSkill,
-              name: 'MossStudio Active Skill (SKILL.md)',
-              description: `Dynamically synthesized Markdown Skill matching the active Tool Profile (${selected}).`,
-              mimeType: 'text/markdown',
-            },
-            {
-              uri: MCP_RESOURCE_URIS.workbenchContext,
-              name: 'MossStudio Workbench Context',
-              description: 'Live snapshot of projects, models, engine, jobs, and active capability summary.',
-              mimeType: 'application/json',
-            },
-            {
-              uri: MCP_RESOURCE_URIS.recentAudit,
-              name: 'MossStudio Recent Audit Log',
-              description: 'Recent capability execution audit records (操作留痕).',
-              mimeType: 'application/json',
-            },
-          ],
-        }),
+        body: rpcOk(id, { resources: baseResources }),
       }
     }
 
     if (method === 'resources/read') {
       const uri = typeof params.uri === 'string' ? params.uri.trim() : ''
+      if (useUnified && (uri === MCP_RESOURCE_URIS.memoryGlobalDigest || uri.startsWith('mossstudio://memory/projects/'))) {
+        const policy = readPolicy()
+        if (policy.memoryAccess === 'off' || selected === 'bot-only') {
+          return { status: 200, body: rpcError(id, -32002, `Memory resource disabled: ${uri}`) }
+        }
+        if (uri === MCP_RESOURCE_URIS.memoryGlobalDigest) {
+          if (!policy.memoryScopes.includes('global')) {
+            return { status: 200, body: rpcError(id, -32002, 'Global memory scope not authorized') }
+          }
+          const digest = buildScopedMemoryDigest({ allowedScopes: ['global'] })
+          return {
+            status: 200,
+            body: rpcOk(id, { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(digest, null, 2) }] }),
+          }
+        }
+        const match = uri.match(/^mossstudio:\/\/memory\/projects\/([A-Za-z0-9_-]{1,128})\/digest$/)
+        if (!match || !policy.memoryScopes.includes('project')) {
+          return { status: 200, body: rpcError(id, -32002, `Unauthorized or invalid memory resource URI: ${uri}`) }
+        }
+        const reqProject = match[1]!
+        const boundProj =
+          existingSession?.projectId ?? (policy.projectBinding === 'follow' ? sessions.getActiveStudioProject()?.id : undefined)
+        if (!boundProj || boundProj !== reqProject) {
+          return { status: 200, body: rpcError(id, -32002, `Session is not bound to project ${reqProject}`) }
+        }
+        const digest = buildScopedMemoryDigest({ allowedScopes: ['project'], projectId: reqProject })
+        return {
+          status: 200,
+          body: rpcOk(id, { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(digest, null, 2) }] }),
+        }
+      }
       const creative =
         uri === MCP_RESOURCE_URIS.promptcraft
           ? MOSS_PROMPTCRAFT_SKILL_MD
@@ -683,29 +878,60 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
     }
 
     if (method === 'prompts/list') {
+      const prompts = [
+        {
+          name: 'mossstudio-prompt-enhancer',
+          title: 'MOSS Official Prompt Enhancer',
+          description: 'Official promptcraft and layout design guidance adapted for MossStudio.',
+          arguments: [],
+        },
+        {
+          name: 'mossstudio-drawing-skill',
+          title: 'MossStudio Drawing Skill',
+          description: 'Inject the active dynamically synthesized MossStudio SKILL.md into the conversation.',
+          arguments: [],
+        },
+      ]
+      if (useUnified && selected !== 'bot-only' && readPolicy().memoryAccess !== 'off') {
+        prompts.push({
+          name: 'mossstudio-resume-project',
+          title: 'Resume Project with Tiered Memory',
+          description: 'Inject the authorized L2/L3/L4 memory digest so the external agent resumes with full context.',
+          arguments: [],
+        })
+      }
       return {
         status: 200,
-        body: rpcOk(id, {
-          prompts: [
-            {
-              name: 'mossstudio-prompt-enhancer',
-              title: 'MOSS Official Prompt Enhancer',
-              description: 'Official promptcraft and layout design guidance adapted for MossStudio.',
-              arguments: [],
-            },
-            {
-              name: 'mossstudio-drawing-skill',
-              title: 'MossStudio Drawing Skill',
-              description: 'Inject the active dynamically synthesized MossStudio SKILL.md into the conversation.',
-              arguments: [],
-            },
-          ],
-        }),
+        body: rpcOk(id, { prompts }),
       }
     }
 
     if (method === 'prompts/get') {
       const promptName = typeof params.name === 'string' ? params.name.trim() : ''
+      if (useUnified && promptName === 'mossstudio-resume-project') {
+        const policy = readPolicy()
+        if (policy.memoryAccess === 'off' || selected === 'bot-only') {
+          return { status: 200, body: rpcError(id, -32602, 'Memory access is disabled for external agents') }
+        }
+        const boundProj =
+          existingSession?.projectId ?? (policy.projectBinding === 'follow' ? sessions.getActiveStudioProject()?.id : undefined)
+        const digest = buildScopedMemoryDigest({ allowedScopes: policy.memoryScopes, projectId: boundProj })
+        return {
+          status: 200,
+          body: rpcOk(id, {
+            description: 'Authorized MossStudio tiered memory digest',
+            messages: [
+              {
+                role: 'user',
+                content: {
+                  type: 'text',
+                  text: digest.digest || '（当前授权范围内暂无已保存的创作记忆）',
+                },
+              },
+            ],
+          }),
+        }
+      }
       if (!['mossstudio-drawing-skill', 'mossstudio-prompt-enhancer'].includes(promptName)) {
         return { status: 200, body: rpcError(id, -32602, `Unknown prompt: ${promptName}`) }
       }
@@ -807,10 +1033,11 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
         return
       }
 
+      const sessionHeader = typeof req.headers['mcp-session-id'] === 'string' ? req.headers['mcp-session-id'].trim() : undefined
       if (Array.isArray(body)) {
         const responses: unknown[] = []
         for (const item of body) {
-          const outcome = await handleRpc(item as JsonRpcRequest, gone.signal, selected)
+          const outcome = await handleRpc(item as JsonRpcRequest, gone.signal, selected, sessionHeader)
           if (outcome.body !== undefined) responses.push(outcome.body)
         }
         if (responses.length === 0) {
@@ -822,7 +1049,10 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
         return
       }
 
-      const outcome = await handleRpc(body as JsonRpcRequest, gone.signal, selected)
+      const outcome = await handleRpc(body as JsonRpcRequest, gone.signal, selected, sessionHeader)
+      if (outcome.headers) {
+        for (const [k, v] of Object.entries(outcome.headers)) res.setHeader(k, v)
+      }
       if (outcome.body === undefined) {
         res.writeHead(outcome.status)
         res.end()

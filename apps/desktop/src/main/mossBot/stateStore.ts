@@ -30,6 +30,7 @@ import {
   forgetMemoryTopic,
   formatMemoryDigest,
   getMemoryOverview,
+  onMemoryCommitted,
   saveMemoryProfile,
   saveMemoryTopic,
   saveProjectMemorySummary,
@@ -87,6 +88,24 @@ let lastPersistError: unknown = null
 let stateReadOnly = false
 const eventLog: MossBotEventEnvelope[] = []
 let stateCache: PersistedMossBotState | null = null
+
+// Single commit-event bridge: any committed memory write (Moss Bot, External Agent MCP, or UI)
+// broadcasts a lightweight `memory-invalidated` event so UI panels refresh cleanly without
+// clobbering unsaved drafts or unrelated projects.
+onMemoryCommitted((committed) => {
+  pushMossBotEvent({
+    kind: 'memory-invalidated',
+    source: committed.source,
+    ...(committed.sessionRef ? { sessionRef: committed.sessionRef } : {}),
+    scope: committed.scope,
+    ...(committed.projectId ? { projectId: committed.projectId } : {}),
+    entity: committed.entity,
+    ...(committed.entityId ? { entityId: committed.entityId } : {}),
+    change: committed.change,
+    revisionKey: committed.revisionKey,
+    mutationId: committed.mutationId,
+  })
+})
 
 export function conciergePrompt(ctx: MossBotPromptContext = {}): string {
   if (ctx.agentMode === 'chat') {

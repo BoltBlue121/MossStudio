@@ -125,7 +125,13 @@ async function tool(name: string, args: Record<string, unknown> = {}) {
   host.onToolStart!(toolCallId, name)
   const result = await definition.execute(args, { signal: new AbortController().signal, toolCallId, sendUpdate: vi.fn() })
   host.onToolEnd!(toolCallId, name, typeof result !== 'string' && !!result.isError)
-  return JSON.parse(typeof result === 'string' ? result : result.content)
+  const text =
+    typeof result === 'string'
+      ? result
+      : Array.isArray(result.content)
+        ? result.content.map((b) => (b.type === 'text' ? b.text : '')).join('\n')
+        : result.content
+  return JSON.parse(text)
 }
 
 function finish(text = '完成') {

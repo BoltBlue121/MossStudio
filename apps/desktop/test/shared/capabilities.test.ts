@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import {
   ALL_CAPABILITY_PACKS,
+  ALL_LEGACY_NATIVE_BOT_TOOLS,
   APP_ACTION_SCHEMAS,
   BUILTIN_CAPABILITY_REGISTRY,
   CAPABILITY_PROTOCOL_VERSION,
@@ -9,13 +10,24 @@ import {
   MOSS_PROMPTCRAFT_SKILL_MD,
   STUDIO_ACTION_SCHEMAS,
   STUDIO_CAPABILITY_PACKS,
+  UNIFIED_TOOL_CATALOG,
+  capabilityFail,
+  capabilityImageResult,
   composeOfficialGuide,
+  computeToolAnnotations,
   createBuiltinCapabilityRegistry,
   createCapabilityRegistry,
   createStudioCapabilityRegistry,
+  fromWireName,
   projectCapabilities,
+  projectUnifiedCatalog,
+  resolveUnifiedTarget,
   schemaDigest,
   sha256Text,
+  toMcpToolCallResult,
+  toOmpToolResult,
+  toWireName,
+  validateUnifiedCatalogIntegrity,
   type BuiltinCapabilityPack,
   type ExternalToolManifest,
 } from '@shared/capabilities'
@@ -108,7 +120,7 @@ describe('shared/capabilities protocol and registry', () => {
     }
     const actions = BUILTIN_CAPABILITY_REGISTRY.listActions({ enabledFlags: allFlags })
     expect(STUDIO_CAPABILITY_PACKS.length).toBe(7)
-    expect(ALL_CAPABILITY_PACKS.length).toBe(19)
+    expect(ALL_CAPABILITY_PACKS.length).toBe(20)
     expect(actions.length).toBe(Object.keys(STUDIO_ACTION_SCHEMAS).length + Object.keys(APP_ACTION_SCHEMAS).length)
 
     for (const action of actions) {
@@ -370,5 +382,82 @@ describe('shared/capabilities protocol and registry', () => {
       expect(count(all, MOSS_LAYOUT_DESIGN_SKILL_MD), profile).toBe(1)
       expect(composeOfficialGuide(tools, 'tools')).toBe(tools)
     }
+  })
+
+  it('consolidates all 143 legacy actions & native Bot tools into 65 unique unified tools with zero omissions', () => {
+    const allFlags = {
+      gbcEnabled: true,
+      trainingEnabled: true,
+      remoteHostsEnabled: true,
+      externalImageEditEnabled: true,
+      agentProblemReportEnabled: true,
+      mossBotDelegateEnabled: true,
+    }
+    const integrity = validateUnifiedCatalogIntegrity(BUILTIN_CAPABILITY_REGISTRY, allFlags)
+    expect(integrity.totalTools).toBe(65)
+    expect(integrity.businessTools).toBe(61)
+    expect(integrity.gatewayTools).toBe(4)
+    expect(integrity.missingRegistryIds).toEqual([])
+    expect(integrity.missingNativeTools).toEqual([])
+    expect(ALL_LEGACY_NATIVE_BOT_TOOLS.length).toBe(33)
+
+    // Wire round-trip and legacy alias resolution
+    expect(toWireName('memory.read')).toBe('memory__read')
+    expect(fromWireName('memory__read')).toBe('memory.read')
+    expect(resolveUnifiedTarget('studio_update_layer')?.tool.id).toBe('region.edit')
+    expect(resolveUnifiedTarget('moss_bot_memory_recall')?.tool.id).toBe('memory.read')
+    expect(resolveUnifiedTarget('moss_bot_pack_describe')?.tool.id).toBe('tools.describe')
+    expect(resolveUnifiedTarget('moss_pack_invoke')?.tool.id).toBe('tools.read')
+
+    // Lazy projection keeps first-screen <= 9 tools and hides write gateways in readonly
+    const allOriginalIds = new Set(UNIFIED_TOOL_CATALOG.flatMap((t) => t.operations.map((o) => o.originalId)))
+    const lazyAuto = projectUnifiedCatalog({
+      caller: 'external-agent',
+      delivery: 'lazy',
+      permissionMode: 'auto',
+      allowedOriginalIds: allOriginalIds,
+    })
+    expect(lazyAuto.visibleTools.length).toBeLessThanOrEqual(9)
+    expect(lazyAuto.activeGatewayChannels).toEqual(['tools.read', 'tools.apply', 'tools.maintain'])
+
+    const lazyReadonly = projectUnifiedCatalog({
+      caller: 'external-agent',
+      delivery: 'lazy',
+      permissionMode: 'readonly',
+      allowedOriginalIds: allOriginalIds,
+    })
+    expect(lazyReadonly.activeGatewayChannels).toEqual(['tools.read'])
+    expect(lazyReadonly.visibleTools.map((t) => t.id)).not.toContain('tools.apply')
+    expect(lazyReadonly.visibleTools.map((t) => t.id)).not.toContain('tools.maintain')
+
+    // Bot-only contract stays strictly 3 delegation tools
+    const botOnly = projectUnifiedCatalog({
+      caller: 'external-agent',
+      delivery: 'lazy',
+      permissionMode: 'auto',
+      allowedOriginalIds: allOriginalIds,
+      botOnly: true,
+    })
+    expect(botOnly.visibleTools.map((t) => t.id)).toEqual(['bot.agent.status', 'bot.agent.run', 'bot.agent.cancel'])
+
+    // Conservative MCP annotations never mislabel write/delete tools as read-only
+    const memRead = UNIFIED_TOOL_CATALOG.find((t) => t.id === 'memory.read')!
+    const memRemove = UNIFIED_TOOL_CATALOG.find((t) => t.id === 'memory.remove')!
+    expect(computeToolAnnotations(memRead).readOnlyHint).toBe(true)
+    expect(computeToolAnnotations(memRemove).destructiveHint).toBe(true)
+    expect(computeToolAnnotations(memRemove).readOnlyHint).toBe(false)
+
+    // Unified multimodal result contract for both MCP and OMP
+    const imgRes = capabilityImageResult({ type: 'image', data: 'AAAA', mimeType: 'image/png', width: 64, height: 64 })
+    const mcpFormatted = toMcpToolCallResult(imgRes)
+    expect(mcpFormatted.isError).toBe(false)
+    expect(mcpFormatted.content[0]).toEqual({ type: 'image', data: 'AAAA', mimeType: 'image/png' })
+    const ompSupported = toOmpToolResult(imgRes, { supportsImages: true })
+    expect(ompSupported.isError).toBe(false)
+    expect(Array.isArray(ompSupported.content)).toBe(true)
+    const ompUnsupported = toOmpToolResult(imgRes, { supportsImages: false })
+    expect(ompUnsupported.isError).toBe(true)
+    expect(String(ompUnsupported.content)).toContain('E_IMAGE_RETURN_UNSUPPORTED')
+    expect(capabilityFail('E_ALREADY_EXISTS', 'exists').error?.code).toBe('E_ALREADY_EXISTS')
   })
 })

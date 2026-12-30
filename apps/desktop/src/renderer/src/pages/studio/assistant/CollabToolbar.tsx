@@ -10,7 +10,12 @@ import {
   type CapabilityId,
   type ToolProfileId,
 } from '@shared/capabilities'
+import { Ipc } from '@shared/channels'
+import { normalizeExternalAgentPolicy, type ExternalAgentPolicy } from '@shared/externalAgentPolicy'
+import type { Settings } from '@shared/types'
+import { call } from '../../../lib/api'
 import { useApp } from '../../../store'
+import { AgentPermissionPicker } from '../../../components/common/AgentPermissionPicker'
 import { Checkbox } from '../../../components/common/Checkbox'
 import { Popover } from '../../../components/common/Popover'
 import { Button, Select, cn, useCopyText, useToast } from '../../../components/ui'
@@ -202,6 +207,9 @@ export function CollabToolbar({
 }): React.JSX.Element {
   const copyText = useCopyText()
   const toast = useToast()
+  const settings = useApp((state) => state.settings)
+  const [savingPermission, setSavingPermission] = useState(false)
+  const externalPolicy = normalizeExternalAgentPolicy(settings?.externalAgentPolicy)
   const flags = useToolFlags(),
     imageEdit = flags.externalImageEditEnabled,
     agentProblemReport = flags.agentProblemReportEnabled
@@ -211,119 +219,140 @@ export function CollabToolbar({
   )
 
   return (
-    <Popover
-      align="end"
-      role="dialog"
-      label="工具集"
-      className="w-[min(19rem,calc(100vw-3rem))] gap-1 p-2"
-      trigger={(menu) => (
-        <button
-          type="button"
-          onClick={menu.toggle}
-          aria-expanded={menu['aria-expanded']}
-          aria-controls={menu['aria-controls']}
-          aria-haspopup={menu['aria-haspopup']}
-          title={`外部 Agent 能用的工具：${PROFILE_LABELS[profile.mode]}，${ticked.size}/${rows.length} 个工具包`}
-          data-tool-packs
-          className={cn(
-            'inline-flex h-[26px] shrink-0 items-center gap-1 rounded-md px-1.5 text-micro text-ink-2 transition-colors hover:bg-well-strong hover:text-ink',
-            menu.open && 'bg-well-strong text-ink',
-          )}
-        >
-          <Boxes className="size-3.5" aria-hidden="true" strokeWidth={1.6} />
-          <span>工具集</span>
-          <span className="tabular">
-            {ticked.size}/{rows.length}
-          </span>
-          <ChevronDown className="size-3 text-ink-3" aria-hidden="true" strokeWidth={1.6} />
-        </button>
-      )}
-    >
-      {() => (
-        <>
-          <div className="flex min-w-0 items-center gap-1.5 px-1 pb-1">
-            <Select
-              aria-label="协同工具集"
-              value={profile.mode}
-              onValueChange={(value) => {
-                const mode = (PROFILE_ORDER as readonly string[]).includes(value) ? (value as ToolProfileId) : 'compact'
-                onProfileChange({ mode, packs: mode === 'custom' && !profile.packs.length ? [...COMPACT_PACKS] : profile.packs })
-              }}
-              className="h-7 min-w-0 flex-1 text-ui"
-            >
-              {PROFILE_ORDER.map((mode) => (
-                <option key={mode} value={mode}>
-                  {PROFILE_LABELS[mode]}
-                </option>
-              ))}
-            </Select>
-            <Button
-              size="xs"
-              tone="ghost"
-              onClick={() => onProfileChange({ mode: 'custom', packs: allPackIds(imageEdit, agentProblemReport) })}
-            >
-              全选
-            </Button>
-            <Button size="xs" tone="ghost" onClick={() => onProfileChange({ mode: 'custom', packs: [...COMPACT_PACKS] })}>
-              精简
-            </Button>
-          </div>
-          <span className="px-1 text-caption text-ink-2">勾选后立即生效</span>
-          <div className="flex max-h-[min(45vh,22rem)] flex-col overflow-y-auto">
-            {rows.map((row) => (
-              <Checkbox
-                key={row.id}
-                checked={ticked.has(row.id)}
-                onCheckedChange={() => onProfileChange(togglePack(profile, row.id, imageEdit, agentProblemReport))}
-                label={row.title}
-                description={row.isSkill ? '给 Agent 的写法指南' : `${row.actionCount} 项动作`}
-                className="gap-2 rounded-md px-2 py-1.5"
-              />
-            ))}
-          </div>
-          <div className="flex flex-wrap items-center gap-1 px-1 pt-1.5">
-            <Button
-              tone="ghost"
-              size="xs"
-              data-copy-workbench-skill
-              title="复制与当前工具集一致的 Skill 说明"
-              onClick={() => {
-                const projected = projectedToolset(profile, flags)
-                void copyText(
-                  projected.skill.markdown,
-                  `已复制 ${PROFILE_LABELS[profile.mode]} Skill（${projected.actions.length} 项能力）`,
-                )
-              }}
-            >
-              <Copy className="size-3" aria-hidden="true" strokeWidth={1.6} />
-              Skill
-            </Button>
-            <Button
-              tone="ghost"
-              size="xs"
-              data-copy-mcp-config
-              title="复制给外部 Agent 用的 MCP 连接配置"
-              onClick={() => {
-                void client.mcpConnection().then((connection) => {
-                  if (!connection) {
-                    toast.push('本机 MCP 服务未启动', 'error')
-                    return
-                  }
-                  return copyText(mcpConfigJson(connection), `已复制 MCP 连接配置（${connection.toolCount} 个工具）`)
-                })
-              }}
-            >
-              <Plug className="size-3" aria-hidden="true" strokeWidth={1.6} />
-              MCP
-            </Button>
-            {onOpenWizard ? (
-              <Button tone="ghost" size="xs" className="ml-auto" onClick={onOpenWizard}>
-                接入向导…
+    <div className="inline-flex shrink-0 items-center gap-1">
+      <AgentPermissionPicker
+        compact
+        value={externalPolicy.permissionMode}
+        disabled={savingPermission}
+        label="外部 Agent 操作许可"
+        dataTestId="external-agent-toolbar"
+        onChange={(permissionMode) => {
+          setSavingPermission(true)
+          void call<{ policy: ExternalAgentPolicy; settings: Settings }>(Ipc.externalAgentPolicySet, {
+            expectedRevision: externalPolicy.revision,
+            patch: { permissionMode },
+          })
+            .then((res) => {
+              if (res?.settings) useApp.setState({ settings: res.settings })
+            })
+            .catch((error: unknown) => toast.push(error instanceof Error ? error.message : String(error), 'error'))
+            .finally(() => setSavingPermission(false))
+        }}
+      />
+      <Popover
+        align="end"
+        role="dialog"
+        label="工具集"
+        className="w-[min(19rem,calc(100vw-3rem))] gap-1 p-2"
+        trigger={(menu) => (
+          <button
+            type="button"
+            onClick={menu.toggle}
+            aria-expanded={menu['aria-expanded']}
+            aria-controls={menu['aria-controls']}
+            aria-haspopup={menu['aria-haspopup']}
+            title={`外部 Agent 能用的工具：${PROFILE_LABELS[profile.mode]}，${ticked.size}/${rows.length} 个工具包`}
+            data-tool-packs
+            className={cn(
+              'inline-flex h-[26px] shrink-0 items-center gap-1 rounded-md px-1.5 text-micro text-ink-2 transition-colors hover:bg-well-strong hover:text-ink',
+              menu.open && 'bg-well-strong text-ink',
+            )}
+          >
+            <Boxes className="size-3.5" aria-hidden="true" strokeWidth={1.6} />
+            <span>工具集</span>
+            <span className="tabular">
+              {ticked.size}/{rows.length}
+            </span>
+            <ChevronDown className="size-3 text-ink-3" aria-hidden="true" strokeWidth={1.6} />
+          </button>
+        )}
+      >
+        {() => (
+          <>
+            <div className="flex min-w-0 items-center gap-1.5 px-1 pb-1">
+              <Select
+                aria-label="协同工具集"
+                value={profile.mode}
+                onValueChange={(value) => {
+                  const mode = (PROFILE_ORDER as readonly string[]).includes(value) ? (value as ToolProfileId) : 'compact'
+                  onProfileChange({ mode, packs: mode === 'custom' && !profile.packs.length ? [...COMPACT_PACKS] : profile.packs })
+                }}
+                className="h-7 min-w-0 flex-1 text-ui"
+              >
+                {PROFILE_ORDER.map((mode) => (
+                  <option key={mode} value={mode}>
+                    {PROFILE_LABELS[mode]}
+                  </option>
+                ))}
+              </Select>
+              <Button
+                size="xs"
+                tone="ghost"
+                onClick={() => onProfileChange({ mode: 'custom', packs: allPackIds(imageEdit, agentProblemReport) })}
+              >
+                全选
               </Button>
-            ) : null}
-          </div>
-        </>
-      )}
-    </Popover>
+              <Button size="xs" tone="ghost" onClick={() => onProfileChange({ mode: 'custom', packs: [...COMPACT_PACKS] })}>
+                精简
+              </Button>
+            </div>
+            <span className="px-1 text-caption text-ink-2">勾选后立即生效</span>
+            <div className="flex max-h-[min(45vh,22rem)] flex-col overflow-y-auto">
+              {rows.map((row) => (
+                <Checkbox
+                  key={row.id}
+                  checked={ticked.has(row.id)}
+                  onCheckedChange={() => onProfileChange(togglePack(profile, row.id, imageEdit, agentProblemReport))}
+                  label={row.title}
+                  description={row.isSkill ? '给 Agent 的写法指南' : `${row.actionCount} 项动作`}
+                  className="gap-2 rounded-md px-2 py-1.5"
+                />
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-1 px-1 pt-1.5">
+              <Button
+                tone="ghost"
+                size="xs"
+                data-copy-workbench-skill
+                title="复制与当前工具集一致的 Skill 说明"
+                onClick={() => {
+                  const projected = projectedToolset(profile, flags)
+                  void copyText(
+                    projected.skill.markdown,
+                    `已复制 ${PROFILE_LABELS[profile.mode]} Skill（${projected.actions.length} 项能力）`,
+                  )
+                }}
+              >
+                <Copy className="size-3" aria-hidden="true" strokeWidth={1.6} />
+                Skill
+              </Button>
+              <Button
+                tone="ghost"
+                size="xs"
+                data-copy-mcp-config
+                title="复制给外部 Agent 用的 MCP 连接配置"
+                onClick={() => {
+                  void client.mcpConnection().then((connection) => {
+                    if (!connection) {
+                      toast.push('本机 MCP 服务未启动', 'error')
+                      return
+                    }
+                    return copyText(mcpConfigJson(connection), `已复制 MCP 连接配置（${connection.toolCount} 个工具）`)
+                  })
+                }}
+              >
+                <Plug className="size-3" aria-hidden="true" strokeWidth={1.6} />
+                MCP
+              </Button>
+              {onOpenWizard ? (
+                <Button tone="ghost" size="xs" className="ml-auto" onClick={onOpenWizard}>
+                  接入向导…
+                </Button>
+              ) : null}
+            </div>
+          </>
+        )}
+      </Popover>
+    </div>
   )
 }

@@ -154,6 +154,8 @@ export function applyBotEvent(state: MossBotState, envelope: MossBotEventEnvelop
       }
     case 'memory-updated':
       return { ...state, seq: envelope.seq, memory: payload.memory }
+    case 'memory-invalidated':
+      return { ...state, seq: envelope.seq }
     case 'bookmarks-updated':
       return { ...state, seq: envelope.seq, bookmarks: payload.bookmarks }
     case 'runtime-updated':

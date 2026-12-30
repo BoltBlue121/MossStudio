@@ -21,6 +21,7 @@
 import { schemas, type ImageEditChannel } from '@shared/schemas'
 import { bestBundleFor, cliGpuUuids, generationGpus, isFileBundle } from '@shared/bundleFit'
 import { Events, Ipc, type EventChannel } from '@shared/channels'
+import { normalizeExternalAgentPolicy, type ExternalAgentPolicyPatch } from '@shared/externalAgentPolicy'
 import {
   COLLECTOR_VERSION,
   CONTACT_MAX_BYTES,
@@ -578,6 +579,23 @@ function defaultHandlers(): Map<string, Handler> {
     }
     return state.settings
   })
+  h.set(Ipc.externalAgentPolicySet, (payload, { state }) => {
+    const input = p<{ expectedRevision?: number; patch: ExternalAgentPolicyPatch }>(payload)
+    const current = normalizeExternalAgentPolicy(state.settings.externalAgentPolicy)
+    if (typeof input.expectedRevision === 'number' && input.expectedRevision !== current.revision) {
+      throw new MockIpcError('E_POLICY_CONFLICT', '外部 Agent 权限配置已被其他窗口更新，请重试')
+    }
+    const next = normalizeExternalAgentPolicy({
+      ...current,
+      ...input.patch,
+      revision: current.revision + 1,
+    })
+    state.settings = { ...state.settings, externalAgentPolicy: next }
+    return { policy: next, settings: state.settings }
+  })
+  h.set(Ipc.externalSessionsList, () => ({ seq: 0, sessions: [] }))
+  h.set(Ipc.externalSessionBind, () => ({ ok: true }))
+  h.set(Ipc.externalSessionRevoke, () => ({ ok: true }))
 
   // Environment & updates
   h.set(Ipc.envScan, (_, { state }) => state.env)

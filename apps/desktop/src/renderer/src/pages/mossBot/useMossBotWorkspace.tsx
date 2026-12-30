@@ -11,6 +11,7 @@ import type {
   MossBotContextRef,
   MossBotEventEnvelope,
   MossBotManagementPanel,
+  MossBotMemoryOverview,
   MossBotOmpInstallState,
   MossBotPermissionMode,
   MossBotProjectManifest,
@@ -234,6 +235,20 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
   const expectedBoardIdRef = useRef<string | null>(null)
   const activeBoardIdRef = useRef<string | undefined>(undefined)
   activeBoardIdRef.current = state?.activeBoardId
+  const activeProjectIdRef = useRef<string | null>(null)
+  activeProjectIdRef.current = project.projectId
+  const memoryRefreshSeqRef = useRef(0)
+
+  const refreshMemoryForActiveProject = useCallback(() => {
+    const seq = ++memoryRefreshSeqRef.current
+    const pid = activeProjectIdRef.current ?? undefined
+    void call<MossBotMemoryOverview>(Ipc.mossBotMemoryProjectGet, pid ? { projectId: pid } : {})
+      .then((memory) => {
+        if (seq !== memoryRefreshSeqRef.current || !memory) return
+        setState((prev) => (prev ? { ...prev, memory } : prev))
+      })
+      .catch(() => undefined)
+  }, [])
   const draft = draftsByThread[activeThreadId] ?? ''
   const attachments = useMemo(() => attachmentsByThread[activeThreadId] ?? [], [attachmentsByThread, activeThreadId])
   const contextRefs = useMemo(() => contextRefsByThread[activeThreadId] ?? [], [contextRefsByThread, activeThreadId])
@@ -469,6 +484,12 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
             return
           }
           const freshErrors = res.events.filter((ev) => ev.seq > streamMetaRef.current.seq && ev.payload.kind === 'error')
+          const shouldRefreshMemory = res.events.some(
+            (ev) =>
+              ev.seq > streamMetaRef.current.seq &&
+              ev.payload.kind === 'memory-invalidated' &&
+              (ev.payload.scope === 'global' || !ev.payload.projectId || ev.payload.projectId === activeProjectIdRef.current),
+          )
           setState((prev) => {
             if (!prev || prev.streamId !== res.streamId) return prev
             let next = prev
@@ -479,6 +500,7 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
             return next
           })
           for (const ev of freshErrors) toastEnvelopeError(ev)
+          if (shouldRefreshMemory) refreshMemoryForActiveProject()
         })
         .catch(() => {
           needsReplay = false
@@ -507,6 +529,12 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
       }
       streamMetaRef.current = { streamId: envelope.streamId, seq: envelope.seq }
       if (envelope.payload.kind === 'omp-install-progress') setOmpInstall(envelope.payload.state)
+      if (
+        envelope.payload.kind === 'memory-invalidated' &&
+        (envelope.payload.scope === 'global' || !envelope.payload.projectId || envelope.payload.projectId === activeProjectIdRef.current)
+      ) {
+        refreshMemoryForActiveProject()
+      }
       toastEnvelopeError(envelope)
       const eventBoard = envelope.payload.kind === 'board-updated' ? envelope.payload.board : null
       setState((prev) => {
@@ -523,7 +551,7 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
       needsReplay = false
       off()
     }
-  }, [enabled, pulseCards, reloadState, toast])
+  }, [enabled, pulseCards, refreshMemoryForActiveProject, reloadState, toast])
 
   // Load and listen for `'moss-bot'` approvals independently of External Agents.
   useEffect(() => {

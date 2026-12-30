@@ -161,16 +161,28 @@ export async function forwardJsonRpcLine(line, env = process.env, fetchImpl = fe
     // Only the health probe needs to be quick; a busy MossStudio may take a while to list its tools.
     const delegation = method === 'tools/call' && ['bot__agent__run', 'bot.agent.run'].includes(params?.name)
     const timeout = AbortSignal.timeout(isList || method === 'initialize' || method === 'ping' ? 30_000 : delegation ? 510_000 : 300_000)
+    const activeEndpoint = endpointKey(target)
+    if (selection.sessionEndpoint && selection.sessionEndpoint !== activeEndpoint) {
+      delete selection.sessionId
+      delete selection.sessionEndpoint
+    }
+    const reqHeaders = {
+      'content-type': 'application/json',
+      authorization: `Bearer ${target.token}`,
+      ...(selection.sessionId ? { 'mcp-session-id': selection.sessionId } : {}),
+    }
     const response = await fetchImpl(target.url, {
       method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${target.token}`,
-      },
+      headers: reqHeaders,
       body: JSON.stringify(parsed),
       redirect: 'manual',
       signal: signal ? anySignal([signal, timeout]) : timeout,
     })
+    const issuedSession = typeof response.headers?.get === 'function' ? response.headers.get('mcp-session-id') : null
+    if (issuedSession) {
+      selection.sessionId = issuedSession
+      selection.sessionEndpoint = activeEndpoint
+    }
     const text = await response.text()
     // Set only once the body arrived, so a connection lost mid-body still warns the request may have run.
     status = response.status

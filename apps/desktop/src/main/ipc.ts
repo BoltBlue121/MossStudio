@@ -11,7 +11,7 @@ import { listRemoteWorkerLoras, changeRemoteWorkerLora, listRemoteWorkerModels }
 import { mergeLoraMeta } from './services/loraProfiles'
 import { resolveAdapterFile } from './services/models'
 import type { CapabilityId } from '@shared/capabilities'
-import { createBuiltinMainDispatcher, listCapabilityAudit } from './capabilities'
+import { createBuiltinMainDispatcher, externalSessionRegistry, listCapabilityAudit } from './capabilities'
 import { agentPicturePath } from './capabilities/agentPaths'
 import {
   getActiveMcpServer,
@@ -110,7 +110,7 @@ import {
   submitManualFeedback,
   syncFeedbackSettings,
 } from './services/feedback'
-import { clearLegacyGithubToken, getSettings, updateSettings } from './services/settings'
+import { clearLegacyGithubToken, getSettings, updateExternalAgentPolicy, updateSettings } from './services/settings'
 import { updaterApi } from './update'
 import { clearEngineAutoUpdateHold, recordManualEngineInstall, startEngineAutoUpdate } from './services/engineAutoUpdate'
 import { cancelMossInferDownload, getMossInferDownloadState, listMossInferReleases } from './services/mossInferDownload'
@@ -414,11 +414,18 @@ export async function runToolInStudioWindow(
  */
 export async function syncExternalAgents(settings: Settings): Promise<void> {
   if (externalAgentsOn(settings)) {
-    await startMcpServer({ runInRenderer: runToolInStudioWindow })
+    await startMcpServer({
+      runInRenderer: runToolInStudioWindow,
+      useUnifiedCatalog: true,
+      getPolicy: () => getSettings().externalAgentPolicy,
+      sessions: externalSessionRegistry,
+    })
     // A new app version runs from another folder: clients registered earlier are pointed at it.
     void refreshMcpClientRegistrations().catch((error: unknown) => console.warn('[mcp]', error))
     return
   }
+  externalSessionRegistry.clearAll()
+  capabilityApprovalQueue.clearMatching((item) => item.source === 'external-agent')
   await Promise.all([stopMcpServer(), stopAgentHub()])
   // One left by a crash would point clients at a dead port and token.
   rmSync(paths.mcpDiscovery(), { force: true })
@@ -623,8 +630,45 @@ export function registerIpc(): void {
     return input?.includeToken && state.running ? { ...state, bridge: bridgeLaunch(state) } : state
   })
   handleExternal(Ipc.mcpSetProfile, schemas.mcpSetProfile, async ({ profile, enabledPacks }) => {
-    const server = getActiveMcpServer() ?? (await startMcpServer({ runInRenderer: runToolInStudioWindow }))
+    const server =
+      getActiveMcpServer() ??
+      (await startMcpServer({
+        runInRenderer: runToolInStudioWindow,
+        useUnifiedCatalog: true,
+        getPolicy: () => getSettings().externalAgentPolicy,
+        sessions: externalSessionRegistry,
+      }))
     return server.setProfile(profile, enabledPacks as CapabilityId[] | undefined)
+  })
+
+  externalSessionRegistry.onChange((snapshot) => {
+    emit(Events.externalSessionsChanged, snapshot)
+  })
+
+  handle(Ipc.externalAgentPolicySet, schemas.externalAgentPolicySet, ({ expectedRevision, patch }) => {
+    const { policy, settings } = updateExternalAgentPolicy(patch, { expectedRevision })
+    // Tightening permission mode or changing domains invalidates stale pending external approvals immediately.
+    capabilityApprovalQueue.clearMatching((item) => item.source === 'external-agent')
+    getActiveMcpServer()?.refreshDiscovery()
+    emit(Events.settingsChanged, settings)
+    return { policy, settings }
+  })
+
+  handleExternal(Ipc.externalSessionsList, null, () => externalSessionRegistry.snapshot())
+
+  handleExternal(Ipc.externalSessionBind, schemas.externalSessionBind, ({ sessionRef, projectId, projectName }) => {
+    const updated = externalSessionRegistry.bindProject(sessionRef, projectId, projectName)
+    capabilityApprovalQueue.clearMatching((item) => item.source === 'external-agent')
+    return { session: updated, snapshot: externalSessionRegistry.snapshot() }
+  })
+
+  handleExternal(Ipc.externalSessionRevoke, null, (raw) => {
+    const sessionRef =
+      raw && typeof raw === 'object' && typeof (raw as { sessionRef?: unknown }).sessionRef === 'string'
+        ? (raw as { sessionRef: string }).sessionRef
+        : ''
+    const revoked = sessionRef ? externalSessionRegistry.revokeSession(sessionRef) : false
+    return { revoked, snapshot: externalSessionRegistry.snapshot() }
   })
 
   const workerProfileFor = async ({ hostId, providerId }: { hostId?: string; providerId?: string }) => {
