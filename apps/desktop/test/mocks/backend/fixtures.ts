@@ -7,6 +7,7 @@
 import releaseCatalog from '../../../resources/models.json'
 import type { AiConversationInfo, AiProviderInfo } from '@shared/ai'
 import type { GbcParseResult, GbcPicture, GbcStatus } from '@shared/gbc'
+import { DEFAULT_EXTERNAL_AGENT_POLICY } from '@shared/externalAgentPolicy'
 import type { UpdateAnnouncement, UpdaterState } from '@shared/update'
 import type { MockImportFile } from './modelImport'
 import type {
@@ -110,6 +111,12 @@ export function settingsFixture(patch: Partial<Settings> = {}): Settings {
     gbcEnabled: false,
     toolHubEnabled: false,
     externalAgentsEnabled: false,
+    externalAgentPolicy: {
+      ...DEFAULT_EXTERNAL_AGENT_POLICY,
+      domainIds: [...DEFAULT_EXTERNAL_AGENT_POLICY.domainIds],
+      memoryScopes: [...DEFAULT_EXTERNAL_AGENT_POLICY.memoryScopes],
+    },
+    unifiedAgentToolsEnabled: false,
     mossBotEnabled: true,
     externalImageEditEnabled: false,
     workerHostsEnabled: false,

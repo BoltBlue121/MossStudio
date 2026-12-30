@@ -5,6 +5,7 @@ import { DIMENSION_STEP, MAX_DIMENSION, MIN_DIMENSION, PIXEL_BUDGET_MESSAGE, wit
 import { agentCardAnswerSchema } from './agent/cards'
 import { UPDATE_CHANNELS } from './install'
 import { mangaSeriesSaveSchema } from './manga/model'
+import { externalAgentPolicyPatchSchema } from './externalAgentPolicy'
 
 const pathLike = z.string().trim().min(1, '目录路径不能为空').max(4096)
 const urlLike = z
@@ -629,6 +630,7 @@ export const schemas = {
       gbcEnabled: z.boolean(),
       toolHubEnabled: z.boolean(),
       externalAgentsEnabled: z.boolean(),
+      unifiedAgentToolsEnabled: z.boolean(),
       mossBotEnabled: z.boolean(),
       externalImageEditEnabled: z.boolean(),
       workerHostsEnabled: z.boolean(),
@@ -647,6 +649,17 @@ export const schemas = {
       agentProblemReportEnabled: z.boolean(),
     })
     .partial(),
+
+  externalAgentPolicySet: z.strictObject({
+    expectedRevision: z.number().int().min(1).optional(),
+    patch: externalAgentPolicyPatchSchema,
+  }),
+
+  externalSessionBind: z.strictObject({
+    sessionRef: z.string().trim().min(1).max(120),
+    projectId: z.string().trim().min(1).max(128).nullable(),
+    projectName: z.string().trim().max(120).optional(),
+  }),
 
   mossInferDownload: z.object({
     channel: z.enum(['stable', 'dev']),

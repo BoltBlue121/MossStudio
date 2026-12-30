@@ -83,17 +83,42 @@ export function MossBotMemoryPanel({
 
   const [profile, setProfile] = useState(memory.profile)
   const [syncedProfile, setSyncedProfile] = useState(memory.profile)
+  const [remoteProfileConflict, setRemoteProfileConflict] = useState<string | null>(null)
   if (memory.profile !== syncedProfile) {
+    const profileDirty = profile !== syncedProfile
     setSyncedProfile(memory.profile)
-    setProfile(memory.profile)
+    if (!profileDirty) {
+      setProfile(memory.profile)
+      if (remoteProfileConflict !== null) setRemoteProfileConflict(null)
+    } else if (memory.profile !== profile) {
+      setRemoteProfileConflict(memory.profile)
+    } else {
+      setRemoteProfileConflict(null)
+    }
   }
 
   const incomingSummary = memory.projectSummary ?? ''
+  const incomingSummaryProject = memory.activeProjectId ?? ''
   const [projectSummary, setProjectSummary] = useState(incomingSummary)
-  const [syncedSummary, setSyncedSummary] = useState(`${memory.activeProjectId ?? ''}::${incomingSummary}`)
-  if (`${memory.activeProjectId ?? ''}::${incomingSummary}` !== syncedSummary) {
-    setSyncedSummary(`${memory.activeProjectId ?? ''}::${incomingSummary}`)
+  const [syncedSummaryProject, setSyncedSummaryProject] = useState(incomingSummaryProject)
+  const [syncedSummaryText, setSyncedSummaryText] = useState(incomingSummary)
+  const [remoteSummaryConflict, setRemoteSummaryConflict] = useState<string | null>(null)
+  if (incomingSummaryProject !== syncedSummaryProject) {
+    setSyncedSummaryProject(incomingSummaryProject)
+    setSyncedSummaryText(incomingSummary)
     setProjectSummary(incomingSummary)
+    if (remoteSummaryConflict !== null) setRemoteSummaryConflict(null)
+  } else if (incomingSummary !== syncedSummaryText) {
+    const summaryDirty = projectSummary !== syncedSummaryText
+    setSyncedSummaryText(incomingSummary)
+    if (!summaryDirty) {
+      setProjectSummary(incomingSummary)
+      if (remoteSummaryConflict !== null) setRemoteSummaryConflict(null)
+    } else if (incomingSummary !== projectSummary) {
+      setRemoteSummaryConflict(incomingSummary)
+    } else {
+      setRemoteSummaryConflict(null)
+    }
   }
 
   const [query, setQuery] = useState('')
@@ -270,7 +295,8 @@ export function MossBotMemoryPanel({
             <Button
               size="xs"
               tone="secondary"
-              disabled={savingSummary}
+              disabled={savingSummary || memory.activeProjectId !== activeProjectId}
+              title={memory.activeProjectId !== activeProjectId ? '正在同步当前项目记忆，请稍候…' : undefined}
               onClick={() => {
                 setSavingSummary(true)
                 void onSaveProjectSummary(activeProjectId, projectSummary).finally(() => setSavingSummary(false))
@@ -279,6 +305,26 @@ export function MossBotMemoryPanel({
               保存摘要
             </Button>
           </div>
+          {remoteSummaryConflict !== null ? (
+            <Notice tone="warn" title="项目摘要已被外部更新" data-memory-summary-conflict>
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <Button
+                  size="xs"
+                  tone="secondary"
+                  data-memory-summary-accept-remote
+                  onClick={() => {
+                    setProjectSummary(remoteSummaryConflict)
+                    setRemoteSummaryConflict(null)
+                  }}
+                >
+                  采用最新
+                </Button>
+                <Button size="xs" tone="ghost" data-memory-summary-keep-draft onClick={() => setRemoteSummaryConflict(null)}>
+                  保留我的草稿
+                </Button>
+              </div>
+            </Notice>
+          ) : null}
           <Textarea
             aria-label="项目记忆摘要"
             rows={2}
@@ -312,6 +358,26 @@ export function MossBotMemoryPanel({
               </Button>
             </div>
           </div>
+          {remoteProfileConflict !== null ? (
+            <Notice tone="warn" title="个人资料已被外部更新" data-memory-profile-conflict>
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <Button
+                  size="xs"
+                  tone="secondary"
+                  data-memory-profile-accept-remote
+                  onClick={() => {
+                    setProfile(remoteProfileConflict)
+                    setRemoteProfileConflict(null)
+                  }}
+                >
+                  采用最新
+                </Button>
+                <Button size="xs" tone="ghost" data-memory-profile-keep-draft onClick={() => setRemoteProfileConflict(null)}>
+                  保留我的草稿
+                </Button>
+              </div>
+            </Notice>
+          ) : null}
           {!profileMatches && q ? (
             <p className="rounded-lg bg-well px-2.5 py-2 text-caption text-ink-2">个人资料未命中搜索词</p>
           ) : (

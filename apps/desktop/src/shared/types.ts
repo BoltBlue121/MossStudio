@@ -1,6 +1,7 @@
 import type { UiScale } from './uiScale'
 import type { EngineMachine, EnginePlan } from './engineChoice'
 import type { GbcLanguage } from './gbc'
+import type { ExternalAgentPolicy } from './externalAgentPolicy'
 
 export interface LoraMetadata {
   triggers?: string[]
@@ -278,6 +279,10 @@ export interface Settings {
   toolHubEnabled: boolean
   /** Optional feature: external Agents (Codex, Claude Code…) use the board over MCP, and the 协同 panel. Off by default. */
   externalAgentsEnabled: boolean
+  /** Persisted permission, memory, binding, delivery and domain policy for External Agents (independent from Moss Bot). */
+  externalAgentPolicy: ExternalAgentPolicy
+  /** Opt-in toggle activating the unified isomorphic tool runtime across MCP and Moss Bot. */
+  unifiedAgentToolsEnabled: boolean
   /** Moss Bot mode powered by isolated omp RPC (ADR-0018). On by default. */
   mossBotEnabled: boolean
   externalImageEditEnabled: boolean

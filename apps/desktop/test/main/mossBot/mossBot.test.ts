@@ -58,6 +58,9 @@ import type { MossBotPermissionMode } from '@shared/mossBot'
 import {
   appendMemoryLesson,
   appendMemoryProfileNote,
+  buildScopedMemoryDigest,
+  getMemoryRevisionKey,
+  getScopedMemoryRevisionKey,
   buildMemoryTreeSummary,
   consolidateMemoryDigest,
   forgetMemoryLesson,
@@ -2172,5 +2175,37 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     await vi.waitFor(() => {
       expect(recallEvents.length).toBeGreaterThanOrEqual(1)
     })
+  })
+
+  it('pre-filters recall candidates by allowedScopes, enforces requireRevision CAS, and scope-qualifies digest revisions', async () => {
+    await saveMemoryProfile('全局机密暗黑风格')
+    await saveProjectMemorySummary('proj-scope-1', '项目专属清新水彩风格')
+    await appendMemoryLesson({ summary: '项目专属水彩笔触经验', scope: 'project', projectId: 'proj-scope-1' })
+
+    // Pre-filtering ensures project-only recall cannot see global profile or let it displace project results.
+    const projectOnly = recallMemory('风格', {
+      projectId: 'proj-scope-1',
+      allowedScopes: ['project'],
+      limit: 1,
+      trackHits: false,
+    })
+    expect(projectOnly).toHaveLength(1)
+    expect(projectOnly[0]!.scope).toBe('project')
+
+    // Digest revision keys differ between project-only and combined scopes even on the same project.
+    const revProjectOnly = getScopedMemoryRevisionKey(['project'], 'proj-scope-1')
+    const revCombined = getScopedMemoryRevisionKey(['project', 'global'], 'proj-scope-1')
+    expect(revProjectOnly).not.toBe(revCombined)
+    const digest = buildScopedMemoryDigest({ allowedScopes: ['project'], projectId: 'proj-scope-1' })
+    expect(digest.revision).toBe(revProjectOnly)
+    expect(digest.digest).not.toContain('全局机密暗黑风格')
+    expect(digest.digest).toContain('项目专属清新水彩风格')
+
+    // Maintenance CAS: requireRevision rejects missing or stale revisions inside the store lock.
+    await expect(saveMemoryProfile('覆盖画像', { requireRevision: true })).rejects.toThrow(/revision|版本号/)
+    await expect(saveMemoryProfile('覆盖画像', { requireRevision: true, expectedRevision: 'stale-rev' })).rejects.toThrow(/变化/)
+    const currentRev = getMemoryRevisionKey()
+    await saveMemoryProfile('合法更新画像', { requireRevision: true, expectedRevision: currentRev })
+    expect(getMemoryOverview().profile).toBe('合法更新画像')
   })
 })

@@ -1788,6 +1788,17 @@ const cases = {
     valid: { projectId: 'proj_1', boardId: 'pb-12345678' },
     rejects: { badBoard: { projectId: 'proj_1', boardId: '../evil' }, extra: { projectId: 'proj_1', boardId: 'pb-1', extra: 1 } },
   },
+
+  externalAgentPolicySet: {
+    valid: { expectedRevision: 1, patch: { permissionMode: 'auto', memoryAccess: 'write', delivery: 'lazy' } },
+    rejects: { badMode: { patch: { permissionMode: 'root' } }, extra: { patch: { permissionMode: 'auto' }, extra: 1 } },
+  },
+
+  externalSessionBind: {
+    valid: { sessionRef: 'ext-sess-1', projectId: 'proj_1', projectName: 'Poster A' },
+    accepts: { unbind: { sessionRef: 'ext-sess-1', projectId: null } },
+    rejects: { emptyRef: { sessionRef: '', projectId: 'proj_1' }, extra: { sessionRef: 'ext-sess-1', projectId: null, extra: 1 } },
+  },
 } satisfies Record<keyof Schemas, SchemaCase>
 
 const schemaFor = (name: keyof Schemas) => schemas[name] as unknown as z.ZodType
@@ -1830,6 +1841,8 @@ const STRICT = new Set<keyof Schemas>([
   'feedbackReportAgentProblem',
 
   'mossBotSend',
+  'externalAgentPolicySet',
+  'externalSessionBind',
   'mossBotThreadCreate',
   'mossBotThreadActivate',
   'mossBotThreadProviderSet',

@@ -6,6 +6,13 @@ import { hasHfToken } from './hfCredentials'
 import { legacyAssistantProviderId, listProviders } from './ai'
 import { pinSeriesProvider } from './manga'
 import type { Settings } from '@shared/types'
+import {
+  DEFAULT_EXTERNAL_AGENT_POLICY,
+  normalizeExternalAgentPolicy,
+  type ExternalAgentPolicy,
+  type ExternalAgentPolicyPatch,
+} from '@shared/externalAgentPolicy'
+import { codedError } from '../lib/codedError'
 import { isInside, paths, setEngineRoot } from '../lib/paths'
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -71,6 +78,8 @@ export const DEFAULT_SETTINGS: Settings = {
   gbcEnabled: false,
   toolHubEnabled: false,
   externalAgentsEnabled: false,
+  unifiedAgentToolsEnabled: false,
+  externalAgentPolicy: DEFAULT_EXTERNAL_AGENT_POLICY,
   mossBotEnabled: true,
   externalImageEditEnabled: false,
   workerHostsEnabled: false,
@@ -121,6 +130,7 @@ export function getSettings(): Settings {
       ...DEFAULT_SETTINGS,
       ...parsed,
       toolHubEnabled: parsed.toolHubEnabled === true,
+      externalAgentPolicy: normalizeExternalAgentPolicy(parsed.externalAgentPolicy),
       mossBotEnabled: typeof parsed.mossBotEnabled === 'boolean' ? parsed.mossBotEnabled : DEFAULT_SETTINGS.mossBotEnabled,
       modelDirectories: { ...DEFAULT_SETTINGS.modelDirectories, ...parsed.modelDirectories },
       modelSources: Array.isArray(parsed.modelSources)
@@ -323,13 +333,15 @@ function hasConfiguredRemoteHosts(): boolean {
 
 export function updateSettings(patch: Partial<Settings>): Settings {
   const current = getSettings()
+  const { externalAgentPolicy: _ignoredPolicy, ...safePatch } = patch
+  void _ignoredPolicy
   const next: Settings = {
     ...current,
-    ...patch,
-    modelDirectories: { ...current.modelDirectories, ...patch.modelDirectories },
+    ...safePatch,
+    modelDirectories: { ...current.modelDirectories, ...safePatch.modelDirectories },
   }
-  if (patch.dismissedAnnouncements) {
-    next.dismissedAnnouncements = Array.from(new Set(patch.dismissedAnnouncements)).slice(-200)
+  if (safePatch.dismissedAnnouncements) {
+    next.dismissedAnnouncements = Array.from(new Set(safePatch.dismissedAnnouncements)).slice(-200)
   }
   next.hasHfToken = hasHfToken()
   next.hasGithubToken = hasGithubToken() || plainGithubToken !== null
@@ -339,6 +351,31 @@ export function updateSettings(patch: Partial<Settings>): Settings {
   cache = next
   setEngineRoot(next.engineRoot)
   return next
+}
+
+/** Dedicated atomic writer for `Settings.externalAgentPolicy` with optimistic revision checking. */
+export function updateExternalAgentPolicy(
+  patch: ExternalAgentPolicyPatch,
+  options?: { expectedRevision?: number },
+): { policy: ExternalAgentPolicy; settings: Settings } {
+  const current = getSettings()
+  const prev = normalizeExternalAgentPolicy(current.externalAgentPolicy)
+  if (options?.expectedRevision !== undefined && options.expectedRevision !== prev.revision) {
+    throw codedError('E_POLICY_CONFLICT', '外部 Agent 策略已在别处更新，请刷新后重试')
+  }
+  const merged = normalizeExternalAgentPolicy({
+    ...prev,
+    ...patch,
+    operationIds: patch.operationIds === null ? undefined : (patch.operationIds ?? prev.operationIds),
+    revision: prev.revision + 1,
+  })
+  const next: Settings = {
+    ...current,
+    externalAgentPolicy: merged,
+  }
+  atomicWriteJson(paths.settings(), persisted(next))
+  cache = next
+  return { policy: merged, settings: next }
 }
 
 export function atomicWriteJson(file: string, value: unknown): void {

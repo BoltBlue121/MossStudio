@@ -432,6 +432,18 @@ export type MossBotEventPayload =
   | { kind: 'stats-updated'; stats: MossBotSessionStats }
   | { kind: 'self-edit-updated'; selfEditEnabled: boolean; maintenanceStatus?: 'off' | 'starting' | 'active' | 'stopping' }
   | { kind: 'memory-updated'; memory: MossBotMemoryOverview }
+  | {
+      kind: 'memory-invalidated'
+      source?: 'moss-bot' | 'external-agent' | 'ipc' | 'assistant' | 'system'
+      sessionRef?: string
+      scope: MossBotMemoryScope
+      projectId?: string
+      entity: 'profile' | 'summary' | 'topic' | 'lesson' | 'hits'
+      entityId?: string
+      change: 'add' | 'update' | 'delete' | 'hits'
+      revisionKey: string
+      mutationId: string
+    }
   | { kind: 'bookmarks-updated'; bookmarks: MossBotBookmarksState }
   | { kind: 'runtime-updated'; runtime: MossBotRuntimeInfo }
   | { kind: 'omp-install-progress'; state: MossBotOmpInstallState }
