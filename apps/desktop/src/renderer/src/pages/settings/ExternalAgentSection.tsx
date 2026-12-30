@@ -19,10 +19,11 @@ import { AgentPermissionPicker } from '../../components/common/AgentPermissionPi
 import { Checkbox } from '../../components/common/Checkbox'
 import { ToolDomainPicker } from '../../components/common/ToolDomainPicker'
 import { Button, Group, Pill, Row, Section, Segmented, Select, cn, useToast } from '../../components/ui'
-import { SwitchRow, errorText, useSaveSettings } from './fields'
+import { errorText } from './fields'
 
 interface ExternalSessionSnapshot {
   seq: number
+  activeStudioProject?: { id: string; name?: string } | null
   sessions: Array<{
     sessionRef: string
     displayName: string
@@ -50,13 +51,13 @@ function memoryAccessHint(access: ExternalMemoryAccess, mode: AgentPermissionMod
 
 export function ExternalAgentSection(): React.JSX.Element | null {
   const settings = useApp((state) => state.settings)
-  const saveSettings = useSaveSettings()
   const toast = useToast()
   const policy: ExternalAgentPolicy = normalizeExternalAgentPolicy(settings?.externalAgentPolicy)
 
   const [busy, setBusy] = useState(false)
   const [domainsOpen, setDomainsOpen] = useState(false)
   const [sessions, setSessions] = useState<ExternalSessionSnapshot['sessions']>([])
+  const [activeStudioProject, setActiveStudioProject] = useState<{ id: string; name?: string } | null>(null)
   const [projects, setProjects] = useState<ProjectSummary[]>([])
   const lastSeqRef = useRef(-1)
 
@@ -67,6 +68,9 @@ export function ExternalAgentSection(): React.JSX.Element | null {
       if (typeof snap.seq === 'number' && snap.seq < lastSeqRef.current) return
       lastSeqRef.current = typeof snap.seq === 'number' ? snap.seq : lastSeqRef.current
       setSessions(snap.sessions)
+      if ('activeStudioProject' in snap) {
+        setActiveStudioProject(snap.activeStudioProject ?? null)
+      }
     }
     void call<ExternalSessionSnapshot>(Ipc.externalSessionsList)
       .then(applySnapshot)
@@ -176,16 +180,13 @@ export function ExternalAgentSection(): React.JSX.Element | null {
   return (
     <Section
       title="外部 Agent 权限与共享记忆"
-      description="与 Moss Bot 共用同一套精简工具目录与分层记忆库；此处权限独立保存并立即生效于所有外部 MCP 连接。"
+      description={
+        settings?.unifiedAgentToolsEnabled === true
+          ? '与 Moss Bot 共用同一套精简工具目录与分层记忆库；此处权限独立保存并立即生效于所有外部 MCP 连接。'
+          : '当前未开启「统一工具层与共享记忆引擎」，MCP 走传统兼容目录；下方的四档「操作许可」仍会实时约束所有外部调用。'
+      }
     >
       <Group>
-        <SwitchRow
-          title="启用统一工具层与共享记忆引擎"
-          description="开启后，外部 MCP 与 Moss Bot 均切换到 65 工具同构目录、四通道按需网关与 L2/L3/L4 共享记忆。"
-          checked={settings.unifiedAgentToolsEnabled === true}
-          onChange={(value) => void saveSettings({ unifiedAgentToolsEnabled: value })}
-        />
-
         <Row title="操作许可" description="与 Moss Bot 相同的四档权限控制，切换后立即作用于当前与后续外部调用。">
           <AgentPermissionPicker
             value={policy.permissionMode}
@@ -323,11 +324,26 @@ export function ExternalAgentSection(): React.JSX.Element | null {
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Plug className="size-3.5 text-ink-2" strokeWidth={1.6} />
                       <span className="text-caption font-medium text-ink">{s.displayName}</span>
-                      <Pill tone={s.projectId ? 'ok' : 'neutral'}>{s.projectName || s.projectId || '未绑定项目'}</Pill>
+                      {policy.projectBinding === 'follow' ? (
+                        <Pill tone={activeStudioProject ? 'ok' : 'neutral'} data-session-effective-project={s.sessionRef}>
+                          {activeStudioProject
+                            ? `当前生效（跟随）：${activeStudioProject.name || activeStudioProject.id}`
+                            : '当前生效（跟随）：未打开项目'}
+                        </Pill>
+                      ) : (
+                        <Pill tone={s.projectId ? 'ok' : 'neutral'} data-session-effective-project={s.sessionRef}>
+                          {s.projectName || s.projectId || '未绑定项目'}
+                        </Pill>
+                      )}
                       <Pill tone="neutral">
                         {s.visibleCount}/{s.availableCount} 工具
                       </Pill>
                     </div>
+                    {policy.projectBinding === 'follow' && s.projectId ? (
+                      <span className="text-micro text-ink-2">
+                        已保存显式绑定：{s.projectName || s.projectId}（切回「仅显式绑定」后生效）
+                      </span>
+                    ) : null}
                     {s.lastMemoryWrite ? <span className="text-micro text-ink-2">最近写入记忆：{s.lastMemoryWrite.summary}</span> : null}
                   </div>
                   <div className="flex items-center gap-1.5">

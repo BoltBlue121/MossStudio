@@ -15,6 +15,7 @@ import { GATEWAY_IDS, asString, isRecord, type UnifiedExecutionContext } from '.
 import { dispatchRegistryLeaf } from './unified/dispatch'
 import { resolveGatewayCall } from './unified/gateways'
 import { executeMemoryOperation } from './unified/memory'
+import { executeRemoteNativeOperation } from './unified/remote'
 import { executeCompositeSampling } from './unified/sampling'
 import { executeSettingsOperation } from './unified/settings'
 import { executeSkillOperation } from './unified/skills'
@@ -32,10 +33,13 @@ const MEMORY_OPERATION_IDS = new Set([
   'moss_bot_memory_record_lesson',
   'moss_bot_memory_update_profile',
   'memory.update_summary',
+  'memory.replace_topic',
   'memory.update_topic',
   'moss_bot_memory_update_lesson',
   'moss_bot_memory_forget',
 ])
+
+const REMOTE_OPERATION_IDS = new Set(['moss_bot_remote_models_scan'])
 
 const WORKSPACE_OPERATION_IDS = new Set([
   'moss_bot_board_inspect',
@@ -165,13 +169,16 @@ export async function executeUnifiedTool(
   }
   if (targetOp.native) {
     const adapter = ctx.nativeExecutors?.[targetOp.originalId]
-    if (!adapter) {
-      return capabilityFail(
-        'E_UNSUPPORTED_OPERATION',
-        `原生操作「${targetOp.title}」(${targetOp.originalId}) 未在当前调用方 (${ctx.source}) 中挂载执行器`,
-      )
+    if (adapter) {
+      return adapter(targetOp, targetArgs, ctx)
     }
-    return adapter(targetOp, targetArgs, ctx)
+    if (REMOTE_OPERATION_IDS.has(targetOp.originalId)) {
+      return executeRemoteNativeOperation(targetOp, targetArgs, ctx)
+    }
+    return capabilityFail(
+      'E_UNSUPPORTED_OPERATION',
+      `原生操作「${targetOp.title}」(${targetOp.originalId}) 未在当前调用方 (${ctx.source}) 中挂载执行器`,
+    )
   }
 
   return dispatchRegistryLeaf(dispatcher, targetTool, targetOp, targetArgs, ctx)

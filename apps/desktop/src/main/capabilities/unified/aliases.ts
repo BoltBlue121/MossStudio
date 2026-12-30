@@ -40,7 +40,7 @@ export function normalizeLegacyInvocation(
       const topics = scope === 'project' ? (overview.projectTopics ?? []) : overview.topics
       if (topics.some((t) => t.slug === slug)) {
         const editTool = UNIFIED_TOOL_BY_ID.get('memory.edit')
-        const editOp = editTool?.operations.find((o) => o.originalId === 'memory.update_topic')
+        const editOp = editTool?.operations.find((o) => o.originalId === 'memory.replace_topic' || o.originalId === 'memory.update_topic')
         if (editTool && editOp) {
           return {
             target: { tool: editTool, operation: editOp, matchedVia: 'legacy-original' },

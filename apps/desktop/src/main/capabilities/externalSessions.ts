@@ -65,6 +65,7 @@ export interface StoredExternalSession {
 
 export interface ExternalSessionsSnapshot {
   seq: number
+  activeStudioProject: { id: string; name?: string } | null
   sessions: ExternalSessionInfo[]
 }
 
@@ -220,15 +221,14 @@ export class ExternalSessionRegistry {
     this.pruneExpired()
     const found = this.byRef.get(sessionRef)
     if (!found) return null
-    this.projectEpoch += 1
     if (projectId === null) {
       delete found.projectId
       delete found.projectName
     } else {
       found.projectId = validateMemoryProjectId(projectId)
-      found.projectName = projectName?.trim().slice(0, 120) || found.projectId
+      found.projectName = projectName?.trim().slice(0, 200) || found.projectId
     }
-    found.bindingEpoch = this.projectEpoch
+    found.bindingEpoch += 1
     const nowMs = this.now()
     found.lastSeenMs = nowMs
     found.lastSeenAt = new Date(nowMs).toISOString()
@@ -260,7 +260,6 @@ export class ExternalSessionRegistry {
   revokeSession(sessionRef: string): boolean {
     const found = this.byRef.get(sessionRef)
     if (!found) return false
-    this.projectEpoch += 1
     this.deleteStored(found, true)
     this.emit()
     return true
@@ -271,7 +270,6 @@ export class ExternalSessionRegistry {
     const found = this.byToken.get(token)
     if (!found) return null
     const ref = found.sessionRef
-    this.projectEpoch += 1
     this.deleteStored(found, true)
     this.emit()
     return ref
@@ -294,7 +292,11 @@ export class ExternalSessionRegistry {
   }
 
   snapshot(): ExternalSessionsSnapshot {
-    return { seq: this.seq, sessions: this.listSessions() }
+    return {
+      seq: this.seq,
+      activeStudioProject: this.activeStudioProject ? { ...this.activeStudioProject } : null,
+      sessions: this.listSessions(),
+    }
   }
 
   private pruneExpired(): void {

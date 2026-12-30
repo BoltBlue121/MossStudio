@@ -592,7 +592,7 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
         const { policy, projected } = buildUnifiedProjection(selected)
         const memoryHint =
           policy.memoryAccess !== 'off'
-            ? 'Tiered memory (L2 project / L3 global / L4 lessons) is enabled: call memory__read(view="digest") when entering a project and memory__read(view="recall") before creative decisions.'
+            ? 'Tiered memory (L2 project / L3 global / L4 lessons) is enabled: call memory__read(op="digest") when entering a project and memory__read(op="recall") before creative decisions.'
             : ''
         const lazyHint =
           policy.delivery === 'lazy'
@@ -663,10 +663,15 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
         }
       }
       const projected = view()
+      const legacyPolicy = readPolicy()
+      const visibleActions =
+        legacyPolicy.permissionMode === 'readonly'
+          ? projected.actions.filter((action) => action.policyFloor === 'auto' && action.effects.every((e) => e === 'read'))
+          : projected.actions
       return {
         status: 200,
         body: rpcOk(id, {
-          tools: projected.actions.map((action) => ({
+          tools: visibleActions.map((action) => ({
             name: toMcpToolName(action.id),
             title: action.title,
             description: `[${action.id}] ${action.description}`,
@@ -742,7 +747,11 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
         return { status: 200, body: rpcOk(id, toMcpToolCallResult(unifiedResult)) }
       }
 
-      const mode: AgentMode = profile === 'proposal-only' || meta.mode === 'advanced' ? 'advanced' : 'auto'
+      const legacyPolicy = readPolicy()
+      const legacyReadOnly = legacyPolicy.permissionMode === 'readonly'
+      const mode: AgentMode =
+        profile === 'proposal-only' || legacyPolicy.permissionMode === 'plan' || meta.mode === 'advanced' ? 'advanced' : 'auto'
+      const requireApprovalOnMutating = legacyPolicy.permissionMode === 'confirm'
       // Only what tools/list offered can be called: the profile is a boundary, not a menu.
       const allowed = new Set(view().actions.map((action) => action.id))
 
@@ -793,6 +802,8 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
         source: 'external-agent',
         conversationId,
         allowed,
+        readOnly: legacyReadOnly,
+        requireApprovalOnMutating,
         signal,
         runInRenderer: options.runInRenderer,
       })
@@ -1067,8 +1078,17 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
         const unifiedMeta = useUnified ? buildUnifiedProjection(selected) : null
         const toolCount = unifiedMeta ? unifiedMeta.projected.visibleCount : projected.actions.length
         const skillDigest = unifiedMeta
-          ? sha256Text(`${projected.skill.digest}\n${unifiedMeta.projected.tools.map((t) => `${t.name}:${t.id}`).join('\n')}`)
-          : projected.skill.digest
+          ? sha256Text(
+              [
+                projected.skill.digest,
+                `rev:${unifiedMeta.policy.revision}`,
+                `mode:${unifiedMeta.effectivePermissionMode}`,
+                `delivery:${unifiedMeta.policy.delivery}`,
+                unifiedMeta.projected.tools.map((t) => `${t.name}:${t.id}`).join('\n'),
+                [...unifiedMeta.allowedOriginalIds].sort().join(','),
+              ].join('\n'),
+            )
+          : sha256Text(`${projected.skill.digest}\nlegacy:${readPolicy().permissionMode}`)
         sendJson(res, 200, {
           ok: true,
           protocol: 'mcp',
@@ -1207,6 +1227,8 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
       } catch {
         // Ignore cleanup errors on exit.
       }
+      server.closeIdleConnections?.()
+      server.closeAllConnections?.()
       await new Promise<void>((resolveClose) => server.close(() => resolveClose()))
     },
   }

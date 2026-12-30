@@ -362,7 +362,7 @@ describe('PR6: ExternalSessionRegistry & unified execution core boundaries', () 
     expect(blockedLegacy.error?.code).toBe('E_PACK_DISABLED')
 
     // 4. P0-08: Native operations without an injected adapter fail explicitly with E_UNSUPPORTED_OPERATION, and run when injected.
-    const noAdapter = await executeUnifiedTool(dispatcher, 'moss_bot_remote_models_scan', { hostId: 'h1' }, baseCtx)
+    const noAdapter = await executeUnifiedTool(dispatcher, 'moss_bot_remote_host_save', { host: 'x' }, { ...baseCtx, source: 'moss-bot' })
     expect(noAdapter.ok).toBe(false)
     expect(noAdapter.error?.code).toBe('E_UNSUPPORTED_OPERATION')
 

@@ -408,10 +408,13 @@ export async function runToolInStudioWindow(
   return runToolOnWebContents(win.webContents, call, mode, conversationId, timeoutMs, options?.silentMount === true)
 }
 
-function rejectPendingExternalApprovals(): void {
-  for (const item of capabilityApprovalQueue.listPending('external-agent')) {
-    capabilityApprovalQueue.resolve(item.id, 'reject', ['external-agent'])
-  }
+function rejectPendingExternalApprovals(filter?: { sessionRef?: string; onlyProjectScoped?: boolean }): void {
+  capabilityApprovalQueue.clearMatching((item) => {
+    if (item.source !== 'external-agent') return false
+    if (filter?.sessionRef && item.sessionRef !== filter.sessionRef) return false
+    if (filter?.onlyProjectScoped && item.scope !== 'project') return false
+    return true
+  })
 }
 
 let sharedApplySettingsPatch: ((patch: Partial<Settings>) => Promise<Settings>) | undefined
@@ -420,7 +423,7 @@ function mcpStartOptions(settings: Settings) {
   return {
     runInRenderer: runToolInStudioWindow,
     useUnifiedCatalog: settings.unifiedAgentToolsEnabled === true,
-    onSessionRevoked: () => rejectPendingExternalApprovals(),
+    onSessionRevoked: (sessionRef?: string) => rejectPendingExternalApprovals(sessionRef ? { sessionRef } : undefined),
     applySettingsPatch: (patch: Partial<Settings>) =>
       sharedApplySettingsPatch ? sharedApplySettingsPatch(patch) : Promise.resolve(updateSettings(patch)),
   }
@@ -647,7 +650,7 @@ export function registerIpc(): void {
     return server.setProfile(profile, enabledPacks as CapabilityId[] | undefined)
   })
   handleExternal(Ipc.externalAgentPolicySet, schemas.externalAgentPolicySet, ({ expectedRevision, patch }) => {
-    const result = updateExternalAgentPolicy(patch, expectedRevision)
+    const result = updateExternalAgentPolicy(patch, { expectedRevision })
     rejectPendingExternalApprovals()
     getActiveMcpServer()?.refreshDiscovery()
     emit(Events.settingsChanged, result.settings)
@@ -656,18 +659,20 @@ export function registerIpc(): void {
   handleExternal(Ipc.externalSessionsList, null, () => externalSessionRegistry.snapshot())
   handleExternal(Ipc.externalSessionBind, schemas.externalSessionBind, ({ sessionRef, projectId, projectName }) => {
     const updated = externalSessionRegistry.bindProject(sessionRef, projectId, projectName)
-    rejectPendingExternalApprovals()
+    rejectPendingExternalApprovals({ sessionRef })
     return updated
   })
   handleExternal(Ipc.externalSessionRevoke, schemas.externalSessionRevoke, ({ id }) => {
     const ok = externalSessionRegistry.revokeSession(id)
-    if (ok) rejectPendingExternalApprovals()
+    if (ok) rejectPendingExternalApprovals({ sessionRef: id })
     return { ok }
   })
   handle(Ipc.externalActiveProjectSet, schemas.externalActiveProjectSet, ({ projectId, projectName }) => {
     const before = externalSessionRegistry.getProjectEpoch()
     const epoch = externalSessionRegistry.setActiveStudioProject(projectId ? { id: projectId, name: projectName } : null)
-    if (epoch !== before) rejectPendingExternalApprovals()
+    if (epoch !== before && getSettings().externalAgentPolicy?.projectBinding === 'follow') {
+      rejectPendingExternalApprovals({ onlyProjectScoped: true })
+    }
     return { epoch }
   })
   externalSessionRegistry.onChange((snapshot) => {
@@ -1109,6 +1114,8 @@ export function registerIpc(): void {
     if (externalAgentsOn(before) !== externalAgentsOn(settings)) {
       await syncExternalAgents(settings).catch((error: unknown) => console.warn('[mcp]', error))
     } else if (before.unifiedAgentToolsEnabled !== settings.unifiedAgentToolsEnabled && externalAgentsOn(settings)) {
+      externalSessionRegistry.clearAll()
+      rejectPendingExternalApprovals()
       await stopMcpServer().catch(() => undefined)
       await startMcpServer(mcpStartOptions(settings)).catch((error: unknown) => console.warn('[mcp]', error))
     } else if (before.mossBotEnabled !== settings.mossBotEnabled) {

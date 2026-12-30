@@ -649,8 +649,9 @@ export const mossBotMemory = {
     pushMossBotEvent({ kind: 'memory-updated', memory: res.overview })
     return res
   },
-  async updateLesson(input: Parameters<typeof updateMemoryLesson>[0]) {
-    const res = await updateMemoryLesson(input)
+  async updateLesson(input: Parameters<typeof updateMemoryLesson>[0] & { expectedRevision?: string }) {
+    const { expectedRevision, ...rest } = input
+    const res = await updateMemoryLesson(rest, expectedRevision ? { expectedRevision, requireRevision: true } : undefined)
     pushMossBotEvent({ kind: 'memory-updated', memory: res.overview })
     return res
   },

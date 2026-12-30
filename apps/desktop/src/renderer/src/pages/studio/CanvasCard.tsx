@@ -91,6 +91,7 @@ export interface CanvasCardProps {
    */
   menu?: readonly CardMenuEntry[]
   onMenuSelect?: (label: string) => void
+  onShownChange?: (index: number) => void
   onEditPicture?: (path: string) => void
   /**
    * While a wire is out and this card can take it: the inputs it could fill,
@@ -803,8 +804,14 @@ function CanvasCardView(props: CanvasCardProps): React.JSX.Element {
                 key={output.path}
                 type="button"
                 aria-label={`第 ${index + 1} 张`}
-                onMouseEnter={() => setShown(index)}
-                onFocus={() => setShown(index)}
+                onMouseEnter={() => {
+                  setShown(index)
+                  props.onShownChange?.(index)
+                }}
+                onFocus={() => {
+                  setShown(index)
+                  props.onShownChange?.(index)
+                }}
                 onClick={(event) => {
                   event.stopPropagation()
                   props.onOpenViewer(index)

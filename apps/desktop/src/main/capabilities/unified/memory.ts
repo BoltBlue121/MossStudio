@@ -182,6 +182,7 @@ export async function executeMemoryOperation(
         isSideEffect: true,
         policyFloor: 'auto',
         argsPreview: JSON.stringify({ scope: targetScope, slug: args.slug, title }),
+        scope: targetScope,
       })
       if (gate.blocked) return gate.blocked
       try {
@@ -231,6 +232,7 @@ export async function executeMemoryOperation(
         isSideEffect: true,
         policyFloor: 'auto',
         argsPreview: JSON.stringify({ note: note.slice(0, 120) }),
+        scope: 'global',
       })
       if (gate.blocked) return gate.blocked
       try {
@@ -274,6 +276,7 @@ export async function executeMemoryOperation(
       isSideEffect: true,
       policyFloor: 'auto',
       argsPreview: JSON.stringify({ scope: targetScope, summary: summary.slice(0, 120), tags }),
+      scope: targetScope,
     })
     if (gate.blocked) return gate.blocked
     try {
@@ -332,6 +335,7 @@ export async function executeMemoryOperation(
       policyFloor: 'approval',
       alwaysApprove: true,
       argsPreview: JSON.stringify({ clear, length: nextText.length, expectedRevision }),
+      scope: 'global',
     })
     if (gate.blocked) return gate.blocked
     try {
@@ -382,6 +386,7 @@ export async function executeMemoryOperation(
       policyFloor: 'approval',
       alwaysApprove: true,
       argsPreview: JSON.stringify({ projectId: scopeRes.projectId, clear, length: nextSummary.length, expectedRevision }),
+      scope: 'project',
     })
     if (gate.blocked) return gate.blocked
     try {
@@ -415,7 +420,7 @@ export async function executeMemoryOperation(
     }
   }
 
-  if (operation.originalId === 'memory.update_topic') {
+  if (operation.originalId === 'memory.replace_topic' || operation.originalId === 'memory.update_topic') {
     const slug = asString(args.slug)
     const title = asString(args.title)
     const content = asString(args.content)
@@ -434,6 +439,7 @@ export async function executeMemoryOperation(
       policyFloor: 'approval',
       alwaysApprove: true,
       argsPreview: JSON.stringify({ scope: targetScope, slug, title, expectedRevision }),
+      scope: targetScope,
     })
     if (gate.blocked) return gate.blocked
     try {
@@ -485,6 +491,7 @@ export async function executeMemoryOperation(
       policyFloor: 'approval',
       alwaysApprove: true,
       argsPreview: JSON.stringify({ scope: targetScope, id, status, expectedRevision }),
+      scope: targetScope,
     })
     if (gate.blocked) return gate.blocked
     try {
@@ -539,6 +546,7 @@ export async function executeMemoryOperation(
       policyFloor: 'approval',
       alwaysApprove: true,
       argsPreview: JSON.stringify({ scope: targetScope, slug, id }),
+      scope: targetScope,
     })
     if (gate.blocked) return gate.blocked
     try {

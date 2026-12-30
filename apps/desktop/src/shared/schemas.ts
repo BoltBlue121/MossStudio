@@ -658,7 +658,7 @@ export const schemas = {
   externalSessionBind: z.strictObject({
     sessionRef: z.string().trim().min(1).max(120),
     projectId: z.string().trim().min(1).max(128).nullable(),
-    projectName: z.string().trim().max(120).optional(),
+    projectName: z.string().trim().max(200).optional(),
   }),
 
   externalSessionRevoke: z.strictObject({
@@ -667,7 +667,7 @@ export const schemas = {
 
   externalActiveProjectSet: z.strictObject({
     projectId: z.string().trim().min(1).max(128).nullable(),
-    projectName: z.string().trim().max(120).optional(),
+    projectName: z.string().trim().max(200).optional(),
   }),
 
   mossInferDownload: z.object({
@@ -1570,6 +1570,7 @@ export const schemas = {
         .optional(),
       tags: z.array(z.string().trim().min(1).max(32)).max(16).optional(),
       status: z.enum(['active', 'promoted', 'archived']).optional(),
+      expectedRevision: z.string().trim().min(1).max(160).optional(),
     })
     .strict()
     .refine((v) => v.summary !== undefined || v.status !== undefined || v.tags !== undefined || v.context !== undefined, {

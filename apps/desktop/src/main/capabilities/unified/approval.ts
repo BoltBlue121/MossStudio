@@ -11,18 +11,30 @@ export interface PermissionGateRequest {
   policyFloor: PolicyGate
   argsPreview: string
   alwaysApprove?: boolean
+  scope?: 'project' | 'global' | 'application'
 }
 
 /**
  * Re-verify session liveness, project binding epoch (both explicit and follow
- * modes, preventing A -> B -> A races), and policy revision immediately after
+ * modes, preventing A -> B -> A races), live permission mode (preventing
+ * downgrade-while-pending races), and policy revision immediately after
  * async approval or before mutating state.
  */
-export function verifySessionFreshness(ctx: UnifiedExecutionContext): CapabilityResult | null {
+export function verifySessionFreshness(
+  ctx: UnifiedExecutionContext,
+  scope?: 'project' | 'global' | 'application',
+  isSideEffect = false,
+): CapabilityResult | null {
   if (ctx.policyRevision !== undefined && ctx.getCurrentPolicyRevision) {
     const liveRev = ctx.getCurrentPolicyRevision()
     if (liveRev !== ctx.policyRevision) {
       return capabilityFail('E_POLICY_CHANGED', '外部 Agent 权限策略已变更，本次操作已作废，请重新获取最新权限后再试')
+    }
+  }
+  if (isSideEffect && ctx.getLivePermissionMode) {
+    const liveMode = ctx.getLivePermissionMode()
+    if (liveMode === 'readonly' || (liveMode === 'plan' && ctx.permissionMode !== 'plan')) {
+      return capabilityFail('E_POLICY_CHANGED', '权限模式已收紧，本次操作已作废，请按最新权限重试')
     }
   }
   if (ctx.source === 'external-agent' && ctx.sessionRef) {
@@ -32,8 +44,13 @@ export function verifySessionFreshness(ctx: UnifiedExecutionContext): Capability
       return capabilityFail('E_SESSION_REVOKED', '当前外部 Agent 会话已被撤销或过期，本次操作已取消')
     }
     if (ctx.bindingEpoch !== undefined) {
-      const currentEpoch = ctx.projectBindingMode === 'follow' ? registry.getProjectEpoch() : live.bindingEpoch
-      if (currentEpoch !== ctx.bindingEpoch) {
+      const checkEpoch =
+        ctx.projectBindingMode === 'follow'
+          ? scope === 'global' || scope === 'application'
+            ? ctx.bindingEpoch
+            : registry.getProjectEpoch()
+          : live.bindingEpoch
+      if (checkEpoch !== ctx.bindingEpoch) {
         return capabilityFail('E_PROJECT_CHANGED', '等待审批期间会话或项目绑定已变更，本次批准已作废')
       }
     }
@@ -49,7 +66,7 @@ export async function enforcePermissionAndApproval(
   ctx: UnifiedExecutionContext,
   info: PermissionGateRequest,
 ): Promise<{ blocked?: CapabilityResult; approved: boolean }> {
-  const preStale = verifySessionFreshness(ctx)
+  const preStale = verifySessionFreshness(ctx, info.scope, info.isSideEffect)
   if (preStale) return { blocked: preStale, approved: false }
 
   if (info.policyFloor === 'human-only') {
@@ -104,6 +121,8 @@ export async function enforcePermissionAndApproval(
         summary: info.summary,
         argsPreview: info.argsPreview.slice(0, 600),
         source: ctx.source,
+        ...(ctx.sessionRef ? { sessionRef: ctx.sessionRef } : {}),
+        ...(info.scope ? { scope: info.scope } : {}),
         ...(ctx.conversationId ? { conversationId: ctx.conversationId } : {}),
       },
       ctx.signal,
@@ -115,7 +134,7 @@ export async function enforcePermissionAndApproval(
     return { blocked: capabilityFail('E_APPROVAL_DENIED', `已取消：用户拒绝了「${info.title}」`), approved: false }
   }
 
-  const postStale = verifySessionFreshness(ctx)
+  const postStale = verifySessionFreshness(ctx, info.scope, info.isSideEffect)
   if (postStale) return { blocked: postStale, approved: false }
 
   return { approved: true }

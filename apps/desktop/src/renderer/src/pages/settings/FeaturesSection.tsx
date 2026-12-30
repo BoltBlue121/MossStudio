@@ -31,6 +31,14 @@ export function FeaturesSection(): React.JSX.Element {
               onChange={(value) => void save({ [feature.key]: value })}
             />
           ))}
+          {settings.mossBotEnabled !== false || settings.externalAgentsEnabled === true ? (
+            <SwitchRow
+              title="启用统一工具层与共享记忆引擎"
+              description="开启后，Moss Bot 与外部 MCP 均切换到 65 工具同构目录、四通道按需网关与 L2/L3/L4 共享记忆。"
+              checked={settings.unifiedAgentToolsEnabled === true}
+              onChange={(value) => void save({ unifiedAgentToolsEnabled: value })}
+            />
+          ) : null}
         </Group>
       </Section>
       {settings.externalAgentsEnabled === true && <ExternalAgentSection />}

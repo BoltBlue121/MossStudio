@@ -9,7 +9,7 @@ import type {
   UnifiedToolSpec,
 } from '@shared/capabilities'
 import type { ExternalProjectBindingMode } from '@shared/externalAgentPolicy'
-import type { MossBotMemoryScope } from '@shared/mossBot'
+import type { MossBotConversationScope, MossBotMemoryScope } from '@shared/mossBot'
 import type { Settings } from '@shared/types'
 import type { ApprovalHandler } from '../dispatcher'
 import type { ExternalSessionRegistry } from '../externalSessions'
@@ -24,7 +24,11 @@ export interface UnifiedExecutionContext {
   source: 'moss-bot' | 'external-agent'
   sessionRef?: string
   conversationId?: string
+  /** Optional Moss Bot conversation scope isolating global threads from project canvas actions. */
+  conversationScope?: MossBotConversationScope
   permissionMode: AgentPermissionMode
+  /** Live permission mode getter re-checked before & after async approval to block downgrade races. */
+  getLivePermissionMode?: () => AgentPermissionMode
   delivery: ToolDeliveryMode
   /** Exact authorized leaf `originalId`s computed from domain grants, profile, and flags. */
   allowedOriginalIds: ReadonlySet<string>

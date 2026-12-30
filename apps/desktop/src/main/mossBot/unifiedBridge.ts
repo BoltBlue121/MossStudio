@@ -29,6 +29,7 @@ function resolveAllowedOriginalIdsForMossBot(options: BuildMossBotToolsOptions):
   )
   const isMaintenance = options.role === 'maintenance'
   const isWorker = options.role === 'worker'
+  const isGlobalScope = options.scope?.type === 'global'
   const selfEdit = isMaintenance && options.getSelfEditEnabled?.() === true
   const allowed = new Set<string>()
 
@@ -38,6 +39,7 @@ function resolveAllowedOriginalIdsForMossBot(options: BuildMossBotToolsOptions):
 
     for (const op of spec.operations) {
       if (op.callerRestriction === 'assistant-only' || op.callerRestriction === 'external-only') continue
+      if (isGlobalScope && spec.domain !== 'memory' && op.scope === 'project') continue
       if (isWorker && (op.maintenance || op.originalId.startsWith('moss_bot_delegate_'))) continue
       if (op.maintenance && !selfEdit && isMaintenance) continue
       if (isMaintenance && !['system', 'models', 'compute', 'memory', 'skills', 'workspace'].includes(spec.domain)) continue
@@ -117,11 +119,13 @@ export function buildUnifiedOmpTools(
     return {
       source: 'moss-bot',
       conversationId: options.threadId,
+      conversationScope: options.scope,
       permissionMode,
+      getLivePermissionMode: options.getPermissionMode,
       delivery,
       allowedOriginalIds: resolveAllowedOriginalIdsForMossBot(options),
       allowedMemoryScopes: boundProjectId ? ['project', 'global'] : ['global'],
-      memoryWriteAllowed: permissionMode !== 'readonly' && permissionMode !== 'plan',
+      memoryWriteAllowed: permissionMode !== 'readonly',
       boundProjectId,
       boardId: options.boardId,
       unattended: options.unattended,
@@ -143,9 +147,11 @@ export function buildUnifiedOmpTools(
       return toOmpToolResult(result, { supportsImages: options.supportsImages !== false })
     },
   }))
+  tools.sort((a, b) => a.name.localeCompare(b.name))
 
   return {
     ...legacyBundle,
-    tools: tools.sort((a, b) => a.name.localeCompare(b.name)),
+    policySignature: `${legacyBundle.policySignature}|unified:${delivery}:${tools.map((t) => t.name).join(',')}`,
+    tools,
   }
 }

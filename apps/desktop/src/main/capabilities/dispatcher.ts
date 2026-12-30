@@ -56,6 +56,8 @@ export interface DispatchRequest {
    * human approval for this call, preventing duplicate approval prompts.
    */
   skipApproval?: boolean
+  /** Require interactive approval for any mutating action (mirrors `confirm` permission mode on legacy paths). */
+  requireApprovalOnMutating?: boolean
   /** Aborted when the caller went away: a pending approval is dropped and nothing runs. */
   signal?: AbortSignal
   runInRenderer?: (call: AiToolCall, mode: AgentMode, conversationId?: string) => Promise<AiToolResult>
@@ -251,7 +253,7 @@ export function createMainCapabilityDispatcher(options: MainCapabilityDispatcher
       return record(descriptor, serializeResult({ proposed }))
     }
 
-    if (descriptor.policyFloor === 'approval' && !request.skipApproval) {
+    if ((descriptor.policyFloor === 'approval' || (request.requireApprovalOnMutating === true && mutating)) && !request.skipApproval) {
       const approvalHandler = dispatcher.requestApproval
       if (!approvalHandler || request.signal?.aborted) {
         return record(descriptor, fail(`操作「${descriptor.title}」需要你的确认后才能执行`, { requiresApproval: true }))

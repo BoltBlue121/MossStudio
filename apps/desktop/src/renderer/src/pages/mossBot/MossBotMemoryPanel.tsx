@@ -57,6 +57,7 @@ export interface MossBotMemoryPanelProps {
     scope?: MossBotMemoryScope
     projectId?: string
     status?: MossBotMemoryLessonStatus
+    expectedRevision?: string
   }) => Promise<void>
   onDeleteLesson: (id: string, options?: { scope?: MossBotMemoryScope; projectId?: string }) => Promise<void>
   onDistillFromMemory?: () => void
@@ -131,6 +132,8 @@ export function MossBotMemoryPanel({
   const [editingLessonId, setEditingLessonId] = useState<string | undefined>(undefined)
   const [lessonSummary, setLessonSummary] = useState('')
   const [lessonContext, setLessonContext] = useState('')
+  const [syncedLessonBase, setSyncedLessonBase] = useState<{ id: string; summary: string; context: string } | null>(null)
+  const [remoteLessonConflict, setRemoteLessonConflict] = useState<{ summary: string; context: string } | null>(null)
   const [savingProfile, setSavingProfile] = useState(false)
   const [savingSummary, setSavingSummary] = useState(false)
   const [savingTopic, setSavingTopic] = useState(false)
@@ -147,6 +150,25 @@ export function MossBotMemoryPanel({
     () => (effectiveScope === 'project' ? (memory.projectLessons ?? []) : (memory.lessons ?? [])),
     [effectiveScope, memory.lessons, memory.projectLessons],
   )
+
+  if (editingLessonId && syncedLessonBase && syncedLessonBase.id === editingLessonId) {
+    const incomingLesson = scopedLessons.find((item) => item.id === editingLessonId)
+    const incomingText = incomingLesson?.summary ?? ''
+    const incomingCtx = incomingLesson?.context ?? ''
+    if (incomingLesson && (incomingText !== syncedLessonBase.summary || incomingCtx !== syncedLessonBase.context)) {
+      const lessonDirty = lessonSummary !== syncedLessonBase.summary || lessonContext !== syncedLessonBase.context
+      setSyncedLessonBase({ id: editingLessonId, summary: incomingText, context: incomingCtx })
+      if (!lessonDirty) {
+        setLessonSummary(incomingText)
+        setLessonContext(incomingCtx)
+        if (remoteLessonConflict !== null) setRemoteLessonConflict(null)
+      } else if (incomingText !== lessonSummary || incomingCtx !== lessonContext) {
+        setRemoteLessonConflict({ summary: incomingText, context: incomingCtx })
+      } else {
+        setRemoteLessonConflict(null)
+      }
+    }
+  }
 
   const q = query.trim().toLowerCase()
   const profileMatches =
@@ -588,6 +610,8 @@ export function MossBotMemoryPanel({
                           setEditingLessonId(lesson.id)
                           setLessonSummary(lesson.summary)
                           setLessonContext(lesson.context ?? '')
+                          setSyncedLessonBase({ id: lesson.id, summary: lesson.summary, context: lesson.context ?? '' })
+                          setRemoteLessonConflict(null)
                         }}
                       >
                         编辑
@@ -619,12 +643,42 @@ export function MossBotMemoryPanel({
                     setEditingLessonId(undefined)
                     setLessonSummary('')
                     setLessonContext('')
+                    setSyncedLessonBase(null)
+                    setRemoteLessonConflict(null)
                   }}
                 >
                   取消
                 </Button>
               ) : null}
             </div>
+            {remoteLessonConflict !== null ? (
+              <Notice tone="warn" title="这条经验已被外部更新" data-memory-lesson-conflict>
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  <Button
+                    size="xs"
+                    tone="secondary"
+                    data-memory-lesson-accept-remote
+                    onClick={() => {
+                      setLessonSummary(remoteLessonConflict.summary)
+                      setLessonContext(remoteLessonConflict.context)
+                      if (editingLessonId) {
+                        setSyncedLessonBase({
+                          id: editingLessonId,
+                          summary: remoteLessonConflict.summary,
+                          context: remoteLessonConflict.context,
+                        })
+                      }
+                      setRemoteLessonConflict(null)
+                    }}
+                  >
+                    采用最新
+                  </Button>
+                  <Button size="xs" tone="ghost" data-memory-lesson-keep-draft onClick={() => setRemoteLessonConflict(null)}>
+                    保留我的草稿
+                  </Button>
+                </div>
+              </Notice>
+            ) : null}
             <Field label="经验摘要">
               <Input
                 aria-label="经验摘要"
@@ -645,7 +699,7 @@ export function MossBotMemoryPanel({
               <Button
                 size="xs"
                 tone="secondary"
-                disabled={savingLesson || !lessonSummary.trim()}
+                disabled={savingLesson || !lessonSummary.trim() || remoteLessonConflict !== null}
                 onClick={() => {
                   setSavingLesson(true)
                   const work = editingLessonId
@@ -667,6 +721,8 @@ export function MossBotMemoryPanel({
                       setEditingLessonId(undefined)
                       setLessonSummary('')
                       setLessonContext('')
+                      setSyncedLessonBase(null)
+                      setRemoteLessonConflict(null)
                     })
                     .finally(() => setSavingLesson(false))
                 }}

@@ -162,9 +162,38 @@ export async function forwardJsonRpcLine(line, env = process.env, fetchImpl = fe
     const delegation = method === 'tools/call' && ['bot__agent__run', 'bot.agent.run'].includes(params?.name)
     const timeout = AbortSignal.timeout(isList || method === 'initialize' || method === 'ping' ? 30_000 : delegation ? 510_000 : 300_000)
     const activeEndpoint = endpointKey(target)
-    if (selection.sessionEndpoint && selection.sessionEndpoint !== activeEndpoint) {
+    if (method === 'initialize') {
+      selection.initParams = params
+    }
+    const endpointChanged = Boolean(
+      (selection.sessionEndpoint && selection.sessionEndpoint !== activeEndpoint) ||
+      (selection.initializedEndpoint && selection.initializedEndpoint !== activeEndpoint),
+    )
+    if (endpointChanged) {
       delete selection.sessionId
       delete selection.sessionEndpoint
+      delete selection.initializedEndpoint
+    }
+    if (method !== 'initialize' && endpointChanged && selection.initParams) {
+      // Automatically re-establish a server-trusted MCP session after server hot-restart or port change.
+      const reinit = await fetchImpl(target.url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${target.token}` },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: `reinit-${Date.now()}`,
+          method: 'initialize',
+          params: selection.initParams,
+        }),
+        redirect: 'manual',
+        signal: signal ? anySignal([signal, timeout]) : timeout,
+      })
+      selection.initializedEndpoint = activeEndpoint
+      const freshSession = typeof reinit.headers?.get === 'function' ? reinit.headers.get('mcp-session-id') : null
+      if (freshSession) {
+        selection.sessionId = freshSession
+        selection.sessionEndpoint = activeEndpoint
+      }
     }
     const reqHeaders = {
       'content-type': 'application/json',
@@ -217,6 +246,7 @@ export async function forwardJsonRpcLine(line, env = process.env, fetchImpl = fe
       throw new Error('Invalid JSON-RPC reply')
     if (method === 'initialize' && rpc.result?.capabilities) {
       Object.assign(rpc.result.capabilities, changes)
+      selection.initializedEndpoint = activeEndpoint
       // The first health check of this endpoint fills in the catalog the client is about to list, without a notice.
       selection.catalog = initializedAt(target)
     }

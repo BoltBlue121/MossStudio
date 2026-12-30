@@ -986,8 +986,15 @@ export function Board(props: BoardProps): React.JSX.Element {
   }
 
   /** Generated artwork path currently shown on a layout/result card (imported image cards stay preview-only). */
-  const cardArtworkPath = (canvas: ProjectCanvas, run: ProjectCanvas, item: StripItem | undefined): string | undefined =>
-    item?.path ?? (canvas.kind === 'result' ? (run.outputs?.[0]?.path ?? canvas.outputs?.[0]?.path) : undefined)
+  const [resultShown, setResultShown] = useState<Record<string, number>>({})
+  const cardArtworkPath = (canvas: ProjectCanvas, run: ProjectCanvas, item: StripItem | undefined): string | undefined => {
+    if (item?.path) return item.path
+    if (canvas.kind !== 'result') return undefined
+    const outputs = run.outputs?.length ? run.outputs : canvas.outputs
+    if (!outputs?.length) return undefined
+    const index = Math.min(resultShown[canvas.id] ?? 0, outputs.length - 1)
+    return outputs[index]?.path
+  }
 
   /** A card's menu, the same under its ⋯ and on right-click. */
   const editEntries = (path?: string): BoardMenuEntry[] =>
@@ -1367,6 +1374,9 @@ export function Board(props: BoardProps): React.JSX.Element {
               const entry = cardMenu(canvas, shownRun, item, film).find((option) => !('gap' in option) && option.label === label)
               if (entry && !('gap' in entry) && !entry.disabled) entry.onSelect()
             },
+            shownChange: (index: number) => {
+              setResultShown((prev) => (prev[canvas.id] === index ? prev : { ...prev, [canvas.id]: index }))
+            },
             stripShow: (index: number) => showRef.current(canvas.id, film!.items[index]!),
             stripOpen: (index: number) => props.onOpenViewer(film!.items[index]!.runId, film!.items[index]!.output),
             stripPointerDown: (index: number, event: React.PointerEvent<HTMLButtonElement>) =>
@@ -1457,6 +1467,7 @@ export function Board(props: BoardProps): React.JSX.Element {
                 return shown
               })}
               onMenuSelect={on.menuSelect}
+              onShownChange={on.shownChange}
               onEditPicture={props.onEditPicture}
               // While a box is drawn, only the cards it will pick are ringed.
               selected={isSelected && (!boxPick || picked.has(canvas.id))}

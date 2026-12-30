@@ -8,6 +8,7 @@ import {
   saveMossBotSkill,
   toggleMossBotSkill,
 } from '../../mossBot/skillStore'
+import { pushMossBotEvent } from '../../mossBot/stateStore'
 import type { MainCapabilityDispatcher } from '../dispatcher'
 import { enforcePermissionAndApproval } from './approval'
 import { asString, type UnifiedExecutionContext } from './context'
@@ -60,6 +61,7 @@ export async function executeSkillOperation(
         },
         dispatcher,
       )
+      pushMossBotEvent({ kind: 'skills-updated', skills: listMossBotSkills(dispatcher) })
       return capabilityOk({ draft: true, skill: saved.skill })
     } catch (error) {
       return capabilityFail(errorCode(error) ?? 'E_SKILL', error instanceof Error ? error.message : String(error))
@@ -95,6 +97,7 @@ export async function executeSkillOperation(
         },
         dispatcher,
       )
+      pushMossBotEvent({ kind: 'skills-updated', skills: listMossBotSkills(dispatcher) })
       return capabilityOk({ draft: true, skill: saved.skill })
     } catch (error) {
       return capabilityFail(errorCode(error) ?? 'E_SKILL', error instanceof Error ? error.message : String(error))
@@ -124,6 +127,7 @@ export async function executeSkillOperation(
     try {
       if (enabled !== undefined) {
         const skills = await toggleMossBotSkill(slug, enabled, dispatcher)
+        pushMossBotEvent({ kind: 'skills-updated', skills })
         return capabilityOk({ skill: skills.find((s) => s.slug === slug) ?? null })
       }
       const saved = await saveMossBotSkill(
@@ -135,6 +139,7 @@ export async function executeSkillOperation(
         },
         dispatcher,
       )
+      pushMossBotEvent({ kind: 'skills-updated', skills: listMossBotSkills(dispatcher) })
       return capabilityOk({ skill: saved.skill })
     } catch (error) {
       return capabilityFail(errorCode(error) ?? 'E_SKILL', error instanceof Error ? error.message : String(error))
@@ -157,6 +162,7 @@ export async function executeSkillOperation(
     if (gate.blocked) return gate.blocked
     try {
       await deleteMossBotSkill(slug, dispatcher)
+      pushMossBotEvent({ kind: 'skills-updated', skills: listMossBotSkills(dispatcher) })
       return capabilityOk({ deleted: true, slug })
     } catch (error) {
       return capabilityFail(errorCode(error) ?? 'E_SKILL', error instanceof Error ? error.message : String(error))

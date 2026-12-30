@@ -1642,6 +1642,7 @@ export function setMossBotPermissionMode(mode: MossBotPermissionMode): Promise<M
   return enqueueMaintenanceTransition(async () => {
     const next = setMossBotPermissionModeState(mode)
     if (mode === 'readonly' || mode === 'plan') {
+      capabilityApprovalQueue.clear('moss-bot')
       const maintSlot = sessions.get(MAINTENANCE_THREAD_ID)
       if (maintSlot) {
         await releaseSlot(maintSlot, '权限模式已收紧，独立维护进程已自动关闭。')

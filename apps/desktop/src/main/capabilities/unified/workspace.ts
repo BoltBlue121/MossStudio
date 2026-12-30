@@ -3,6 +3,7 @@ import type { MossBotBookmarkKind, MossBotStickyCard } from '@shared/mossBot'
 import { errorCode } from '../../lib/codedError'
 import { deleteStickyCard, listBoards, toggleStickyLink, upsertStickyCard } from '../../mossBot/boardStore'
 import { listBookmarks, removeBookmark, upsertBookmark } from '../../mossBot/bookmarkStore'
+import { pushMossBotEvent } from '../../mossBot/stateStore'
 import { deleteStickyTemplate, listStickyTemplates, saveStickyTemplate } from '../../mossBot/templateStore'
 import { enforcePermissionAndApproval } from './approval'
 import { auditUnifiedCall } from './audit'
@@ -47,6 +48,7 @@ export async function executeWorkspaceOperation(
     if (gate.blocked) return gate.blocked
     try {
       const saved = await upsertStickyCard(card, boardId, { source: ctx.source })
+      pushMossBotEvent({ kind: 'board-updated', board: saved.board, boards: saved.boards })
       const result = capabilityOk({ card: saved.card, boardId: saved.board.id })
       auditUnifiedCall(ctx, startedAt, {
         actionId: 'workspace.sticky.upsert',
@@ -81,6 +83,7 @@ export async function executeWorkspaceOperation(
     if (gate.blocked) return gate.blocked
     try {
       const res = await toggleStickyLink(fromId, toId, asString(args.label), boardId)
+      pushMossBotEvent({ kind: 'board-updated', board: res.board, boards: res.boards })
       return capabilityOk({ connected: res.connected, boardId: res.board.id })
     } catch (error) {
       return capabilityFail(errorCode(error) ?? 'E_WORKSPACE', error instanceof Error ? error.message : String(error))
@@ -109,6 +112,7 @@ export async function executeWorkspaceOperation(
         defaultBody: asString(args.defaultBody),
         fields: Array.isArray(args.fields) ? (args.fields as Array<{ label: string; placeholder?: string; multiline?: boolean }>) : [],
       })
+      pushMossBotEvent({ kind: 'templates-updated', templates: listStickyTemplates() })
       return capabilityOk({ template: saved.template })
     } catch (error) {
       return capabilityFail(errorCode(error) ?? 'E_WORKSPACE', error instanceof Error ? error.message : String(error))
@@ -141,6 +145,7 @@ export async function executeWorkspaceOperation(
         },
         'bot',
       )
+      pushMossBotEvent({ kind: 'bookmarks-updated', bookmarks: listBookmarks() })
       return capabilityOk({ bookmark: saved.item })
     } catch (error) {
       return capabilityFail(errorCode(error) ?? 'E_WORKSPACE', error instanceof Error ? error.message : String(error))
@@ -164,6 +169,7 @@ export async function executeWorkspaceOperation(
     if (gate.blocked) return gate.blocked
     try {
       const res = await deleteStickyCard(cardId, boardId)
+      pushMossBotEvent({ kind: 'board-updated', board: res.board, boards: res.boards })
       return capabilityOk({ deleted: true, boardId: res.board.id })
     } catch (error) {
       return capabilityFail(errorCode(error) ?? 'E_WORKSPACE', error instanceof Error ? error.message : String(error))
@@ -186,6 +192,7 @@ export async function executeWorkspaceOperation(
     if (gate.blocked) return gate.blocked
     try {
       await removeBookmark(id, 'bot')
+      pushMossBotEvent({ kind: 'bookmarks-updated', bookmarks: listBookmarks() })
       return capabilityOk({ removed: true, id })
     } catch (error) {
       return capabilityFail(errorCode(error) ?? 'E_WORKSPACE', error instanceof Error ? error.message : String(error))
@@ -208,6 +215,7 @@ export async function executeWorkspaceOperation(
     if (gate.blocked) return gate.blocked
     try {
       await deleteStickyTemplate(id)
+      pushMossBotEvent({ kind: 'templates-updated', templates: listStickyTemplates() })
       return capabilityOk({ deleted: true, id })
     } catch (error) {
       return capabilityFail(errorCode(error) ?? 'E_WORKSPACE', error instanceof Error ? error.message : String(error))
