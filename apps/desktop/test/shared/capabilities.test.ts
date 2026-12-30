@@ -9,13 +9,26 @@ import {
   MOSS_PROMPTCRAFT_SKILL_MD,
   STUDIO_ACTION_SCHEMAS,
   STUDIO_CAPABILITY_PACKS,
+  TOOL_DOMAIN_DEFINITIONS,
+  assertUniqueWireNames,
+  capabilityFail,
+  capabilityImageResult,
+  capabilityOk,
   composeOfficialGuide,
   createBuiltinCapabilityRegistry,
   createCapabilityRegistry,
   createStudioCapabilityRegistry,
+  defineOperation,
+  defineTool,
+  fromLegacyAiToolResult,
+  fromWireName,
+  makeHandoffHint,
   projectCapabilities,
   schemaDigest,
   sha256Text,
+  toMcpToolCallResult,
+  toOmpToolResult,
+  toWireName,
   type BuiltinCapabilityPack,
   type ExternalToolManifest,
 } from '@shared/capabilities'
@@ -97,7 +110,7 @@ describe('shared/capabilities protocol and registry', () => {
     )
   })
 
-  it('registers all 19 MossStudio packs with closed top-level JSON Schemas and zero duplicate ids or aliases', () => {
+  it('registers all 20 MossStudio packs with closed top-level JSON Schemas and zero duplicate ids or aliases', () => {
     const allFlags = {
       gbcEnabled: true,
       trainingEnabled: true,
@@ -108,7 +121,7 @@ describe('shared/capabilities protocol and registry', () => {
     }
     const actions = BUILTIN_CAPABILITY_REGISTRY.listActions({ enabledFlags: allFlags })
     expect(STUDIO_CAPABILITY_PACKS.length).toBe(7)
-    expect(ALL_CAPABILITY_PACKS.length).toBe(19)
+    expect(ALL_CAPABILITY_PACKS.length).toBe(20)
     expect(actions.length).toBe(Object.keys(STUDIO_ACTION_SCHEMAS).length + Object.keys(APP_ACTION_SCHEMAS).length)
 
     for (const action of actions) {
@@ -370,5 +383,69 @@ describe('shared/capabilities protocol and registry', () => {
       expect(count(all, MOSS_LAYOUT_DESIGN_SKILL_MD), profile).toBe(1)
       expect(composeOfficialGuide(tools, 'tools')).toBe(tools)
     }
+  })
+
+  it('round-trips wire names, enforces uniqueness, and formats multimodal/error results for MCP and OMP', () => {
+    expect(toWireName('studio.board.read_context')).toBe('studio__board__read_context')
+    expect(fromWireName('studio__board__read_context')).toBe('studio.board.read_context')
+    expect(() => assertUniqueWireNames([{ id: 'a.b' }, { id: 'a__b' }])).toThrow(/collision/i)
+
+    const img = capabilityImageResult({ type: 'image', data: 'QUJD', mimeType: 'image/png', width: 16, height: 16 }, { assetId: 'a1' }, [
+      makeHandoffHint('board.inspect', 'Verify the image'),
+    ])
+    expect(toMcpToolCallResult(img).isError).toBe(false)
+    expect(toMcpToolCallResult(img).content[0]).toEqual({ type: 'image', data: 'QUJD', mimeType: 'image/png' })
+    expect(toOmpToolResult(img, { supportsImages: true }).isError).toBe(false)
+    const unsupported = toOmpToolResult(img, { supportsImages: false })
+    expect(unsupported.isError).toBe(true)
+    expect(typeof unsupported.content === 'string' && unsupported.content).toContain('E_IMAGE_RETURN_UNSUPPORTED')
+
+    const legacy = fromLegacyAiToolResult('bot.agent.run', { ok: true, content: JSON.stringify({ taskId: 't1' }) })
+    expect(legacy.ok).toBe(true)
+    expect(legacy.actionId).toBe('bot.agent.run')
+
+    const failed = capabilityFail('E_MEMORY_CONFLICT', 'Revision changed')
+    expect(failed.ok).toBe(false)
+    expect(failed.error?.retryable).toBe(true)
+
+    const okRes = capabilityOk({ ok: true })
+    expect(okRes.ok).toBe(true)
+
+    const built = defineTool({
+      id: 'demo.multi',
+      domain: 'board',
+      group: '画板与创作',
+      title: '示例工具',
+      description: 'Demo',
+      lazyCore: false,
+      operations: [
+        defineOperation({
+          op: 'read',
+          originalId: 'studio.board.read_context',
+          title: '读取',
+          effects: ['read'],
+          policyFloor: 'auto',
+          target: 'renderer',
+          scope: 'project',
+          packId: 'studio.board.read',
+        }),
+        defineOperation({
+          op: 'delete',
+          originalId: 'studio.cards.delete',
+          title: '删除',
+          effects: ['delete'],
+          policyFloor: 'approval',
+          destructive: true,
+          target: 'renderer',
+          scope: 'project',
+          packId: 'studio.board.cards',
+        }),
+      ],
+    })
+    expect(built.wireName).toBe('demo__multi')
+    expect(built.routingParam).toBe('op')
+    expect(built.operations[0]!.gatewayChannel).toBe('tools.read')
+    expect(built.operations[1]!.gatewayChannel).toBe('tools.maintain')
+    expect(TOOL_DOMAIN_DEFINITIONS.find((d) => d.id === 'gateway')?.alwaysOn).toBe(true)
   })
 })

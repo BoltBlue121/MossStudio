@@ -20,7 +20,9 @@ export interface OmpHostToolContext {
   sendUpdate: (text: string) => void
 }
 
-export type OmpHostToolOutcome = string | { content: string; isError?: boolean }
+export type OmpHostToolContentBlock = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }
+
+export type OmpHostToolOutcome = string | { content: string | OmpHostToolContentBlock[]; isError?: boolean }
 
 export interface OmpHostToolDef {
   name: string
@@ -427,10 +429,17 @@ export function createOmpRpcClient(options: OmpRpcClientOptions): OmpRpcClient {
         pendingTools.delete(id)
         options.onToolEnd?.(toolCallId, toolName, isError)
         if (!closed) {
+          const blocks: OmpHostToolContentBlock[] = Array.isArray(content)
+            ? content.map((block) =>
+                block.type === 'image'
+                  ? { type: 'image', data: block.data, mimeType: block.mimeType }
+                  : { type: 'text', text: cleanText(block.text) },
+              )
+            : [{ type: 'text', text: cleanText(content) }]
           sendRaw({
             type: 'host_tool_result',
             id,
-            result: { content: [{ type: 'text', text: cleanText(content) }] },
+            result: { content: blocks },
             isError,
           })
         }

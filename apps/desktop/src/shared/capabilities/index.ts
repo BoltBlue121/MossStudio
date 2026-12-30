@@ -74,6 +74,41 @@ export {
   type ToolProfileOptions,
 } from './profiles'
 
+export { assertUniqueWireNames, fromWireName, toWireName } from './wire'
+
+export {
+  capabilityFail,
+  capabilityImageResult,
+  capabilityOk,
+  fromLegacyAiToolResult,
+  makeHandoffHint,
+  structuredToolError,
+  toMcpToolCallResult,
+  toOmpToolResult,
+  type CapabilityBlock,
+  type CapabilityErrorInfo,
+  type CapabilityHandoffHint,
+  type CapabilityImageBlock,
+  type CapabilityResult,
+  type CapabilityTextBlock,
+} from './result'
+
+export {
+  TOOL_DOMAIN_DEFINITIONS,
+  defineOperation,
+  defineTool,
+  type AgentPermissionMode,
+  type CallerRestriction,
+  type GatewayChannelId,
+  type RoutingDiscriminatorKey,
+  type ToolAnnotations,
+  type ToolDeliveryMode,
+  type ToolDomainDescriptor,
+  type ToolDomainId,
+  type UnifiedOperationSpec,
+  type UnifiedToolSpec,
+} from './catalog/spec'
+
 import { APP_CAPABILITY_PACKS } from './appPacks'
 import { createCapabilityRegistry, type CapabilityRegistry } from './registry'
 import { STUDIO_CAPABILITY_PACKS } from './studioPacks'

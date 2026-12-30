@@ -68,6 +68,8 @@ describe('Moss Bot tool packs & cache-stable prefix head', () => {
     for (const toolName of SELF_EDIT_TOOL_NAMES) {
       expect(NATIVE_TOOL_TO_PACK[toolName]).toBe('maintenance')
     }
+    expect(NATIVE_TOOL_TO_PACK.moss_pack_describe).toBe('core')
+    expect(NATIVE_TOOL_TO_PACK.moss_pack_invoke).toBe('core')
     // Normalization & preset round-trips.
     // Explicit empty list stays `['core']`; only `undefined` defaults to all packs.
     expect(normalizeToolPacks([])).toEqual(['core'])
