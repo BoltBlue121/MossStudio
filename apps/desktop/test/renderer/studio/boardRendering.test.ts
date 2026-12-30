@@ -1,8 +1,9 @@
 import { act, createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { Ipc } from '@shared/channels'
 import type { ProjectCanvas } from '@shared/types'
-import { canvasFixture } from '@test/mocks/backend'
+import { canvasFixture, createMockBackend, scenario } from '@test/mocks/backend'
 import { ImageLightbox } from '@renderer/components/common/ImageLightbox'
 import { CanvasCard, sameCardProps, type CanvasCardProps } from '@renderer/pages/studio/CanvasCard'
 import { sameData } from '@renderer/pages/studio/sameData'
@@ -147,6 +148,28 @@ describe('canvas face preview', () => {
     const { host, zoom } = renderCard({ ...base, canvas: canvasFixture(), view: { ...base.view, active: true, state: 'running' }, strip })
     expect(host.querySelector('[data-card-body] img')).toBeNull()
     expect(zoom()).toBeNull()
+  })
+
+  it('copies the generated artwork directly from the card header even when regions cover the face', async () => {
+    const backend = createMockBackend(scenario('ready'))
+    backend.install()
+    const withRegion = canvasFixture({
+      layers: [{ id: 'r1', kind: 'character', caption: 'hero', bbox: [0, 0, 1024, 1024], visible: true, locked: false, opacity: 1 }],
+    })
+    const { host } = renderCard({
+      ...props(withRegion),
+      selected: true,
+      view: { ...base.view, outputs: [output] },
+      strip: { ...strip, items: [{ runId: 'old', output: 0, number: 1, path: output.path }], shown: 0 },
+    })
+    const copyBtn = host.querySelector<HTMLButtonElement>('button[aria-label^="复制图片"]')
+    expect(copyBtn).not.toBeNull()
+    expect(copyBtn!.closest('header')).not.toBeNull()
+    await act(async () => {
+      copyBtn!.click()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(backend.callsTo(Ipc.galleryCopyImage)).toEqual([{ path: output.path }])
   })
 })
 

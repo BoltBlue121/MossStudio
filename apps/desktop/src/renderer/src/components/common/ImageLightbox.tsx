@@ -1,10 +1,9 @@
-import { Copy, Minus, Plus } from 'lucide-react'
+import { Check, Copy, Minus, Plus } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { create } from 'zustand'
-import { Ipc } from '@shared/channels'
-import { ApiError, call } from '../../lib/api'
+import { ApiError } from '../../lib/api'
 import { cloverUrl } from '../../lib/clover'
-import { usePictureActions } from '../../lib/usePictureActions'
+import { copyPictureToClipboard, usePictureActions } from '../../lib/usePictureActions'
 import { Button, IconButton, Modal, ToastProvider, cn, useToast } from '../ui'
 
 interface Picture {
@@ -60,20 +59,6 @@ export function PreviewButton({
   )
 }
 
-async function copyPixels(image: HTMLImageElement | null, grayscale = false): Promise<void> {
-  const canvas = document.createElement('canvas')
-  canvas.width = image?.naturalWidth ?? 0
-  canvas.height = image?.naturalHeight ?? 0
-  const context = canvas.getContext('2d')
-  if (!image || !context || !canvas.width || !canvas.height) throw new Error('Image unavailable')
-  if (grayscale) context.filter = 'grayscale(1)'
-  context.drawImage(image, 0, 0)
-  const png = new Promise<Blob>((resolve, reject) =>
-    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('PNG unavailable'))), 'image/png'),
-  )
-  await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
-}
-
 function PictureView({ picture, step }: { picture: Picture; step: (offset: number) => void }): React.JSX.Element {
   const image = useRef<HTMLImageElement>(null)
   const stage = useRef<HTMLDivElement>(null)
@@ -81,23 +66,27 @@ function PictureView({ picture, step }: { picture: Picture; step: (offset: numbe
   const [zoom, setZoom] = useState<number | null>(null),
     [natural, setNatural] = useState(picture.width ?? 0)
   const [failed, setFailed] = useState(false)
+  const [copied, setCopied] = useState(false)
   const toast = useToast(),
     pictures = usePictureActions(previewError)
   const data = isRasterData(picture.path),
     artwork = !data && picture.artwork
+  useEffect(() => {
+    if (!copied) return
+    const timer = window.setTimeout(() => setCopied(false), 1600)
+    return () => window.clearTimeout(timer)
+  }, [copied])
   const scale = (to: (zoom: number) => number): void =>
     setZoom((value) => Math.max(0.25, Math.min(4, to(value ?? ((image.current?.width || natural) / natural || 1)))))
   const copy = async (): Promise<void> => {
     try {
-      if (artwork && !picture.grayscale) {
-        try {
-          await call(Ipc.galleryCopyImage, { path: picture.path })
-        } catch (cause) {
-          // Main reads fewer formats than Chromium (WebP on some systems), and the picture on screen is already decoded.
-          if (!(cause instanceof ApiError && cause.code === 'E_IMAGE_FORMAT')) throw cause
-          await copyPixels(image.current).catch(() => Promise.reject(cause))
-        }
-      } else await copyPixels(image.current, picture.grayscale)
+      await copyPictureToClipboard(picture.path, {
+        artwork,
+        grayscale: picture.grayscale,
+        image: image.current,
+        seq: picture.seq,
+      })
+      setCopied(true)
       toast.push('已复制图片', 'success')
     } catch (cause) {
       toast.push(artwork ? previewError(cause) : '没能复制图片，请确认图片已加载后再试。', 'error')
@@ -190,10 +179,20 @@ function PictureView({ picture, step }: { picture: Picture; step: (offset: numbe
         </IconButton>
         <Button onClick={() => setZoom(1)}>100%</Button>
         <Button onClick={() => setZoom(null)}>适应屏幕</Button>
+        {artwork ? <Button onClick={() => pictures.reveal(picture.path)}>在文件夹中显示</Button> : null}
         {artwork ? <Button onClick={() => void pictures.saveAs(picture.path)}>另存为…</Button> : null}
-        <Button tone="primary" onClick={() => void copy()}>
-          <Copy className="size-4" strokeWidth={1.6} />
-          复制图片
+        <Button tone="primary" className="min-w-[104px]" onClick={() => void copy()}>
+          {copied ? (
+            <>
+              <Check className="size-4" strokeWidth={1.6} />
+              已复制
+            </>
+          ) : (
+            <>
+              <Copy className="size-4" strokeWidth={1.6} />
+              复制图片
+            </>
+          )}
         </Button>
       </div>
     </div>

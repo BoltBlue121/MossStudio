@@ -1,11 +1,12 @@
 import { openImagePreview } from '../../components/common/ImageLightbox'
-import { ChevronRight, Copy, Image as ImageIcon, MoreHorizontal, Palette, PenLine, SlidersHorizontal, ZoomIn } from 'lucide-react'
+import { Check, ChevronRight, Copy, Image as ImageIcon, MoreHorizontal, Palette, PenLine, SlidersHorizontal, ZoomIn } from 'lucide-react'
 import { memo, useEffect, useRef, useState } from 'react'
 import type { ImageResizeMode, ProjectCanvas, ProjectLayer } from '@shared/types'
-import { Button, IconButton, Pill, cn } from '../../components/ui'
+import { Button, IconButton, Pill, cn, useToast } from '../../components/ui'
 import { MenuGap, MenuItem, Popover } from '../../components/common/Popover'
 import { cloverUrl } from '../../lib/clover'
 import { dimensions } from '../../lib/format'
+import { usePictureActions } from '../../lib/usePictureActions'
 import { tidyEntries, type BoardMenuEntry } from './BoardMenu'
 import type { LinkRole } from './links'
 import { OutputImage } from './OutputImage'
@@ -299,6 +300,14 @@ function CanvasCardView(props: CanvasCardProps): React.JSX.Element {
   const editPath = !preview && !painting && props.onEditPicture ? (current?.path ?? (isImage ? canvas.imagePath : undefined)) : undefined
   const pictureSize = usePictureSize(props.mask ? props.initPicture?.path : undefined, props.initPicture?.size ?? null)
   const [editing, setEditing] = useState(false)
+  const [copiedFace, setCopiedFace] = useState(false)
+  const toast = useToast()
+  const pictures = usePictureActions()
+  useEffect(() => {
+    if (!copiedFace) return
+    const timer = window.setTimeout(() => setCopiedFace(false), 1600)
+    return () => window.clearTimeout(timer)
+  }, [copiedFace])
   const body = useRef<HTMLDivElement>(null)
   const draw = useRegionDraw(canvas, (bbox) => {
     const region = newRegion('object', bbox)
@@ -373,17 +382,35 @@ function CanvasCardView(props: CanvasCardProps): React.JSX.Element {
         {/* A menu choice acts on its own; the click must not reach the card and select it again. */}
         <div className="contents" onClick={(event) => event.stopPropagation()}>
           {face && !painting ? (
-            <IconButton
-              label={`放大预览：${canvas.title}`}
-              className={cn('size-6', !selected && 'opacity-0 focus-visible:opacity-100 [article:hover_&]:opacity-100')}
-              onClick={() => {
-                const frame = face === preview && visibleFrame.current?.path === preview.path ? visibleFrame.current : face
-                const gallery = face === current ? outputs.map(({ path }) => ({ path, artwork: true, title: canvas.title })) : undefined
-                openImagePreview({ ...frame, title: canvas.title, gallery })
-              }}
-            >
-              <ZoomIn className="size-4" strokeWidth={1.6} />
-            </IconButton>
+            <>
+              {face !== preview ? (
+                <IconButton
+                  label={`复制图片：${canvas.title}`}
+                  className={cn('size-6', !selected && 'opacity-0 focus-visible:opacity-100 [article:hover_&]:opacity-100')}
+                  onClick={() => {
+                    const imgEl = body.current?.querySelector<HTMLImageElement>('img') ?? null
+                    void pictures.copy(face.path, { artwork: face === current, image: imgEl }).then((done) => {
+                      if (!done) return
+                      setCopiedFace(true)
+                      toast.push('已复制图片', 'success')
+                    })
+                  }}
+                >
+                  {copiedFace ? <Check className="size-4 text-ok" strokeWidth={1.8} /> : <Copy className="size-3.5" strokeWidth={1.6} />}
+                </IconButton>
+              ) : null}
+              <IconButton
+                label={`放大预览：${canvas.title}`}
+                className={cn('size-6', !selected && 'opacity-0 focus-visible:opacity-100 [article:hover_&]:opacity-100')}
+                onClick={() => {
+                  const frame = face === preview && visibleFrame.current?.path === preview.path ? visibleFrame.current : face
+                  const gallery = face === current ? outputs.map(({ path }) => ({ path, artwork: true, title: canvas.title })) : undefined
+                  openImagePreview({ ...frame, title: canvas.title, gallery })
+                }}
+              >
+                <ZoomIn className="size-4" strokeWidth={1.6} />
+              </IconButton>
+            </>
           ) : null}
           <Popover
             align="end"

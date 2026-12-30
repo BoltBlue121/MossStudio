@@ -1,7 +1,8 @@
-import { Check, ChevronLeft, ChevronRight, Copy } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, Copy, ZoomIn } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { Catalog, JobRecord, ProjectCanvas } from '@shared/types'
 import { Ipc } from '@shared/channels'
+import { openImagePreview } from '../../components/common/ImageLightbox'
 import { PromptBlock } from '../../components/common/PromptBlock'
 import { Button, IconButton, Modal, cn, useToast } from '../../components/ui'
 import { call } from '../../lib/api'
@@ -60,10 +61,24 @@ export function OutputViewer({
     void call(Ipc.openPath, { path }).catch((error: unknown) => toast.push(error instanceof Error ? error.message : String(error), 'error'))
   }
   const copy = (path: string): void => {
-    void pictures.copy(path).then((done) => {
+    void pictures.copy(path, { artwork: true }).then((done) => {
       if (done) setCopied(path)
     })
   }
+  useEffect(() => {
+    if (!open || !current) return
+    const onCopyKey = (event: KeyboardEvent): void => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'c' || event.repeat) return
+      // Keep text selection copy working inside prompt blocks.
+      if (window.getSelection()?.toString()) return
+      const dialogs = document.querySelectorAll('dialog[open]')
+      if (well.current?.closest('dialog') !== dialogs[dialogs.length - 1]) return
+      event.preventDefault()
+      copy(current.path)
+    }
+    window.addEventListener('keydown', onCopyKey)
+    return () => window.removeEventListener('keydown', onCopyKey)
+  })
   const quality = canvas ? qualityFor(canvas.steps) : 'custom'
   const model = canvas?.modelBundleId
     ? (catalog?.bundles.find((bundle) => bundle.id === canvas.modelBundleId)?.name ?? canvas.modelBundleId)
@@ -93,6 +108,20 @@ export function OutputViewer({
             </Button>
             <Button tone="secondary" size="md" onClick={() => void pictures.saveAs(current.path)}>
               另存为…
+            </Button>
+            <Button
+              tone="secondary"
+              size="md"
+              onClick={() =>
+                openImagePreview({
+                  path: current.path,
+                  title: canvas?.title,
+                  artwork: true,
+                  gallery: outputs.map(({ path }) => ({ path, artwork: true, title: canvas?.title })),
+                })
+              }
+            >
+              <ZoomIn className="size-4" strokeWidth={1.6} /> 放大预览
             </Button>
             <Button tone="primary" size="md" className="min-w-[104px]" onClick={() => copy(current.path)}>
               {copied === current.path ? (

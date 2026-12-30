@@ -985,6 +985,10 @@ export function Board(props: BoardProps): React.JSX.Element {
     return [...entries, { gap: true }]
   }
 
+  /** Generated artwork path currently shown on a layout/result card (imported image cards stay preview-only). */
+  const cardArtworkPath = (canvas: ProjectCanvas, run: ProjectCanvas, item: StripItem | undefined): string | undefined =>
+    item?.path ?? (canvas.kind === 'result' ? (run.outputs?.[0]?.path ?? canvas.outputs?.[0]?.path) : undefined)
+
   /** A card's menu, the same under its ⋯ and on right-click. */
   const editEntries = (path?: string): BoardMenuEntry[] =>
     path && props.onEditPicture ? [{ label: '外接重绘…', onSelect: () => props.onEditPicture?.(path) }] : []
@@ -994,11 +998,13 @@ export function Board(props: BoardProps): React.JSX.Element {
     const danger = (entry: BoardMenuEntry): boolean => !('gap' in entry) && entry.tone === 'danger'
     const jobId = run.jobId ?? canvas.jobId
     const plain = canvas.kind === 'image' || canvas.kind === 'style'
+    const artworkPath = cardArtworkPath(canvas, run, item)
     // 描图: a picture under a 画面 to trace over; a 放大 redraws its 原图 and has none.
     const traceable = canvas.kind === 'layout' && !canvas.upscale
     return [
       ...botEntries,
       ...(botEntries.length ? [{ gap: true as const }] : []),
+      ...(artworkPath ? [...pictures.menu(artworkPath), { gap: true as const }] : []),
       ...runEntries(canvas, run, film),
       ...actions.filter((entry) => !danger(entry)),
       ...(traceable ? [{ label: '描图…', onSelect: () => props.onUnderlay(canvas.id, true) }] : []),
@@ -1041,8 +1047,8 @@ export function Board(props: BoardProps): React.JSX.Element {
     ]
   }
 
-  // A box on a 画面: its words, its type, delete.
-  const regionMenu = (canvas: ProjectCanvas, region: ProjectLayer): BoardMenuEntry[] => {
+  // A box on a 画面: its words, its type, delete, plus picture actions when the card has generated artwork.
+  const regionMenu = (canvas: ProjectCanvas, region: ProjectLayer, artworkPath?: string): BoardMenuEntry[] => {
     const change = (update: (layer: ProjectLayer) => ProjectLayer | null): void =>
       props.onChangeLayers(canvas.id, (layers) => layers.flatMap((layer) => (layer.id === region.id ? (update(layer) ?? []) : [layer])))
     return [
@@ -1053,6 +1059,7 @@ export function Board(props: BoardProps): React.JSX.Element {
         selected: kind === region.kind,
         onSelect: () => change((layer) => withKind(layer, kind)),
       })),
+      ...(artworkPath ? [{ gap: true as const }, ...pictures.menu(artworkPath)] : []),
       { gap: true },
       {
         label: '删除',
@@ -1135,7 +1142,9 @@ export function Board(props: BoardProps): React.JSX.Element {
     const region = card && regionId ? card.layers.find((layer) => layer.id === regionId) : undefined
     if (card && region) {
       props.onSelectRegion(region.id)
-      setContextMenu({ at, label: '区域', entries: regionMenu(card, region) })
+      const { run, item } = shownOf(card)
+      const artworkPath = cardArtworkPath(card, run, item)
+      setContextMenu({ at, label: '区域', entries: regionMenu(card, region, artworkPath) })
       return
     }
     // A run waiting in a filmstrip has a menu of its own.
