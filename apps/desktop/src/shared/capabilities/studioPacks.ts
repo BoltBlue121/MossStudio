@@ -92,6 +92,89 @@ export const STUDIO_ACTION_SCHEMAS = {
       .optional()
       .describe('Specific canvas ids to arrange neatly; omit to arrange every visible board card.'),
   }),
+  'studio.stage3d.create': z.strictObject({
+    title: z.string().trim().min(1).max(60).optional().describe('Optional title for the new 3D stage card.'),
+    prompt: z.string().trim().max(4000).optional().describe('Optional overall scene description inherited by captured layouts.'),
+    width: z
+      .number()
+      .int()
+      .min(256)
+      .max(4096)
+      .refine((v) => v % 16 === 0, '宽度必须为 16 的倍数')
+      .optional()
+      .describe('Stage width in pixels (multiple of 16, default 1024).'),
+    height: z
+      .number()
+      .int()
+      .min(256)
+      .max(4096)
+      .refine((v) => v % 16 === 0, '高度必须为 16 的倍数')
+      .optional()
+      .describe('Stage height in pixels (multiple of 16, default 1536).'),
+    fromLayoutId: z
+      .string()
+      .trim()
+      .min(1)
+      .max(120)
+      .optional()
+      .describe('Optional existing layout canvas id to promote non-destructively into 3D.'),
+    select: z.boolean().optional().describe('True to select the new 3D stage card (default true).'),
+  }),
+  'studio.stage3d.inspect': z.strictObject({
+    canvasId: optionalCanvasId,
+  }),
+  'studio.stage3d.set_camera': z.strictObject({
+    canvasId: optionalCanvasId,
+    expectedRevision: z.number().int().min(1).optional().describe('Optimistic concurrency guard matching stage3d.revision.'),
+    preset: z.string().trim().min(1).max(40).optional().describe('Optional camera preset id (e.g. front, three_quarter_left, low, back).'),
+    orbit: z.number().min(-180).max(180).optional(),
+    pitch: z.number().min(-85).max(85).optional(),
+    roll: z.number().min(-75).max(75).optional(),
+    distance: z.number().min(0.45).max(3.5).optional(),
+    fov: z.number().min(18).max(95).optional(),
+    pan_x: z.number().min(-1.5).max(1.5).optional(),
+    pan_y: z.number().min(-1.5).max(1.5).optional(),
+  }),
+  'studio.stage3d.edit_entity': z.strictObject({
+    canvasId: optionalCanvasId,
+    expectedRevision: z.number().int().min(1).optional().describe('Optimistic concurrency guard matching stage3d.revision.'),
+    entityId: z
+      .string()
+      .trim()
+      .min(1)
+      .max(120)
+      .optional()
+      .describe('Existing entity id to update; omit with createKind to add a new entity.'),
+    createKind: z.enum(['character', 'object', 'text']).optional().describe('Create a new entity of this kind when entityId is omitted.'),
+    label: z.string().trim().min(1).max(120).optional(),
+    caption: z.string().trim().max(4000).optional(),
+    text: z.string().trim().max(4000).optional(),
+    posePreset: z
+      .string()
+      .trim()
+      .min(1)
+      .max(64)
+      .optional()
+      .describe('Character pose preset id (e.g. stand, walk, run, sit, action_reach).'),
+    mirrorPose: z.boolean().optional().describe('Mirror the character pose left-to-right.'),
+    z: z.number().min(0.4).max(8).optional(),
+    yaw: z.number().min(-180).max(180).optional(),
+    visible: z.boolean().optional(),
+  }),
+  'studio.stage3d.save_shot': z.strictObject({
+    canvasId: optionalCanvasId,
+    expectedRevision: z.number().int().min(1).optional(),
+    name: z.string().trim().min(1).max(120).describe('Bookmark name for the current camera angle.'),
+    note: z.string().trim().max(400).optional(),
+  }),
+  'studio.stage3d.capture': z.strictObject({
+    canvasId: optionalCanvasId,
+    shotId: z.string().trim().min(1).max(120).optional().describe('Optional saved camera shot bookmark id to capture from.'),
+    includeCameraHints: z.boolean().optional().describe('Append camera view hints to captured layout captions (default true).'),
+    title: z.string().trim().min(1).max(120).optional(),
+    requestId: z.string().trim().min(1).max(120).optional().describe('Idempotency key preventing duplicate layout cards on retry.'),
+    select: z.boolean().optional().describe('Select the newly captured layout card (default true).'),
+  }),
 
   // ---- studio.board.regions ----
   'studio.regions.add': TOOL_SCHEMAS.studio_add_layer,
@@ -554,6 +637,92 @@ export const STUDIO_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
         requires: [],
         headless: 'requires-ui',
         summarize: (args) => (Array.isArray(args.canvasIds) ? `排整齐 ${args.canvasIds.length} 张卡片` : '排整齐画板卡片'),
+      },
+      {
+        id: 'studio.stage3d.create',
+        title: '新建 3D 场景',
+        description: 'Create a native 3D director stage card (or promote an existing 2D layout canvas non-destructively into 3D).',
+        inputSchema: STUDIO_ACTION_SCHEMAS['studio.stage3d.create'],
+        target: 'renderer',
+        scope: 'project',
+        surface: '/studio',
+        effects: ['write'],
+        policyFloor: 'auto',
+        requires: [],
+        headless: 'requires-ui',
+        summarize: (args) =>
+          text(args.fromLayoutId) ? '从画面升维 3D 场景' : text(args.title) ? `新建 3D 场景「${short(text(args.title))}」` : '新建 3D 场景',
+      },
+      {
+        id: 'studio.stage3d.inspect',
+        title: '读取 3D 场景',
+        description: 'Inspect a 3D stage card: revision, camera, saved shots, entities, and exact projected MOSS bboxes.',
+        inputSchema: STUDIO_ACTION_SCHEMAS['studio.stage3d.inspect'],
+        target: 'renderer',
+        scope: 'project',
+        surface: '/studio',
+        effects: ['read'],
+        policyFloor: 'auto',
+        requires: [],
+        headless: 'requires-ui',
+        summarize: (args) => (text(args.canvasId) ? `查看 3D 场景 ${short(text(args.canvasId), 16)}` : '查看当前 3D 场景'),
+      },
+      {
+        id: 'studio.stage3d.set_camera',
+        title: '调整 3D 机位',
+        description: 'Apply a camera preset or adjust orbit, pitch, roll, distance, FOV, and pan on a 3D stage card.',
+        inputSchema: STUDIO_ACTION_SCHEMAS['studio.stage3d.set_camera'],
+        target: 'renderer',
+        scope: 'project',
+        surface: '/studio',
+        effects: ['write'],
+        policyFloor: 'auto',
+        requires: [],
+        headless: 'requires-ui',
+        summarize: (args) => (text(args.preset) ? `切换 3D 机位预设 ${short(text(args.preset), 24)}` : '调整 3D 机位参数'),
+      },
+      {
+        id: 'studio.stage3d.edit_entity',
+        title: '编辑 3D 舞台实体',
+        description: 'Add or update a 3D stage character/object/text entity (caption, pose preset, mirror pose, depth z, yaw, visibility).',
+        inputSchema: STUDIO_ACTION_SCHEMAS['studio.stage3d.edit_entity'],
+        target: 'renderer',
+        scope: 'project',
+        surface: '/studio',
+        effects: ['write'],
+        policyFloor: 'auto',
+        requires: [],
+        headless: 'requires-ui',
+        summarize: (args) =>
+          text(args.createKind) ? `新增 3D ${text(args.createKind)}` : `更新 3D 实体 ${short(text(args.entityId), 16)}`,
+      },
+      {
+        id: 'studio.stage3d.save_shot',
+        title: '保存 3D 机位书签',
+        description: 'Save the active camera of a 3D stage card as a named shot bookmark for repeated capture.',
+        inputSchema: STUDIO_ACTION_SCHEMAS['studio.stage3d.save_shot'],
+        target: 'renderer',
+        scope: 'project',
+        surface: '/studio',
+        effects: ['write'],
+        policyFloor: 'auto',
+        requires: [],
+        headless: 'requires-ui',
+        summarize: (args) => `保存机位书签「${short(text(args.name), 24)}」`,
+      },
+      {
+        id: 'studio.stage3d.capture',
+        title: '从 3D 场景切出画面',
+        description: 'Capture a standalone editable MOSS layout canvas from a 3D stage card without modifying the master 3D scene.',
+        inputSchema: STUDIO_ACTION_SCHEMAS['studio.stage3d.capture'],
+        target: 'renderer',
+        scope: 'project',
+        surface: '/studio',
+        effects: ['write'],
+        policyFloor: 'auto',
+        requires: [],
+        headless: 'requires-ui',
+        summarize: (args) => (text(args.shotId) ? `按书签 ${short(text(args.shotId), 16)} 切出画面` : '从 3D 场景切出画面'),
       },
     ],
     contexts: [],

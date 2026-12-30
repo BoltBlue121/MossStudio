@@ -463,7 +463,7 @@ describe('shared/capabilities protocol and registry', () => {
 
   it('defines studio, workspace, and project catalog domains with unique wire names and explicit routing/native metadata', () => {
     const tools = [...BOARD_AND_REVIEW_TOOLS, ...WORKSPACE_TOOLS, ...PROJECT_AND_ASSET_TOOLS]
-    expect(tools).toHaveLength(27)
+    expect(tools).toHaveLength(30)
     assertUniqueWireNames(tools.map((t) => ({ id: t.id })))
     for (const t of tools) {
       if (t.operations.length > 1) expect(t.routingParam, t.id).toBe('op')
@@ -498,8 +498,8 @@ describe('shared/capabilities protocol and registry', () => {
       mossBotDelegateEnabled: true,
     }
     const report = validateUnifiedCatalogIntegrity(BUILTIN_CAPABILITY_REGISTRY, allFlags)
-    expect(report.totalTools).toBe(65)
-    expect(report.businessTools).toBe(61)
+    expect(report.totalTools).toBe(68)
+    expect(report.businessTools).toBe(64)
     expect(report.gatewayTools).toBe(4)
     expect(report.missingRegistryIds).toEqual([])
     expect(report.missingNativeTools).toEqual([])
