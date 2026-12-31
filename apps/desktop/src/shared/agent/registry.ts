@@ -45,6 +45,15 @@ function number(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
+export function summarizePrompt(args: Record<string, unknown>): string {
+  const parts: string[] = []
+  const prompt = text(args.prompt)
+  if (prompt) parts.push(`描述改为「${short(prompt)}」`)
+  if (args.negative !== undefined) parts.push(args.negative === '' ? '清空反向提示词' : '更新反向提示词')
+  if (Array.isArray(args.meta)) parts.push(args.meta.length === 0 ? '清空元标签' : `更新 ${args.meta.length} 个元标签`)
+  return parts.length > 0 ? parts.join('，') : '改写描述'
+}
+
 export const AGENT_TOOLS: AgentTool[] = [
   {
     name: 'studio_read_context',
@@ -103,8 +112,8 @@ export const AGENT_TOOLS: AgentTool[] = [
     risk: 'write',
     requires: ['editable'],
     description:
-      'Replace the description of the selected Canvas. Plain English prose, one paragraph. Writes immediately and is visible to the user.',
-    summarize: (args) => `描述改为「${short(text(args.prompt))}」`,
+      'Update the selected Canvas description (prompt), negative prompt (negative), or both. Omitted fields stay unchanged. Pass negative: "" to clear it.',
+    summarize: summarizePrompt,
   },
   {
     name: 'studio_set_sampler',
@@ -113,7 +122,7 @@ export const AGENT_TOOLS: AgentTool[] = [
     risk: 'write',
     requires: ['editable'],
     description:
-      'Update sampler values on the selected Canvas. Pass only the fields you want to change; the result reports the values actually used, which may be snapped to a preset.',
+      'Update sampler values on the selected Canvas. Steps are exact (1-100); only 8, 20 and 50 apply preset CFG when cfg is omitted.',
     summarize: (args) => {
       const size =
         number(args.width) !== undefined || number(args.height) !== undefined

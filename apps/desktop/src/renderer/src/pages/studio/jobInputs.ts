@@ -61,6 +61,21 @@ export function inputStillDrawing(canvas: Pick<ProjectCanvas, 'inputs'>, canvase
   return null
 }
 
+export function workerSamplingProblem(
+  sampling: NonNullable<ProjectCanvas['sampling']>,
+  features: JobInputContext['features'],
+): string | null {
+  if (Object.keys(sampling).some((key) => !isWorkerSamplingKey(key)))
+    return '远端主机只支持选择采样器和调度器，请在高级设置中清除其他采样设置'
+  // While the host's answer is read, its lists are unknown, not empty: main checks them again when the job starts.
+  if (
+    features !== undefined &&
+    (!features?.samplers || Object.entries(sampling).some(([key, value]) => !features.values[key]?.includes(value)))
+  )
+    return '远端主机未提供所选的采样器或调度器，请改回默认或重新连接'
+  return null
+}
+
 export function resolveJobInputs(
   canvas: Pick<ProjectCanvas, 'width' | 'height' | 'inputs' | 'sampling' | 'baseSize'>,
   context: JobInputContext,
@@ -155,14 +170,8 @@ export function resolveJobInputs(
     // The job gets the target the 画面 shows: a saved one over the engine's budget is fitted.
     params.sampling = sampling.hires ? { ...sampling, hires: { ...sampling.hires, ...output } } : sampling
     if (context.worker) {
-      if (Object.keys(sampling).some((key) => !isWorkerSamplingKey(key)))
-        blockers.push({ id: 'input-unsupported', message: '远端主机只支持选择采样器和调度器，请在高级设置中清除其他采样设置' })
-      // While the host's answer is read, its lists are unknown, not empty: main checks them again when the job starts.
-      else if (
-        context.features !== undefined &&
-        (!features?.samplers || Object.entries(sampling).some(([key, value]) => !features.values[key]?.includes(value)))
-      )
-        blockers.push({ id: 'input-unsupported', message: '远端主机未提供所选的采样器或调度器，请改回默认或重新连接' })
+      const message = workerSamplingProblem(sampling, context.features)
+      if (message) blockers.push({ id: 'input-unsupported', message })
     } else if (features) {
       const samplerChange = features.cli ? !cliSamplingAccepted(sampling) : Boolean(sampling.sampler || sampling.scheduler)
       if (!features.samplers && samplerChange) unsupported('更换采样器')

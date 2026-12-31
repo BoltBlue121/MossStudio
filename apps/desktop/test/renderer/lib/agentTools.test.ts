@@ -73,11 +73,14 @@ describe('lib/agentTools executeStudioTool', () => {
       summary: '描述改为「a red fox」',
       problems: ['先写一句描述'],
     })
-    for (const args of [{ prompt: '   ' }, { prompt: 42 }, {}]) {
+    for (const args of [{ prompt: '   ' }, { prompt: 42 }]) {
       const failed = await run('studio_set_prompt', args)
       expect(failed.ok).toBe(false)
       expect(parse(failed.content).error).toMatch(/参数不对：prompt/)
     }
+    const empty = await run('studio_set_prompt', {})
+    expect(empty.ok).toBe(false)
+    expect(parse(empty.content).error).toBe('参数不对：至少提供 prompt、negative 或 meta 之一')
     expect(tools.setPrompt).toHaveBeenCalledTimes(1)
   })
 

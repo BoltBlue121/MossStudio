@@ -139,7 +139,7 @@ export function qualityLabel(steps: number): string {
   return `${id === 'custom' ? '自定义' : qualityPreset(id).label} · ${steps} 步`
 }
 
-/** Nearest preset, for values that arrive from outside the panel (e.g. the assistant). */
+/** Find the closest preset without changing the canvas's actual step count. */
 export function nearestQuality(steps: number): QualityId {
   let best = QUALITY_PRESETS[0]
   for (const preset of QUALITY_PRESETS) {

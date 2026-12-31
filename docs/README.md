@@ -27,7 +27,7 @@ Developer documentation for MossStudio: an Electron + React + TypeScript desktop
 | --- | --- |
 | How the app is put together: processes, windows, routes, services, storage | [reference/architecture.md](reference/architecture.md) |
 | The Studio node board: 画面, 风格, 放大, inputs, wires, regions, runs, recipes | [reference/studio-node-board.md](reference/studio-node-board.md) |
-| The Studio assistant: tools, cards, 自主 and 审批 modes | [reference/studio-assistant.md](reference/studio-assistant.md) |
+| The Studio assistant: prompt and sampling tools, cards, 自主 and 审批 modes | [reference/studio-assistant.md](reference/studio-assistant.md) |
 | External Agents (外部 Agent): the MCP server, Moss Bot delegation, capability registry, approvals, connecting Codex and Claude Code, the 协同 panel | [reference/external-agents.md](reference/external-agents.md) |
 | MCP tool counts by profile and prefix | [reference/mcp-tool-inventory.md](reference/mcp-tool-inventory.md) |
 | The proposed multi-modal Studio direction, OpenMOSS model/service survey, and MOSS API protocol and pricing snapshot | [decisions/0019-modality-neutral-studio.md](decisions/0019-modality-neutral-studio.md), [records/2026-12-25-openmoss-model-survey.md](records/2026-12-25-openmoss-model-survey.md), [records/2026-12-25-mosi-api-pricing-survey.md](records/2026-12-25-mosi-api-pricing-survey.md) |

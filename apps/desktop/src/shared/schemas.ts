@@ -239,7 +239,7 @@ const canvasFields = z.object({
   width: z.number().int().min(64).max(4096),
   height: z.number().int().min(64).max(4096),
   summary: z.object({
-    caption: z.string().max(4000),
+    caption: z.string().max(12000),
     meta: z.array(z.string().max(200)).max(100),
     canvas: z.enum(['single', 'multi_panel', 'collage']),
   }),

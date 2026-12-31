@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { AGENT_TOOL_NAMES, AGENT_TOOLS, resolveToolset, toolByName, toolDefinitions, toolSchema } from '@shared/agent/registry'
 import { TOOL_SCHEMAS } from '@shared/agent/schemas'
+import { STUDIO_ACTION_SCHEMAS } from '@shared/capabilities/studioPacks'
 import { schemas } from '@shared/schemas'
 
 interface JsonSchema {
@@ -56,6 +57,31 @@ describe('agent tools', () => {
         for (const key of node.required ?? []) expect(Object.keys(node.properties ?? {}), `${definition.name} ${path}`).toContain(key)
       })
     }
+  })
+
+  it('accepts detailed prompts and region captions across the assistant and Studio actions', () => {
+    const prompt = 'p'.repeat(5000)
+    const caption = 'c'.repeat(1200)
+    const region = { label: 'character', caption }
+    const text = { caption, text: 'ABC' }
+    for (const schema of [
+      TOOL_SCHEMAS.studio_set_prompt,
+      TOOL_SCHEMAS.studio_generate,
+      STUDIO_ACTION_SCHEMAS['studio.cards.create'],
+      STUDIO_ACTION_SCHEMAS['studio.cards.create_style'],
+      STUDIO_ACTION_SCHEMAS['studio.stage3d.create'],
+    ]) {
+      expect(schema.parse({ prompt })).toEqual({ prompt })
+      expect(schema.safeParse({ prompt: 'p'.repeat(12001) }).success).toBe(false)
+    }
+    const scenes = [{ title: 'A', prompt, regions: [region], texts: [text] }]
+    expect(TOOL_SCHEMAS.studio_create_scenes.parse({ scenes })).toEqual({ scenes })
+    expect(TOOL_SCHEMAS.studio_add_layer.parse(region)).toEqual(region)
+    expect(TOOL_SCHEMAS.studio_add_text_layer.parse(text)).toEqual(text)
+    expect(TOOL_SCHEMAS.studio_update_layer.parse({ index: 1, caption }).caption).toBe(caption)
+    expect(STUDIO_ACTION_SCHEMAS['studio.regions.update_by_id'].parse({ layerId: 'r', caption }).caption).toBe(caption)
+    expect(TOOL_SCHEMAS.studio_add_layer.safeParse({ ...region, caption: 'c'.repeat(2401) }).success).toBe(false)
+    expect(TOOL_SCHEMAS.studio_set_prompt.safeParse({ negative: 'n'.repeat(4001) }).success).toBe(false)
   })
 
   it('advertises sampler limits the jobStart IPC schema accepts', () => {

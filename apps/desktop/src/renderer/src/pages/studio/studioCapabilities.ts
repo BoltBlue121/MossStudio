@@ -62,7 +62,7 @@ import {
   validatedCanvas,
 } from './stage3dNodes'
 import { clampDimension, samplingForBundle } from './defaults'
-import { resolveJobInputs } from './jobInputs'
+import { resolveJobInputs, workerSamplingProblem } from './jobInputs'
 import { ACTIVE_JOB_STATES } from './jobStatus'
 import { patchControl, patchControlImage, patchInit, patchReferences, removeLink, setControlAdapter, setLink } from './links'
 import {
@@ -362,29 +362,33 @@ export function registerStudioCapabilities(
     host.registerPackHandlers(
       'studio.board.cards',
       {
-        'studio.cards.create': studio<'studio.cards.create'>(({ title, prompt, width, height, modelBundleId, select = true }) => {
-          const { project, catalog } = getDeps()
-          if (modelBundleId && catalog && !catalog.bundles.some((item) => item.id === modelBundleId)) {
-            throw new CapabilityFailure(`模型库里没有这个模型：${modelBundleId}`)
-          }
-          const base = settingsFrom(current())
-          let created = createLayoutCanvas(
-            project.canvasesRef.current,
-            {
-              ...base,
-              ...(width !== undefined ? { width: clampDimension(width, base.width) } : {}),
-              ...(height !== undefined ? { height: clampDimension(height, base.height) } : {}),
-              ...(modelBundleId ? { modelBundleId } : {}),
-            },
-            undefined,
-            getDeps().extraOccupied?.(),
-          )
-          if (title) created = { ...created, title }
-          if (prompt !== undefined) created = withDescription(created, prompt)
-          project.setCanvases([...project.canvasesRef.current, created])
-          if (select) project.select(created.id)
-          return { id: created.id, title: created.title, width: created.width, height: created.height }
-        }),
+        'studio.cards.create': studio<'studio.cards.create'>(
+          ({ title, prompt, negative, meta, width, height, modelBundleId, select = true }) => {
+            const { project, catalog } = getDeps()
+            if (modelBundleId && catalog && !catalog.bundles.some((item) => item.id === modelBundleId)) {
+              throw new CapabilityFailure(`模型库里没有这个模型：${modelBundleId}`)
+            }
+            const base = settingsFrom(current())
+            let created = createLayoutCanvas(
+              project.canvasesRef.current,
+              {
+                ...base,
+                ...(width !== undefined ? { width: clampDimension(width, base.width) } : {}),
+                ...(height !== undefined ? { height: clampDimension(height, base.height) } : {}),
+                ...(modelBundleId ? { modelBundleId } : {}),
+              },
+              undefined,
+              getDeps().extraOccupied?.(),
+            )
+            if (title) created = { ...created, title }
+            if (prompt !== undefined) created = withDescription(created, prompt)
+            if (negative !== undefined) created = { ...created, negative }
+            if (meta !== undefined) created = { ...created, summary: { ...created.summary, meta } }
+            project.setCanvases([...project.canvasesRef.current, created])
+            if (select) project.select(created.id)
+            return { id: created.id, title: created.title, width: created.width, height: created.height }
+          },
+        ),
         'studio.cards.duplicate': studio<'studio.cards.duplicate'>(({ canvasId, select = true }) => {
           const { project } = getDeps()
           const source = findCanvas(canvasId)
@@ -809,7 +813,19 @@ export function registerStudioCapabilities(
           },
         ),
       },
-      options,
+      {
+        ...options,
+        readProblems: (args) => {
+          const problems = options.readProblems(args)
+          const canvas = findCanvas(typeof args.canvasId === 'string' ? args.canvasId : undefined)
+          if (!canvas.sampling || canvas.kind !== 'layout') return problems
+          const { catalog, preferredBundleId, remoteHost, boardFeatures } = getDeps()
+          const { bundle } = resolveBundle(catalog, canvas.modelBundleId, preferredBundleId)
+          if (!isWorkerRun(bundle, remoteHost)) return problems
+          const warning = workerSamplingProblem(canvas.sampling, remoteHost?.remoteBackend === 'worker-daemon' ? boardFeatures : null)
+          return warning ? [warning, ...problems] : problems
+        },
+      },
     ),
     host.registerPackHandlers(
       'studio.board.wires',

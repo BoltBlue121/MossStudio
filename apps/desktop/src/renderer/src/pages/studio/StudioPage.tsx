@@ -37,7 +37,7 @@ import {
   settingsFrom,
   type RegionInput,
 } from './canvases'
-import { clampDimension, isSeedLocked, nearestQuality, qualityPreset, samplingForBundle, SEED_MAX } from './defaults'
+import { clampDimension, isSeedLocked, QUALITY_PRESETS, samplingForBundle, SEED_MAX, STEPS_MAX, STEPS_MIN } from './defaults'
 import { ImageEditDialog } from './ImageEditDialog'
 import { InspectorPanel } from './InspectorPanel'
 import type { InputsWiring } from './InputsSection'
@@ -1215,6 +1215,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
       seed: isSeedLocked(canvas) ? canvas.seed : 'random',
       prompt: canvasDescription(canvas),
       negative: canvas.negative,
+      meta: canvas.summary?.meta ?? [],
       layers: canvas.layers.map(regionView),
     })
     const api: StudioToolApi = {
@@ -1238,7 +1239,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
           })),
           selected: canvas ? viewOf(canvas) : null,
           notes:
-            'prompt is the overall description; the final prompt is compiled from it plus the visible regions. bbox is [x1,y1,x2,y2] in canvas pixels; the tools take normalised 0-1 x/y/w/h. steps snap to 8 (fast), 20 (standard) or 50 (fine). A text region needs both strings: caption is the lettering style, text is exactly what is rendered.',
+            'prompt is the overall description; the final prompt is compiled from it plus the visible regions. bbox is [x1,y1,x2,y2] in canvas pixels; the tools take normalised 0-1 x/y/w/h. Steps are exact (1-100); only 8, 20 and 50 apply preset CFG when cfg is omitted. A text region needs both strings: caption is the lettering style, text is exactly what is rendered.',
         }
       },
       readCanvas: (id) => {
@@ -1271,12 +1272,17 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
           },
         }
       },
-      setPrompt: (value) => {
+      setPrompt: (value, negative, meta) => {
         // A 风格's description is written the same way.
         const selectedStyle = current()
         const canvas = selectedStyle?.kind === 'style' ? selectedStyle : editable()
-        live.current.project.updateCanvas(canvas.id, (item) => withDescription(item, value))
-        return { written: value.length }
+        live.current.project.updateCanvas(canvas.id, (item) => {
+          let next = value === undefined ? item : withDescription(item, value)
+          if (negative !== undefined) next = { ...next, negative }
+          if (meta !== undefined) next = { ...next, summary: { ...next.summary, meta } }
+          return next
+        })
+        return { written: (value?.length ?? 0) + (negative?.length ?? 0) + (meta?.length ?? 0) }
       },
       setSampler: (patch) => {
         const canvas = editable()
@@ -1296,8 +1302,9 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
           )
         }
         if (patch.steps !== undefined) {
-          const preset = qualityPreset(nearestQuality(patch.steps))
-          next = { ...next, steps: preset.steps, cfg: patch.cfg === undefined ? preset.cfg : next.cfg }
+          const steps = Math.min(STEPS_MAX, Math.max(STEPS_MIN, Math.round(patch.steps)))
+          const matched = QUALITY_PRESETS.find((preset) => preset.steps === steps)
+          next = { ...next, steps, cfg: patch.cfg === undefined && matched ? matched.cfg : next.cfg }
         }
         if (patch.cfg !== undefined) next = { ...next, cfg: Math.min(20, Math.max(0, patch.cfg)) }
         if (patch.seed !== undefined) next = { ...next, seed: Math.min(SEED_MAX, Math.max(0, Math.round(patch.seed))), seedLocked: true }

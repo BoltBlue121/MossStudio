@@ -1,9 +1,15 @@
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { ALL_CAPABILITY_PACKS, createCapabilityRegistry, type BuiltinCapabilityPack } from '@shared/capabilities'
 import type { Catalog, ManagedHost, ProjectCanvas, Settings } from '@shared/types'
+import { schemas } from '@shared/schemas'
 import { runExternalToolCall, legacyToolName, registerStudioTools, type StudioToolApi } from '@renderer/lib/agentTools'
 import { createRendererCapabilityHost } from '@renderer/lib/capabilities'
+import { getStudioApi } from '@renderer/lib/agent/executor'
+import { createMockBackend, engineFeaturesFixture } from '../../mocks/backend'
 import { LOCAL_HOST_ID, registerStudioCapabilities, type StudioCapabilityDeps } from '@renderer/pages/studio/studioCapabilities'
 import { createStyleCanvas } from '@renderer/pages/studio/nodes'
 import { copyAsLayout } from '@renderer/pages/studio/canvases'
@@ -76,6 +82,74 @@ const call = (name: string, args: Record<string, unknown> = {}, extra: { turnId?
 })
 
 describe('Studio capabilities for external Agents', () => {
+  it('edits prompts independently and keeps custom steps on the live Studio board', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    createMockBackend('ready').install()
+    const { StudioPage } = await import('@renderer/pages/studio/StudioPage')
+    const root = createRoot(document.createElement('div'))
+    try {
+      await act(async () => root.render(createElement(MemoryRouter, null, createElement(StudioPage))))
+      const api = getStudioApi()!
+      const send = async (name: string, args: Record<string, unknown>) => {
+        const result = await runExternalToolCall({ ...call(name, args), external: true })
+        expect(result.ok, result.content).toBe(true)
+        return JSON.parse(result.content)
+      }
+      await act(async () => {
+        const { id } = await send('studio.cards.create', { negative: 'blur', meta: ['anime illustration', 'backlight'] })
+        await send('studio.board.set_prompt', { prompt: '  poster  ' })
+        expect(api.readCanvas(id)).toMatchObject({ prompt: 'poster', negative: 'blur', meta: ['anime illustration', 'backlight'] })
+        await send('studio.board.set_prompt', { negative: '', meta: [] })
+        expect(api.readCanvas(id)).toMatchObject({ prompt: 'poster', negative: '', meta: [] })
+        await send('studio.board.set_prompt', { prompt: 'title', negative: 'noise', meta: ['turnaround'] })
+        expect(api.readCanvas(id)).toMatchObject({ prompt: 'title', negative: 'noise', meta: ['turnaround'] })
+      })
+      await act(async () => {
+        api.setSampler({ cfg: 6 })
+        expect(await send('studio.sampling.set', { steps: 30 })).toMatchObject({ steps: 30, cfg: 6 })
+        for (const [steps, cfg] of [
+          [8, 1],
+          [20, 3],
+          [50, 3],
+        ]) {
+          expect(api.setSampler({ steps, cfg: 6 })).toMatchObject({ steps, cfg: 6 })
+          expect(api.setSampler({ steps })).toMatchObject({ steps, cfg })
+        }
+        expect(api.setSampler({ steps: 18.7 })).toMatchObject({ steps: 19, cfg: 3 })
+        expect(api.setSampler({ steps: -1 })).toMatchObject({ steps: 1 })
+        expect(api.setSampler({ steps: 101 })).toMatchObject({ steps: 100 })
+      })
+    } finally {
+      act(() => root.unmount())
+    }
+  }, 30000)
+
+  it('reports incompatible Worker sampling immediately on the targeted canvas and clears overrides with null', async () => {
+    const host = createRendererCapabilityHost()
+    const live = deps([canvas({ id: 'a' }), canvas({ id: 'b' })], 'a')
+    live.remoteHost = { remoteBackend: 'worker-daemon' } as ManagedHost
+    live.boardFeatures = engineFeaturesFixture({ values: { sampler: ['euler'], scheduler: ['moss'] } })
+    live.problems = () => ['先写一句描述']
+    registerStudioCapabilities(() => live, host)
+    const set = async (args: Record<string, unknown>) => {
+      const result = await host.execute({
+        id: 's',
+        name: 'studio.sampling.set_advanced',
+        arguments: JSON.stringify({ canvasId: 'b', ...args }),
+      })
+      expect(result.ok, result.content).toBe(true)
+      return JSON.parse(result.content)
+    }
+    const allowed = { sampler: 'euler', scheduler: 'moss' }
+    const changed = await set({ ...allowed, shift: 3, stepCache: 'off', cfgTruncation: 0 })
+    expect(changed.problems).toEqual(expect.arrayContaining(['先写一句描述', expect.stringMatching(/远端.*采样器.*调度器/)]))
+    const cleared = await set({ shift: null, stepCache: null, cfgTruncation: null })
+    expect(cleared.problems).toEqual(['先写一句描述'])
+    expect(cleared.sampling).toEqual(allowed)
+    expect(live.state.canvases[1].sampling).toStrictEqual(allowed)
+    expect(live.state.canvases[0].sampling).toBeUndefined()
+  })
+
   it('runs a capability that has no built-in tool, with its own checks, and unregisters on dispose', async () => {
     const host = createRendererCapabilityHost()
     const live = deps([canvas({ id: 'a', title: '画面 1' })], 'a')
@@ -85,14 +159,16 @@ describe('Studio capabilities for external Agents', () => {
     // Built-in tools keep their own path.
     expect(host.hasHandler('studio.sampling.set')).toBe(false)
 
+    const prompt = '灯塔'.repeat(2500)
     const created = await host.execute({
       id: '1',
       name: 'studio.cards.create',
-      arguments: JSON.stringify({ title: '港口', prompt: '灯塔' }),
+      arguments: JSON.stringify({ title: '港口', prompt }),
     })
     expect(created.ok).toBe(true)
     const body = JSON.parse(created.content) as { id: string; summary: string; problems: string[] }
-    expect(live.state.canvases.at(-1)).toMatchObject({ id: body.id, title: '港口' })
+    const saved = schemas.projectSave.parse({ name: '海报', canvases: [live.state.canvases.at(-1)] })
+    expect(saved.canvases[0]).toMatchObject({ id: body.id, title: '港口', prompt, summary: { caption: prompt } })
     expect(live.state.selected).toBe(body.id)
     expect(body.problems).toEqual([])
 

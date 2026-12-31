@@ -72,7 +72,12 @@ const HANDLERS: { [N in ToolName]: Handler<N> } = {
     }
   },
 
-  studio_set_prompt: ({ prompt }, api) => api.setPrompt(prompt),
+  studio_set_prompt: ({ prompt, negative, meta }, api) =>
+    meta !== undefined
+      ? api.setPrompt(prompt, negative, meta)
+      : negative === undefined
+        ? api.setPrompt(prompt)
+        : api.setPrompt(prompt, negative),
 
   studio_set_sampler: (args, api) => {
     if (Object.values(args).every((value) => value === undefined)) throw new ToolFailure('没有可更新的字段')
