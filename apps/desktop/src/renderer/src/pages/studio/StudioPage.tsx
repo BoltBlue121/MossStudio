@@ -13,9 +13,8 @@ import { AdapterPicker } from '../../components/studio/AdapterPicker'
 import { loraProfileStore, recommendedStrength, useLoraProfiles } from '../../components/studio/loraProfilesClient'
 import { StudioDivider } from '../../components/studio/StudioDivider'
 import { StudioSidebar } from '../../components/studio/StudioSidebar'
-import { installStudioToolBridge, registerStudioTools, type AddedLayer, type LayerBox, type StudioToolApi } from '../../lib/agentTools'
+import { installStudioToolBridge, registerStudioTools, type AddedLayer, type StudioToolApi } from '../../lib/agentTools'
 import { call, onEvent } from '../../lib/api'
-import { clampBox } from '../../lib/layout'
 import { useShell } from '../../lib/shell'
 import { useApp } from '../../store'
 import { Assistant } from './assistant/Assistant'
@@ -113,7 +112,7 @@ import { useGenerate } from './useGenerate'
 import { useInputImport } from './useInputImport'
 import { droppedPaths, useModelImport } from '../../lib/modelImport'
 import { createExternalSteps, externalFocusMessage, externalFocusOf, useStudioProject, type StepOutcome } from './useStudioProject'
-import { LOCAL_HOST_ID, registerStudioCapabilities, type StudioCapabilityDeps } from './studioCapabilities'
+import { LOCAL_HOST_ID, pixelsOf, regionView, registerStudioCapabilities, type StudioCapabilityDeps } from './studioCapabilities'
 import { ownsUndoKey } from './history'
 import { usePictureRegions } from './usePictureRegions'
 import { BotModeTransition, type BotModeTransitionDirection } from '../mossBot/BotModeTransition'
@@ -962,8 +961,14 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
       project.setCanvases((previous) => [...previous, created])
       project.select(created.id)
       requestAnimationFrame(() => board.current?.reveal(created.id))
-      const droppedNote = capture.droppedEntityIds.length ? `（${capture.droppedEntityIds.length} 个出框实体已略过）` : ''
-      undoable(`已切出可编辑画面「${created.title}」${droppedNote}`)
+      const notes = [
+        capture.hiddenEntityIds.length && `已隐藏 ${capture.hiddenEntityIds.length} 个`,
+        capture.droppedEntityIds.length && `出框略过 ${capture.droppedEntityIds.length} 个`,
+        capture.partialEntityIds.length && `部分入框 ${capture.partialEntityIds.length} 个`,
+      ]
+        .filter(Boolean)
+        .join('，')
+      undoable(`已切出可编辑画面「${created.title}」${notes ? `（${notes}）` : ''}`)
     } catch (error) {
       toast.push(error instanceof Error ? error.message : String(error), 'error')
     }
@@ -1186,12 +1191,6 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
       return canvas
     }
     /** Normalised tool box to canvas pixels; edited boxes are clamped here, not invented. */
-    const pixelsOf = (value: LayerBox, canvas: ProjectCanvas): [number, number, number, number] =>
-      clampBox(
-        [value.x * canvas.width, value.y * canvas.height, (value.x + value.w) * canvas.width, (value.y + value.h) * canvas.height],
-        canvas.width,
-        canvas.height,
-      )
     const layerAt = (canvas: ProjectCanvas, index: number): ProjectLayer => {
       const layer = canvas.layers[index - 1]
       if (!layer) throw new Error(`没有第 ${index} 个区域；先用 studio_read_context 看一遍画面`)
@@ -1216,14 +1215,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
       seed: isSeedLocked(canvas) ? canvas.seed : 'random',
       prompt: canvasDescription(canvas),
       negative: canvas.negative,
-      layers: canvas.layers.map((layer, index) => ({
-        index: index + 1,
-        label: layer.kind,
-        caption: layer.caption,
-        text: layer.text,
-        bbox: layer.bbox.map((value) => Math.round(value)),
-        visible: layer.visible !== false,
-      })),
+      layers: canvas.layers.map(regionView),
     })
     const api: StudioToolApi = {
       state: () => {
@@ -1264,12 +1256,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
           description: canvasDescription(canvas),
           width: canvas.width,
           height: canvas.height,
-          regions: canvas.layers.map((layer) => ({
-            kind: layer.kind,
-            caption: layer.caption,
-            text: layer.text,
-            visible: layer.visible !== false,
-          })),
+          regions: canvas.layers.map(regionView),
           project: {
             name: p.projectName,
             selectedId: canvas.id,

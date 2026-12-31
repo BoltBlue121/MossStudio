@@ -3,6 +3,7 @@ import { removedWith } from './canvases'
 import { linksOf } from './links'
 import { isActiveRun, runsOf } from './runs'
 import { sameData } from './sameData'
+import { restoreStageRevision } from './stage3dNodes'
 
 /**
  * Undo and redo for the board. A step keeps the canvases one gesture changed,
@@ -271,6 +272,7 @@ export function applyStep(
       continue
     }
     const fields = source ? changedFields(source, target) : changedFields(current, target)
+    if (fields.includes('stage3d') && current.stage3d && target.stage3d) restoreStageRevision(current.stage3d, target.stage3d)
     if (!fields.length) continue
     const next = { ...current } as unknown as Record<string, unknown>
     const values = target as unknown as Record<string, unknown>

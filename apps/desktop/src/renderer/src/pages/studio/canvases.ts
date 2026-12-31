@@ -211,6 +211,7 @@ export function copyAsLayout(
     layers: source.layers.map((layer) => ({ ...layer, id: crypto.randomUUID() })),
     backgroundPath: source.backgroundPath,
   }
+  if (source.capturedFrom) copy.capturedFrom = structuredClone(source.capturedFrom)
   if (source.inputs) copy.inputs = structuredClone(source.inputs)
   if (source.sampling) copy.sampling = structuredClone(source.sampling)
   if (source.upscale) {

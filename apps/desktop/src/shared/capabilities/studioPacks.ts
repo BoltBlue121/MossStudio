@@ -1,7 +1,9 @@
 import { z } from 'zod'
 import { ADAPTERS_PER_CANVAS_MAX, ADAPTER_STRENGTH_MAX, ADAPTER_STRENGTH_MIN } from '../adapters'
 import { TOOL_SCHEMAS, type ToolName } from '../agent/schemas'
+import { CAMERA_PRESETS, POSE_PRESETS, stage3DSceneSchema, stageBody3DSchema, stageCameraSchema } from '../stage3d'
 import { createCapabilityRegistry, type CapabilityRegistry } from './registry'
+import { STAGE_FACING_GUIDE } from './officialSkills'
 import { CAPABILITY_PROTOCOL_VERSION, type BuiltinCapabilityPack } from './protocol'
 
 /**
@@ -35,6 +37,8 @@ const adapterSchema = z.strictObject({
 })
 
 const fixChoiceError = '请仅指定一个 fixId，或明确传入 fixAll: true'
+const stageRevision = z.number().int().positive().describe('Optimistic concurrency guard matching stage3d.revision.')
+const entityId = z.string().trim().min(1).max(120)
 
 export const STUDIO_ACTION_SCHEMAS = {
   // ---- studio.board.read ----
@@ -65,7 +69,7 @@ export const STUDIO_ACTION_SCHEMAS = {
   }),
   'studio.cards.duplicate': z.strictObject({
     canvasId: optionalCanvasId,
-    select: z.boolean().optional().describe('True to select the copied layout canvas (default true).'),
+    select: z.boolean().optional().describe('True to select the copied layout or stage (default true).'),
   }),
   'studio.cards.create_style': z.strictObject({
     title: z.string().trim().min(1).max(60).optional().describe('Optional style card title.'),
@@ -146,51 +150,38 @@ export const STUDIO_ACTION_SCHEMAS = {
   }),
   'studio.stage3d.set_camera': z.strictObject({
     canvasId: optionalCanvasId,
-    expectedRevision: z.number().int().min(1).optional().describe('Optimistic concurrency guard matching stage3d.revision.'),
-    preset: z.string().trim().min(1).max(40).optional().describe('Optional camera preset id (e.g. front, three_quarter_left, low, back).'),
-    orbit: z.number().min(-180).max(180).optional(),
-    pitch: z.number().min(-85).max(85).optional(),
-    roll: z.number().min(-75).max(75).optional(),
-    distance: z.number().min(0.45).max(3.5).optional(),
-    fov: z.number().min(18).max(95).optional(),
-    pan_x: z.number().min(-1.5).max(1.5).optional(),
-    pan_y: z.number().min(-1.5).max(1.5).optional(),
+    expectedRevision: stageRevision.optional(),
+    preset: z.enum(CAMERA_PRESETS.map(({ id }) => id)).optional(),
+    ...stageCameraSchema.omit({ enabled: true, liveSync: true }).partial().shape,
   }),
   'studio.stage3d.edit_entity': z.strictObject({
     canvasId: optionalCanvasId,
-    expectedRevision: z.number().int().min(1).optional().describe('Optimistic concurrency guard matching stage3d.revision.'),
-    entityId: z
-      .string()
-      .trim()
-      .min(1)
-      .max(120)
-      .optional()
-      .describe('Existing entity id to update; omit with createKind to add a new entity.'),
+    expectedRevision: stageRevision.optional(),
+    entityId: entityId.optional().describe('Existing entity id to update; omit with createKind to add a new entity.'),
+    anchor: stageBody3DSchema.shape.anchor,
     box: boxSchema.refine(({ x, y, w, h }) => x + w <= 1 && y + h <= 1, '区域超出舞台').optional(),
     createKind: z.enum(['character', 'object', 'text']).optional().describe('Create a new entity of this kind when entityId is omitted.'),
     label: z.string().trim().min(1).max(120).optional(),
     caption: z.string().trim().max(4000).optional(),
     text: z.string().trim().max(4000).optional(),
-    posePreset: z
-      .string()
-      .trim()
-      .min(1)
-      .max(64)
-      .optional()
-      .describe('Character pose preset id (e.g. stand, walk, run, sit, action_reach).'),
+    posePreset: z.enum(POSE_PRESETS.map(({ id }) => id)).optional(),
     mirrorPose: z.boolean().optional().describe('Mirror the character pose left-to-right.'),
     z: z.number().min(0.4).max(8).optional(),
     yaw: z.number().min(-180).max(180).optional(),
     visible: z.boolean().optional(),
   }),
+  'studio.stage3d.remove_entity': z.strictObject({ canvasId: optionalCanvasId, entityId, expectedRevision: stageRevision }),
   'studio.stage3d.save_shot': z.strictObject({
     canvasId: optionalCanvasId,
-    expectedRevision: z.number().int().min(1).optional(),
+    expectedRevision: stageRevision.optional(),
     name: z.string().trim().min(1).max(120).describe('Bookmark name for the current camera angle.'),
     note: z.string().trim().max(400).optional(),
   }),
   'studio.stage3d.capture': z.strictObject({
     canvasId: optionalCanvasId,
+    expectedRevision: stageRevision.optional(),
+    width: stage3DSceneSchema.shape.width.optional(),
+    height: stage3DSceneSchema.shape.height.optional(),
     shotId: z.string().trim().min(1).max(120).optional().describe('Optional saved camera shot bookmark id to capture from.'),
     includeCameraHints: z.boolean().optional().describe('Append camera view hints to captured layout captions (default true).'),
     title: z.string().trim().min(1).max(120).optional(),
@@ -592,8 +583,8 @@ export const STUDIO_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
       },
       {
         id: 'studio.cards.duplicate',
-        title: '复制为新画面',
-        description: 'Copy a layout or result Canvas into a new editable layout Canvas placed beside it.',
+        title: '复制画面或 3D 场景',
+        description: 'Copy an independent 3D stage, or duplicate a layout or result into an editable layout retaining capture provenance.',
         inputSchema: STUDIO_ACTION_SCHEMAS['studio.cards.duplicate'],
         target: 'renderer',
         scope: 'project',
@@ -740,7 +731,7 @@ export const STUDIO_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
       {
         id: 'studio.stage3d.edit_entity',
         title: '编辑 3D 舞台实体',
-        description: 'Add or update a 3D stage character/object/text entity (caption, pose preset, mirror pose, depth z, yaw, visibility).',
+        description: 'Add or update a 3D stage entity (normalized box, anchor, caption, pose, mirror, depth z, yaw, visibility).',
         inputSchema: STUDIO_ACTION_SCHEMAS['studio.stage3d.edit_entity'],
         target: 'renderer',
         scope: 'project',
@@ -751,6 +742,20 @@ export const STUDIO_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
         headless: 'requires-ui',
         summarize: (args) =>
           text(args.createKind) ? `新增 3D ${text(args.createKind)}` : `更新 3D 实体 ${short(text(args.entityId), 16)}`,
+      },
+      {
+        id: 'studio.stage3d.remove_entity',
+        title: '删除 3D 舞台实体',
+        description: 'Remove an unlocked entity and detach its props. Requires approval and the latest revision.',
+        inputSchema: STUDIO_ACTION_SCHEMAS['studio.stage3d.remove_entity'],
+        target: 'renderer',
+        scope: 'project',
+        surface: '/studio',
+        effects: ['delete'],
+        policyFloor: 'approval',
+        requires: [],
+        headless: 'requires-ui',
+        summarize: (args) => `删除 3D 实体 ${short(text(args.entityId), 24)}`,
       },
       {
         id: 'studio.stage3d.save_shot',
@@ -794,7 +799,8 @@ export const STUDIO_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
           '- Result cards are read-only; duplicate one with `studio.cards.duplicate` before editing.',
           '- Deleting a card (`studio.cards.delete`) requires approval.',
           '- Apply safe layout lint fixes in one undoable step via `studio.board.apply_fix` (`board.compose` `op: "apply_fix"`); locked regions (`locked: true`) are strictly preserved and reported in `skippedLockedLayerIds`.',
-          '- For dramatic angles, multi-character depth blocking, or face-to-face staging, use `studio.stage3d.create` -> `studio.stage3d.inspect` -> `studio.stage3d.set_camera` / `studio.stage3d.edit_entity` (pass `expectedRevision` for CAS; `yaw > 0` faces viewer right, `yaw < 0` faces viewer left) -> `studio.stage3d.save_shot` -> `studio.stage3d.capture` (pass `requestId` for idempotency) to cut a standalone editable layout card, then lint & diagnose it.',
+          '- Legacy 3D workflow: `studio.stage3d.create` -> `studio.stage3d.inspect` -> `studio.stage3d.set_camera` / `studio.stage3d.edit_entity` (box, anchor, expectedRevision) -> `studio.stage3d.save_shot` -> `studio.stage3d.capture` (requestId). Lint & diagnose the layout. ' +
+            STAGE_FACING_GUIDE,
         ].join('\n'),
       },
     ],

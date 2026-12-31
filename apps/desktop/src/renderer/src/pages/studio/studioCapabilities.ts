@@ -20,6 +20,7 @@ import {
   createDefaultStageScene,
   mirrorMannequinPose,
   normalizeCamera,
+  normalizeEntityBody,
   normalizeMannequin,
   projectStage3D,
   type StageEntity,
@@ -56,6 +57,7 @@ import {
   createStageFromLayoutCanvas,
   updateStageCanvasScene,
   updateStageEntity,
+  removeStageEntity,
   addStageEntity,
   validatedCanvas,
 } from './stage3dNodes'
@@ -104,7 +106,7 @@ export interface StudioCapabilityDeps {
     StudioProject,
     'projectId' | 'projectName' | 'canvasesRef' | 'selectedRef' | 'setCanvases' | 'updateCanvas' | 'select' | 'removeCanvas'
   > &
-    Partial<Pick<StudioProject, 'openProject' | 'newProject' | 'rename' | 'saveNow' | 'history'>>
+    Partial<Pick<StudioProject, 'sessionKey' | 'openProject' | 'newProject' | 'rename' | 'saveNow' | 'history'>>
   importImageFile?: (projectId: string, path: string) => Promise<{ path: string; width: number; height: number }>
   cancelJob: (jobId: string) => Promise<unknown>
   catalog: Catalog | null
@@ -137,6 +139,42 @@ export interface StudioCapabilityDeps {
 }
 
 export const LOCAL_HOST_ID = 'local'
+export function pixelsOf(value: LayerBox, canvas: ProjectCanvas): ProjectLayer['bbox'] {
+  return clampBox(
+    [value.x * canvas.width, value.y * canvas.height, (value.x + value.w) * canvas.width, (value.y + value.h) * canvas.height],
+    canvas.width,
+    canvas.height,
+  )
+}
+
+export function regionView(layer: ProjectLayer, index: number) {
+  return {
+    index: index + 1,
+    id: layer.id,
+    kind: layer.kind,
+    label: layer.kind,
+    caption: layer.caption,
+    text: layer.text,
+    bbox: layer.bbox.map(Math.round),
+    visible: layer.visible !== false,
+    locked: layer.locked === true,
+  }
+}
+
+function captureSummary({ created, capture }: ReturnType<typeof captureStageCanvasToLayout>) {
+  const { droppedEntityIds, partialEntityIds, hiddenEntityIds, capturedFrom } = capture
+  return {
+    id: created.id,
+    title: created.title,
+    layerCount: created.layers.length,
+    droppedEntityIds,
+    partialEntityIds,
+    hiddenEntityIds,
+    capturedFrom,
+  }
+}
+
+const CAPTURE_CACHE_LIMIT = 128
 const REMOTE_HOSTS_PACK = 'remote.hosts'
 const REMOTE_HOSTS_SELECT = 'remote.hosts.select'
 
@@ -168,20 +206,26 @@ export function registerStudioCapabilities(
     return found
   }
 
+  const checkRevision = (revision: number, expectedRevision?: number) => {
+    if (expectedRevision !== undefined && revision !== expectedRevision) {
+      throw new CapabilityFailure(
+        `E_STAGE_CONFLICT: 3D 场景版本已更新（期望 revision=${expectedRevision}，当前=${revision}），请先重新读取场景`,
+        undefined,
+        'E_STAGE_CONFLICT',
+      )
+    }
+  }
   const findStage = (canvasId?: string, expectedRevision?: number): ProjectCanvas => {
     const canvas = findCanvas(canvasId)
     if (canvas.kind !== 'stage3d' || !canvas.stage3d) {
       throw new CapabilityFailure('目标卡片不是 3D 场景卡；请先选中或指定一个 stage3d 卡片 ID')
     }
-    if (expectedRevision !== undefined && canvas.stage3d.revision !== expectedRevision) {
-      throw new CapabilityFailure(
-        `E_STAGE_CONFLICT: 3D 场景版本已更新（期望 revision=${expectedRevision}，当前=${canvas.stage3d.revision}），请先重新读取场景`,
-      )
-    }
+    checkRevision(canvas.stage3d.revision, expectedRevision)
     return canvas
   }
 
-  const captureIdempotency = new Map<string, { id: string; title: string; layerCount: number }>()
+  let captureSession: string | undefined
+  const captureIdempotency = new Map<string, { fingerprint: string; summary: ReturnType<typeof captureSummary> }>()
 
   const editable = (canvasId?: string): ProjectCanvas => {
     const canvas = findCanvas(canvasId)
@@ -196,13 +240,6 @@ export function registerStudioCapabilities(
       throw new CapabilityFailure('这张画面正在生成，尺寸和采样先别改；等它跑完，或者先取消')
     }
   }
-
-  const pixelsOf = (value: LayerBox, canvas: ProjectCanvas): [number, number, number, number] =>
-    clampBox(
-      [value.x * canvas.width, value.y * canvas.height, (value.x + value.w) * canvas.width, (value.y + value.h) * canvas.height],
-      canvas.width,
-      canvas.height,
-    )
 
   const layerById = (canvas: ProjectCanvas, layerId: string): ProjectLayer => {
     const layer = canvas.layers.find((item) => item.id === layerId)
@@ -351,8 +388,7 @@ export function registerStudioCapabilities(
         'studio.cards.duplicate': studio<'studio.cards.duplicate'>(({ canvasId, select = true }) => {
           const { project } = getDeps()
           const source = findCanvas(canvasId)
-          if (source.kind === 'image' || source.kind === 'style' || source.kind === 'stage3d')
-            throw new CapabilityFailure('只有画面或生成结果可以复制为新画面')
+          if (source.kind === 'image' || source.kind === 'style') throw new CapabilityFailure('只能复制画面、生成结果或 3D 场景')
           const copy = copyAsLayout(source, project.canvasesRef.current, undefined, getDeps().extraOccupied?.())
           project.setCanvases([...project.canvasesRef.current, copy])
           if (select) project.select(copy.id)
@@ -480,7 +516,16 @@ export function registerStudioCapabilities(
               label: entity.label,
               caption: entity.caption,
               visible: entity.visible,
-              body: entity.body,
+              text: entity.text ?? '',
+              locked: entity.locked,
+              baseBox: entity.baseBox,
+              box: {
+                x: entity.baseBox[0] / scene.width,
+                y: entity.baseBox[1] / scene.height,
+                w: (entity.baseBox[2] - entity.baseBox[0]) / scene.width,
+                h: (entity.baseBox[3] - entity.baseBox[1]) / scene.height,
+              },
+              body: normalizeEntityBody(entity, scene),
               posePreset: entity.mannequin?.preset,
               projected: projection.entities[entity.id]
                 ? {
@@ -488,38 +533,31 @@ export function registerStudioCapabilities(
                     partial: projection.entities[entity.id]!.partial,
                     bbox: projection.entities[entity.id]!.bbox,
                     mossBbox: projection.entities[entity.id]!.mossBbox,
+                    direction: projection.entities[entity.id]!.skeleton?.head?.direction ?? null,
                   }
                 : null,
             })),
           }
         }),
-        'studio.stage3d.set_camera': studio<'studio.stage3d.set_camera'>(
-          ({ canvasId, expectedRevision, preset, orbit, pitch, roll, distance, fov, pan_x, pan_y }) => {
-            const { project } = getDeps()
-            const stage = findStage(canvasId, expectedRevision)
-            const presetCam = preset ? CAMERA_PRESETS.find((item) => item.id === preset)?.camera : undefined
-            if (preset && !presetCam) {
-              throw new CapabilityFailure(`未知机位预设：${preset}`)
-            }
-            const next = updateStageCanvasScene(stage, (scene) => ({
-              ...scene,
-              camera: normalizeCamera({
-                ...scene.camera,
-                ...(presetCam ?? {}),
-                ...(orbit !== undefined ? { orbit } : {}),
-                ...(pitch !== undefined ? { pitch } : {}),
-                ...(roll !== undefined ? { roll } : {}),
-                ...(distance !== undefined ? { distance } : {}),
-                ...(fov !== undefined ? { fov } : {}),
-                ...(pan_x !== undefined ? { pan_x } : {}),
-                ...(pan_y !== undefined ? { pan_y } : {}),
-                enabled: true,
-              }),
-            }))
-            project.updateCanvas(stage.id, () => next)
-            return { id: next.id, revision: next.stage3d!.revision, camera: next.stage3d!.camera }
-          },
-        ),
+        'studio.stage3d.set_camera': studio<'studio.stage3d.set_camera'>(({ canvasId, expectedRevision, preset, ...camera }) => {
+          const { project } = getDeps()
+          const stage = findStage(canvasId, expectedRevision)
+          const presetCam = preset ? CAMERA_PRESETS.find((item) => item.id === preset)?.camera : undefined
+          if (preset && !presetCam) {
+            throw new CapabilityFailure(`未知机位预设：${preset}`)
+          }
+          const next = updateStageCanvasScene(stage, (scene) => ({
+            ...scene,
+            camera: normalizeCamera({
+              ...scene.camera,
+              ...(presetCam ?? {}),
+              ...camera,
+              enabled: true,
+            }),
+          }))
+          project.updateCanvas(stage.id, () => next)
+          return { id: next.id, revision: next.stage3d!.revision, camera: next.stage3d!.camera }
+        }),
         'studio.stage3d.edit_entity': studio<'studio.stage3d.edit_entity'>(
           ({
             canvasId,
@@ -527,6 +565,7 @@ export function registerStudioCapabilities(
             entityId,
             createKind,
             box,
+            anchor,
             label,
             caption,
             text: textBody,
@@ -539,6 +578,10 @@ export function registerStudioCapabilities(
             const { project } = getDeps()
             const stage = findStage(canvasId, expectedRevision)
             let affectedId = entityId ?? ''
+            const pose = (current?: StageEntity['mannequin']) => {
+              const value = posePreset || !current ? normalizeMannequin({ type: current?.type, preset: posePreset }) : current
+              return mirrorPose ? mirrorMannequinPose(value) : value
+            }
             const next = updateStageCanvasScene(stage, (scene) => {
               if (!entityId) {
                 if (!createKind) throw new CapabilityFailure('更新实体请提供 entityId，新增实体请提供 createKind')
@@ -559,36 +602,24 @@ export function registerStudioCapabilities(
                         Math.round(scene.width * 0.68),
                         Math.round(scene.height * 0.84),
                       ],
-                  body: { anchor: createKind === 'text' ? 'screen' : 'world', z: z ?? 1.4, thickness: 0.45, yaw: yaw ?? 0 },
-                  ...(createKind === 'character'
-                    ? { mannequin: normalizeMannequin({ enabled: true, type: 'Female', preset: posePreset ?? 'stand' }) }
-                    : {}),
+                  body: { anchor: anchor ?? (createKind === 'text' ? 'screen' : 'world'), z: z ?? 1.4, thickness: 0.45, yaw: yaw ?? 0 },
+                  ...(createKind === 'character' ? { mannequin: pose() } : {}),
                   visible: visible ?? true,
                   locked: false,
                 }
                 return addStageEntity(scene, created)
               }
-              const target = scene.entities.find((e) => e.id === entityId)
-              if (!target) throw new CapabilityFailure('找不到 3D 舞台实体：' + entityId)
-              if (target.locked) throw new CapabilityFailure('实体已锁定：' + target.label)
-              return updateStageEntity(scene, entityId, (entity) => {
-                let mannequin = entity.mannequin
-                if (entity.kind === 'character') {
-                  if (posePreset) {
-                    mannequin = normalizeMannequin({ enabled: true, type: mannequin?.type ?? 'Female', preset: posePreset })
-                  }
-                  if (mirrorPose) {
-                    mannequin = mirrorMannequinPose(normalizeMannequin(mannequin))
-                  }
-                }
-                return {
+              return updateStageEntity(
+                scene,
+                entityId,
+                (entity) => ({
                   ...entity,
                   ...(box ? { baseBox: pixelsOf(box, stage) } : {}),
                   ...(label !== undefined ? { label } : {}),
                   ...(caption !== undefined ? { caption } : {}),
                   ...(textBody !== undefined ? { text: textBody } : {}),
                   ...(visible !== undefined ? { visible } : {}),
-                  ...(mannequin ? { mannequin } : {}),
+                  ...(entity.kind === 'character' && (posePreset || mirrorPose) ? { mannequin: pose(entity.mannequin) } : {}),
                   ...(z !== undefined || yaw !== undefined
                     ? {
                         body: {
@@ -598,13 +629,20 @@ export function registerStudioCapabilities(
                         },
                       }
                     : {}),
-                }
-              })
+                }),
+                { anchor, resetSource: !!box || z !== undefined },
+              )
             })
             project.updateCanvas(stage.id, () => next)
             return { id: next.id, revision: next.stage3d!.revision, entityId: affectedId }
           },
         ),
+        'studio.stage3d.remove_entity': studio<'studio.stage3d.remove_entity'>(({ canvasId, expectedRevision, entityId }) => {
+          const stage = findStage(canvasId, expectedRevision)
+          const next = updateStageCanvasScene(stage, (scene) => removeStageEntity(scene, entityId))
+          getDeps().project.updateCanvas(stage.id, () => next)
+          return { id: next.id, revision: next.stage3d!.revision, removed: entityId }
+        }),
         'studio.stage3d.save_shot': studio<'studio.stage3d.save_shot'>(({ canvasId, expectedRevision, name, note }) => {
           const { project } = getDeps()
           const stage = findStage(canvasId, expectedRevision)
@@ -628,35 +666,49 @@ export function registerStudioCapabilities(
           return { id: next.id, revision: next.stage3d!.revision, shotId, name }
         }),
         'studio.stage3d.capture': studio<'studio.stage3d.capture'>(
-          ({ canvasId, shotId, includeCameraHints = true, title, requestId, select = true }) => {
+          ({ canvasId, shotId, includeCameraHints = true, title, width, height, expectedRevision, requestId, select = true }) => {
             const { project } = getDeps()
-            const stage = findStage(canvasId)
-            const dedupeKey = requestId ? `${stage.id}:${requestId}` : null
-            if (dedupeKey && captureIdempotency.has(dedupeKey)) {
-              const prev = captureIdempotency.get(dedupeKey)!
-              if (project.canvasesRef.current.some((c) => c.id === prev.id)) {
-                return { ...prev, deduplicated: true }
-              }
+            const session = JSON.stringify([project.sessionKey, project.projectId])
+            if (session !== captureSession) {
+              captureIdempotency.clear()
+              captureSession = session
             }
+            const target = findCanvas(canvasId)
+            // A first capture may have selected its output. Only replay that exact card, never edit its parent implicitly.
+            const stageId = canvasId ?? target.capturedFrom?.stageId ?? target.id
+            const key = requestId && JSON.stringify([stageId, requestId])
+            const fingerprint = JSON.stringify([shotId, includeCameraHints, title, width, height])
+            const previous = key ? captureIdempotency.get(key) : undefined
+            if (key && previous && (target.id === stageId || previous.summary.id === target.id)) {
+              if (previous.fingerprint !== fingerprint)
+                throw new CapabilityFailure(
+                  'E_IDEMPOTENCY_CONFLICT: 此 requestId 已用于不同的切图参数，请换用新的 requestId',
+                  undefined,
+                  'E_IDEMPOTENCY_CONFLICT',
+                )
+              captureIdempotency.delete(key)
+              captureIdempotency.set(key, previous)
+              return { ...previous.summary, deduplicated: true }
+            }
+            const stage = findStage(target.id, expectedRevision)
+            if (shotId && !stage.stage3d!.shots.some((shot) => shot.id === shotId))
+              throw new CapabilityFailure(`E_SHOT_NOT_FOUND: 找不到机位书签「${shotId}」`, undefined, 'E_SHOT_NOT_FOUND')
             const list = project.canvasesRef.current
             const baseSettings = settingsFrom(list.find((c) => c.kind === 'layout') ?? null)
-            const { created, capture } = captureStageCanvasToLayout(stage, list, baseSettings, {
+            const result = captureStageCanvasToLayout(stage, list, baseSettings, {
               shotId,
+              width,
+              height,
               includeCameraHints,
               title,
               extraOccupied: getDeps().extraOccupied?.(),
             })
-            project.setCanvases([...list, created])
-            if (select) project.select(created.id)
-            const summary = {
-              id: created.id,
-              title: created.title,
-              layerCount: created.layers.length,
-              droppedEntityIds: capture.droppedEntityIds,
-              capturedFrom: created.capturedFrom,
-            }
-            if (dedupeKey) {
-              captureIdempotency.set(dedupeKey, { id: created.id, title: created.title, layerCount: created.layers.length })
+            project.setCanvases([...list, result.created])
+            if (select) project.select(result.created.id)
+            const summary = captureSummary(result)
+            if (key) {
+              captureIdempotency.set(key, { fingerprint, summary: structuredClone(summary) })
+              if (captureIdempotency.size > CAPTURE_CACHE_LIMIT) captureIdempotency.delete(captureIdempotency.keys().next().value!)
             }
             return summary
           },

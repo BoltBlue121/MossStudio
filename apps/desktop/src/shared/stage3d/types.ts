@@ -265,6 +265,7 @@ export interface StageCaptureResult {
   capturedFrom: StageCaptureOrigin
   projection: StageProjectionResult
   droppedEntityIds: string[]
+  hiddenEntityIds: string[]
   partialEntityIds: string[]
   cameraHints: string[]
   channels: StageCaptureChannel[]

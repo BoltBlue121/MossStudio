@@ -120,7 +120,7 @@ const initializedAt = (target) => `initialize ${endpointKey(target)}`
 // A copy of MCP_WORKFLOW_INSTRUCTIONS in apps/desktop/src/main/mcp/server.ts (a test checks the copy): the bridge
 // runs on its own, and a client initialized offline never asks for the server's own instructions.
 const workflowInstructions = [
-  'Read resource "mossstudio://skill/active" or call tool "system__guide__read" for the live tool workflow guide. Read mossstudio://skill/promptcraft and mossstudio://skill/layout for official MOSS creative guidance, or mossstudio://skill/full for the complete guide.',
+  'Read resource "mossstudio://skill/active" or call tool "system__guide__read" for the live tool workflow guide. Read mossstudio://skill/promptcraft, mossstudio://skill/layout, mossstudio://skill/stage3d for official MOSS guidance, or mossstudio://skill/full for the complete guide.',
   'Call "studio__board__read_context" or "system__context__get" before editing the board.',
   'For MOSS drawing and editing tasks, use MossStudio workbench tools (studio__cards__create, studio__board__set_prompt, studio__sampling__set_loras, studio__runs__generate) so cards, progress, and outputs appear live on the open canvas; avoid bypassing the canvas with standalone shell scripts, and import any externally post-processed image back with studio__projects__import_image.',
 ].join(' ')

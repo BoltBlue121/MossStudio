@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { MOSS_LAYOUT_DESIGN_SKILL_MD, MOSS_PROMPTCRAFT_SKILL_MD, MOSS_STAGE3D_SKILL_MD } from '@shared/capabilities'
+import { OFFICIAL_SKILL_CATALOG, STAGE_CALL_GUIDE, STAGE_FACING_GUIDE, LAYOUT_CALL_GUIDE } from '@shared/capabilities'
 import type { MossBotSkill, MossBotSkillSource } from '@shared/mossBot'
 import type { MainCapabilityDispatcher } from '../capabilities/dispatcher'
 import { writeFileAtomic } from '../lib/atomicWrite'
@@ -51,9 +51,9 @@ const WORKFLOW_T2I_SKILL_MD = `# 文生图工作流：快抽与空间布局（wo
 1. **路线选择**：
    - **快抽路线（单主体/简单氛围）**：保持最少画布卡片，优先清晰宏观主体 + 光影光学 + 质感词，快速多 seed 对比。
    - **空间布局路线（多主体/海报/精确文字）**：先对齐蓝图与主次关系，使用 \`0..1\` 归一化 BBox 明确前景/中景/背景边界以防串色串脸，确保物体接触地面/支撑面符合重力透视。
-   - **3D 导演舞台路线（低高仰俯角/纵深透视/面对面对峙/多机位复拍）**：用 \`card.create\` (\`op: "stage3d"\`) 搭建无损母版 3D 舞台（记住 \`yaw > 0\` 面向画面右侧、\`yaw < 0\` 面向画面左侧；面对面摆法为左 \`+75°\` 对右 \`-75°\`），通过 \`stage.edit\`（携带 \`expectedRevision\`）调机位与人偶姿态，\`stage.capture\`（携带 \`requestId\`）切出独立可编辑 \`layout\` 卡片。
-2. **文字排版与构图体检**：准确渲染的标题/招牌放在 \`text\` 区域框，纯画面内容放在 \`caption\` 描述；上 GPU 前先跑 \`board.inspect\` (\`op: "lint"\`) 与 \`board.compose\` (\`op: "apply_fix"\`) 自动修好中文气泡数字、窄框、越界与并排对齐（锁定区域自动保护）。
-3. **预检与迭代**：执行 \`studio__board__diagnose\` 确认零报错后生图；若构图跑偏优先改 3D 舞台/BBox 或主描述，若细节出色只微调关键词并锁定 seed。`
+   - **3D 导演舞台路线（纵深透视、对峙、多机位复拍）**：先读取母版版本，再调整站位与姿态，切出独立画面。${STAGE_CALL_GUIDE} ${STAGE_FACING_GUIDE}
+2. **文字排版与构图体检**：标题原文写入 text，样式写入 caption。批量修复只调整安全的几何问题，跳过锁定区域，改字前先确认。${LAYOUT_CALL_GUIDE}
+3. **预检与迭代**：用 board.inspect 的 diagnose 操作确认零报错后生图；若构图跑偏优先改 3D 舞台/BBox 或主描述，若细节出色只微调关键词并锁定 seed。`
 
 const WORKFLOW_I2I_SKILL_MD = `# 图生图与精修工作流（workflow-i2i）
 
@@ -93,27 +93,13 @@ interface BuiltinSkillSpec {
 }
 
 const BUILTIN_SKILLS: readonly BuiltinSkillSpec[] = [
-  {
-    slug: 'moss-promptcraft',
-    name: 'MOSS 提示词工艺',
-    description: '标准描述模式下的宏观到微观提示词写法、可见光学/笔触细节与 LoRA 触发词规范',
+  ...OFFICIAL_SKILL_CATALOG.map(({ slug, title, description, markdown }): BuiltinSkillSpec => ({
+    slug,
+    name: title,
+    description,
     source: 'moss-studio',
-    content: MOSS_PROMPTCRAFT_SKILL_MD,
-  },
-  {
-    slug: 'moss-layout-design',
-    name: 'MOSS 空间构图、区域版式与构图体检',
-    description: '多主体站位、海报排版、漫画气泡、normalized 0..1 区域盒子与构图体检一键修复（含锁定保护）规范',
-    source: 'moss-studio',
-    content: MOSS_LAYOUT_DESIGN_SKILL_MD,
-  },
-  {
-    slug: 'moss-stage3d-director',
-    name: 'MOSS 3D 导演舞台与镜头调度',
-    description: '3D 导演舞台卡片、yaw 朝向与面对面摆法、机位书签、乐观并发与幂等切出 MOSS layout 完整规范',
-    source: 'moss-studio',
-    content: MOSS_STAGE3D_SKILL_MD,
-  },
+    content: markdown,
+  })),
   {
     slug: 'moss-studio-tools',
     name: 'MossStudio 全能力使用手册',

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { ProjectCanvas } from '@shared/types'
 import { createRendererCapabilityHost } from '@renderer/lib/capabilities'
-import { registerStudioCapabilities, type StudioCapabilityDeps } from '@renderer/pages/studio/studioCapabilities'
+import { regionView, registerStudioCapabilities, type StudioCapabilityDeps } from '@renderer/pages/studio/studioCapabilities'
+import { applyStep, createHistory, diffCanvases, record } from '@renderer/pages/studio/history'
+import { mirrorMannequinPose, normalizeMannequin } from '@shared/stage3d'
 
 function makeHost() {
   const state: { canvases: ProjectCanvas[]; selectedId: string | null } = { canvases: [], selectedId: null }
@@ -60,10 +62,155 @@ function makeHost() {
     const res = await host.execute({ id: `c-${Date.now()}`, name, arguments: JSON.stringify(args) }, { mode: 'auto' })
     return { ok: res.ok, parsed: JSON.parse(res.content) as Record<string, unknown> }
   }
-  return { state, callAction, dispose }
+  return { state, callAction, dispose, project: deps.project }
 }
 
 describe('studioCapabilities stage3d handlers (CAS concurrency & idempotent capture)', () => {
+  it('places, mirrors and moves characters without stale source geometry', async ({ onTestFinished }) => {
+    const { state, callAction, dispose } = makeHost()
+    onTestFinished(dispose)
+    await callAction('studio.stage3d.create', {})
+    const edit = 'studio.stage3d.edit_entity'
+    const box = { x: 0.125, y: 0.25, w: 0.25, h: 0.5 }
+    const create = { createKind: 'character', box, anchor: 'screen', posePreset: 'run', mirrorPose: true }
+    for (const patch of [{ box: { ...box, x: 0.8 } }, { box: { ...box, y: 0.6 } }, { posePreset: 'walk' }, { anchor: 'bad' }]) {
+      expect((await callAction(edit, { ...create, ...patch })).ok).toBe(false)
+    }
+    const entityId = (await callAction(edit, create)).parsed.entityId
+    const actor = () => state.canvases[0]!.stage3d!.entities[1]!
+    expect(actor()).toMatchObject({
+      baseBox: [128, 384, 384, 1152],
+      body: { anchor: 'screen' },
+      mannequin: mirrorMannequinPose(normalizeMannequin('run')),
+    })
+    const inspect = (await callAction('studio.stage3d.inspect', {})).parsed
+    expect(inspect.entities).toMatchObject([
+      { body: { anchor: 'world' }, projected: { direction: expect.any(Object) } },
+      { id: entityId, box, baseBox: actor().baseBox, locked: false, text: '', body: { anchor: 'screen' } },
+    ])
+    const source = { bbox: actor().baseBox, z: 1 }
+    actor().body!.source = source
+    expect((await callAction(edit, { entityId, box: { ...box, x: 0.5 }, anchor: 'backdrop', mirrorPose: true })).ok).toBe(true)
+    expect(actor().body?.source).toBeUndefined()
+    expect(actor()).toMatchObject({
+      baseBox: [512, 384, 768, 1152],
+      body: { anchor: 'backdrop' },
+      mannequin: { joints: { l_arm: { raise: -35 } } },
+    })
+    actor().body!.source = source
+    expect((await callAction(edit, { entityId, z: 3, anchor: 'world' })).ok).toBe(true)
+    expect(actor().body?.source).toBeUndefined()
+    expect(actor().body?.z).toBe(3)
+  })
+
+  it('requires a current revision and protects locked holders and props on removal', async ({ onTestFinished }) => {
+    const { state, callAction, dispose } = makeHost()
+    onTestFinished(dispose)
+    await callAction('studio.stage3d.create', {})
+    await callAction('studio.stage3d.edit_entity', { createKind: 'object' })
+    const scene = state.canvases[0]!.stage3d!
+    const holder = scene.entities[0]!,
+      prop = scene.entities[1]!
+    prop.attachment = { holderId: holder.id, joint: 'l_wrist', offset: [0, 0, 0] }
+    const remove = (expectedRevision?: number) => callAction('studio.stage3d.remove_entity', { entityId: holder.id, expectedRevision })
+    expect((await remove()).ok).toBe(false)
+    expect((await remove(1)).parsed.code).toBe('E_STAGE_CONFLICT')
+    for (const entity of [holder, prop]) {
+      entity.locked = true
+      expect((await remove(2)).parsed.error).toContain('锁定')
+      entity.locked = false
+    }
+    expect((await remove(2)).parsed).toMatchObject({ removed: holder.id, revision: 3 })
+    const remaining = state.canvases[0]!.stage3d!.entities
+    expect(remaining).toMatchObject([{ id: prop.id }])
+    expect(remaining[0]!.attachment).toBeUndefined()
+  })
+
+  it('rejects a stale revision after undo and a divergent edit, including redo replay', async ({ onTestFinished }) => {
+    const { state, callAction, dispose } = makeHost()
+    onTestFinished(dispose)
+    await callAction('studio.stage3d.create', {})
+    const before = state.canvases
+    const camera = (expectedRevision: number, orbit: number) => callAction('studio.stage3d.set_camera', { expectedRevision, orbit })
+    expect((await camera(1, 20)).parsed.revision).toBe(2)
+    const history = createHistory()
+    record(history, diffCanvases(before, state.canvases), { token: 'camera', selected: state.selectedId })
+    for (const direction of ['undo', 'redo', 'undo'] as const) {
+      state.canvases = applyStep(state.canvases, history.undo[0]!, direction).canvases
+      expect(state.canvases[0]!.stage3d!.camera.orbit).toBe(direction === 'undo' ? 0 : 20)
+    }
+    expect((await camera(1, -30)).parsed.revision).toBe(3)
+    expect((await camera(2, 40)).parsed.code).toBe('E_STAGE_CONFLICT')
+    expect(state.canvases[0]!.stage3d!.camera.orbit).toBe(-30)
+  })
+
+  it('replays full capture data before CAS, separates clipping from hiding and scopes keys by session', async ({ onTestFinished }) => {
+    const { state, callAction, dispose, project } = makeHost()
+    onTestFinished(dispose)
+    const canvasId = (await callAction('studio.stage3d.create', {})).parsed.id
+    const entities = state.canvases[0]!.stage3d!.entities
+    const hero = entities[0]!
+    hero.visible = false
+    entities.push(
+      { ...hero, id: 'partial', visible: true, body: { anchor: 'screen' }, baseBox: [-50, 10, 100, 100] },
+      { ...hero, id: 'out', visible: true, body: { anchor: 'screen' }, baseBox: [-50, 10, -20, 100] },
+    )
+    const capture = (args: Record<string, unknown>) => callAction('studio.stage3d.capture', args)
+    expect((await capture({ shotId: 'missing' })).parsed.code).toBe('E_SHOT_NOT_FOUND')
+    expect((await capture({ expectedRevision: 2 })).parsed.code).toBe('E_STAGE_CONFLICT')
+    const args = { requestId: 'same', expectedRevision: 1, width: 512, height: 768 }
+    const first = await capture(args)
+    expect(first.parsed).toMatchObject({
+      droppedEntityIds: ['out'],
+      hiddenEntityIds: [hero.id],
+      partialEntityIds: ['partial'],
+      layerCount: 1,
+      capturedFrom: { stageRevision: 1 },
+    })
+    expect(state.canvases[1]).toMatchObject({ width: 512, height: 768 })
+    expect((await capture(args)).parsed).toEqual({ ...first.parsed, deduplicated: true })
+    await callAction('studio.stage3d.set_camera', { canvasId, orbit: 35 })
+    expect((await capture({ ...args, canvasId, includeCameraHints: true })).parsed).toMatchObject({
+      id: first.parsed.id,
+      capturedFrom: first.parsed.capturedFrom,
+      deduplicated: true,
+    })
+    for (const patch of [{ title: 'other' }, { shotId: 'missing' }, { includeCameraHints: false }, { width: 768 }, { height: 512 }]) {
+      expect((await capture({ ...args, canvasId, ...patch })).parsed.code).toBe('E_IDEMPOTENCY_CONFLICT')
+    }
+    expect(state.canvases).toHaveLength(2)
+    project.sessionKey = 2
+    expect((await capture({ ...args, canvasId })).parsed.code).toBe('E_STAGE_CONFLICT')
+    expect((await capture({ ...args, canvasId, expectedRevision: 2 })).parsed.id).not.toBe(first.parsed.id)
+  })
+
+  it('copies independent stages and capture provenance, exposing stable region IDs and locks', async ({ onTestFinished }) => {
+    const { state, callAction, dispose } = makeHost()
+    onTestFinished(dispose)
+    await callAction('studio.stage3d.create', {})
+    expect((await callAction('studio.cards.duplicate', {})).ok).toBe(true)
+    const [original, copy] = state.canvases
+    expect(copy!.kind).toBe('stage3d')
+    expect(copy!.stage3d).toEqual(original!.stage3d)
+    expect(copy!.stage3d!.entities[0]).not.toBe(original!.stage3d!.entities[0])
+    await callAction('studio.stage3d.capture', {})
+    await callAction('studio.cards.duplicate', {})
+    const layout = state.canvases[2]!,
+      duplicate = state.canvases[3]!
+    expect(duplicate.capturedFrom).toMatchObject({ stageId: copy!.id, stageRevision: 1 })
+    expect(duplicate.capturedFrom).toEqual(layout.capturedFrom)
+    expect(duplicate.capturedFrom).not.toBe(layout.capturedFrom)
+    const layer = duplicate.layers[0]!
+    expect(layer.id).not.toBe(layout.layers[0]!.id)
+    expect(regionView({ ...layer, locked: true, visible: false }, 0)).toMatchObject({
+      id: layer.id,
+      kind: 'character',
+      visible: false,
+      locked: true,
+      bbox: layer.bbox,
+    })
+  })
+
   it('respects locks and screen-space text boxes through the capability host', async () => {
     const { state, callAction, dispose } = makeHost()
     try {

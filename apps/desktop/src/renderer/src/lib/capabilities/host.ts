@@ -46,6 +46,7 @@ export class CapabilityFailure extends Error {
   constructor(
     message: string,
     readonly fix?: { tool: string; args?: Record<string, unknown> },
+    readonly code?: string,
   ) {
     super(message)
   }
@@ -92,8 +93,8 @@ function ok(data: unknown, extra?: Record<string, unknown>): AiToolResult {
   return { ok: true, content: JSON.stringify(body) }
 }
 
-function fail(error: string, fix?: { tool: string; args?: Record<string, unknown> }): AiToolResult {
-  return { ok: false, content: JSON.stringify(fix ? { error, fix } : { error }) }
+function fail(error: string, fix?: CapabilityFailure['fix'], code?: string): AiToolResult {
+  return { ok: false, content: JSON.stringify({ error, fix, code }) }
 }
 
 export function isMutatingAction(descriptor: ActionDescriptor): boolean {
@@ -182,7 +183,7 @@ export function createRendererCapabilityHost(registry: CapabilityRegistry = BUIL
       if (!mutating) return ok(data)
       return ok(data, { summary, problems: problemsOf(args, entry.options.readProblems) })
     } catch (error) {
-      if (error instanceof CapabilityFailure) return fail(error.message, error.fix)
+      if (error instanceof CapabilityFailure) return fail(error.message, error.fix, error.code)
       return fail(error instanceof Error ? error.message : String(error))
     }
   }

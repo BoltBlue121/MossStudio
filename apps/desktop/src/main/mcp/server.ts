@@ -10,12 +10,10 @@ import {
   sha256Text,
   toMcpToolCallResult,
   UNIFIED_TOOL_CATALOG,
-  MOSS_PROMPTCRAFT_SKILL_MD,
-  MOSS_LAYOUT_DESIGN_SKILL_MD,
-  MOSS_STAGE3D_SKILL_MD,
+  OFFICIAL_SKILL_CATALOG,
+  OFFICIAL_SKILL_NAMES,
   type ActionDescriptor,
   type CapabilityId,
-  type GuideTopic,
   type ToolProfileId,
 } from '@shared/capabilities'
 import type { Settings } from '@shared/types'
@@ -79,18 +77,22 @@ export const MCP_EXCLUDED_PACKS: readonly CapabilityId[] = ['studio.ask']
 
 export const MCP_RESOURCE_URIS = {
   activeSkill: 'mossstudio://skill/active',
-  promptcraft: 'mossstudio://skill/promptcraft',
-  layout: 'mossstudio://skill/layout',
-  stage3d: 'mossstudio://skill/stage3d',
+  ...(Object.fromEntries(OFFICIAL_SKILL_CATALOG.map(({ topic, uri }) => [topic, uri])) as Record<
+    (typeof OFFICIAL_SKILL_CATALOG)[number]['topic'],
+    string
+  >),
   full: 'mossstudio://skill/full',
   workbenchContext: 'mossstudio://context/workbench',
   recentAudit: 'mossstudio://audit/recent',
   memoryGlobalDigest: 'mossstudio://memory/global/digest',
 } as const
 
+const creativeGuides = `Read ${OFFICIAL_SKILL_CATALOG.map((skill) => skill.uri).join(', ')} for official MOSS guidance, or ${MCP_RESOURCE_URIS.full} for the complete guide.`
+const creativeDescription = `Official MOSS skills: ${OFFICIAL_SKILL_NAMES}.`
+
 /** The workflow part of `initialize`'s instructions; the stdio bridge sends a copy when it answers `initialize` offline. */
 export const MCP_WORKFLOW_INSTRUCTIONS = [
-  `Read resource "${MCP_RESOURCE_URIS.activeSkill}" or call tool "${toMcpToolName('system.guide.read')}" for the live tool workflow guide. Read mossstudio://skill/promptcraft, mossstudio://skill/layout, and mossstudio://skill/stage3d for official MOSS creative & 3D director stage guidance, or mossstudio://skill/full for the complete guide.`,
+  `Read resource "${MCP_RESOURCE_URIS.activeSkill}" or call tool "${toMcpToolName('system.guide.read')}" for the live tool workflow guide. ${creativeGuides}`,
   `Call "${toMcpToolName('studio.board.read_context')}" or "${toMcpToolName('system.context.get')}" before editing the board.`,
   `For MOSS drawing and editing tasks, use MossStudio workbench tools (${toMcpToolName('studio.cards.create')}, ${toMcpToolName('studio.board.set_prompt')}, ${toMcpToolName('studio.sampling.set_loras')}, ${toMcpToolName('studio.runs.generate')}) so cards, progress, and outputs appear live on the open canvas; avoid bypassing the canvas with standalone shell scripts, and import any externally post-processed image back with ${toMcpToolName('studio.projects.import_image')}.`,
 ].join(' ')
@@ -437,7 +439,7 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
       return 'Check bot__agent__status first. Delegate with bot__agent__run, poll status, or stop with bot__agent__cancel. Never edit the board directly.'
     const mcpNote = [
       '> **MCP Tool Naming**: In `tools/list`, dots `.` in canonical ids are encoded as `__` (e.g. `studio.board.diagnose` → `studio__board__diagnose`). Legacy aliases like `studio_read_context` map to `studio__board__read_context`, `studio_add_layer` → `studio__regions__add`, `studio_add_text_layer` → `studio__regions__add_text`, `studio_set_prompt` → `studio__board__set_prompt`, `studio_set_sampler` → `studio__sampling__set`, `studio_generate` → `studio__runs__generate`.',
-      '> **Creative guides**: Read mossstudio://skill/promptcraft for official prompt enhancement, mossstudio://skill/layout for layout design & linting, mossstudio://skill/stage3d for 3D director stage blocking, or mossstudio://skill/full for all guides plus this tools workflow.',
+      `> **Creative guides**: ${creativeGuides}`,
       `> **Active Profile**: \`${profile}\` (${projected.actions.length} tools exposed).`,
       '',
     ].join('\n')
@@ -759,8 +761,8 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
 
       if (canonicalOrAlias === 'system.guide.read' && args.profile === undefined) {
         const projected = activeProjected()
-        const topic: GuideTopic =
-          args.topic === 'tools' || args.topic === 'promptcraft' || args.topic === 'layout' || args.topic === 'stage3d' ? args.topic : 'all'
+        const topic =
+          args.topic === 'tools' ? 'tools' : (OFFICIAL_SKILL_CATALOG.find((skill) => skill.topic === args.topic)?.topic ?? 'all')
         const markdown = composeOfficialGuide(mcpSkillMarkdown(), topic)
         // Record audit through dispatcher, then return the MCP-annotated markdown matching mossstudio://skill/*.
         const audited = await dispatcher.execute({
@@ -817,9 +819,7 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
 
     if (method === 'resources/list') {
       const baseResources: Array<{ uri: string; name: string; description?: string; mimeType: string }> = [
-        { uri: MCP_RESOURCE_URIS.promptcraft, name: 'MOSS Official Promptcraft Skill', mimeType: 'text/markdown' },
-        { uri: MCP_RESOURCE_URIS.layout, name: 'MOSS Official Layout Design Skill', mimeType: 'text/markdown' },
-        { uri: MCP_RESOURCE_URIS.stage3d, name: 'MOSS 3D Director Stage Skill', mimeType: 'text/markdown' },
+        ...OFFICIAL_SKILL_CATALOG.map(({ uri, title, description }) => ({ uri, name: title, description, mimeType: 'text/markdown' })),
         { uri: MCP_RESOURCE_URIS.full, name: 'MossStudio Full Drawing Skill', mimeType: 'text/markdown' },
         {
           uri: MCP_RESOURCE_URIS.activeSkill,
@@ -899,15 +899,9 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
         }
       }
       const creative =
-        uri === MCP_RESOURCE_URIS.promptcraft
-          ? MOSS_PROMPTCRAFT_SKILL_MD
-          : uri === MCP_RESOURCE_URIS.layout
-            ? MOSS_LAYOUT_DESIGN_SKILL_MD
-            : uri === MCP_RESOURCE_URIS.stage3d
-              ? MOSS_STAGE3D_SKILL_MD
-              : uri === MCP_RESOURCE_URIS.full
-                ? composeOfficialGuide(mcpSkillMarkdown(view()))
-                : undefined
+        uri === MCP_RESOURCE_URIS.full
+          ? composeOfficialGuide(mcpSkillMarkdown(view()))
+          : OFFICIAL_SKILL_CATALOG.find((skill) => skill.uri === uri)?.markdown
       if (creative !== undefined)
         return { status: 200, body: rpcOk(id, { contents: [{ uri, mimeType: 'text/markdown', text: creative }] }) }
       if (uri === MCP_RESOURCE_URIS.activeSkill) {
@@ -972,7 +966,7 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
         {
           name: 'mossstudio-prompt-enhancer',
           title: 'MOSS Official Prompt Enhancer',
-          description: 'Official promptcraft and layout design guidance adapted for MossStudio.',
+          description: creativeDescription,
           arguments: [],
         },
         {
@@ -1026,15 +1020,13 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
       }
       const projected = view()
       const promptText =
-        promptName === 'mossstudio-prompt-enhancer'
-          ? [MOSS_PROMPTCRAFT_SKILL_MD, MOSS_LAYOUT_DESIGN_SKILL_MD, MOSS_STAGE3D_SKILL_MD].join('\n\n')
-          : composeOfficialGuide(mcpSkillMarkdown(projected), 'all')
+        promptName === 'mossstudio-prompt-enhancer' ? composeOfficialGuide('') : composeOfficialGuide(mcpSkillMarkdown(projected), 'all')
       return {
         status: 200,
         body: rpcOk(id, {
           description:
             promptName === 'mossstudio-prompt-enhancer'
-              ? 'MOSS official promptcraft and layout design skill'
+              ? creativeDescription
               : `MossStudio dynamic skill (${profile}, ${projected.actions.length} tools)`,
           messages: [
             {

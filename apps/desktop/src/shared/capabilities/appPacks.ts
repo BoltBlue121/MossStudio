@@ -2,7 +2,7 @@ import { imageEditArgs } from '../schemas'
 import { z } from 'zod'
 import { mangaSeriesSaveSchema } from '../manga/model'
 import { TRAINING_KINDS, TRAINING_LENGTHS, trainingRecipeSchema } from '../training'
-import { MOSS_LAYOUT_DESIGN_SKILL_MD, MOSS_PROMPTCRAFT_SKILL_MD } from './officialSkills'
+import { GUIDE_TOPICS, OFFICIAL_SKILL_CATALOG, OFFICIAL_SKILL_NAMES } from './officialSkills'
 import { CAPABILITY_PROTOCOL_VERSION, type BuiltinCapabilityPack } from './protocol'
 
 /**
@@ -326,9 +326,9 @@ export const APP_ACTION_SCHEMAS = {
   }),
   'system.guide.read': z.strictObject({
     topic: z
-      .enum(['all', 'tools', 'promptcraft', 'layout', 'stage3d'])
+      .enum(GUIDE_TOPICS)
       .optional()
-      .describe('Which guide to read: tools, promptcraft, layout, stage3d, or all (default).'),
+      .describe(`Which guide to read: ${GUIDE_TOPICS.join(', ')} (default all).`),
     profile: z
       .enum(['bot-only', 'compact', 'moss-standard', 'moss-layout', 'atomic', 'full', 'proposal-only', 'custom'])
       .optional()
@@ -1521,8 +1521,7 @@ export const APP_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
       {
         id: 'system.guide.read',
         title: '读取操作与提示词指南（Skill）',
-        description:
-          'Return the dynamically synthesized Workbench Tool Skill together with the official MOSS-Image Promptcraft and Layout Design Skills.',
+        description: `Read the live Workbench Tool Skill and official MOSS guides: ${OFFICIAL_SKILL_NAMES}.`,
         inputSchema: APP_ACTION_SCHEMAS['system.guide.read'],
         target: 'main',
         scope: 'application',
@@ -1588,40 +1587,22 @@ export const APP_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
       },
     ],
   },
-  {
+  ...OFFICIAL_SKILL_CATALOG.map(({ packId, packTitle, markdown }, index): BuiltinCapabilityPack => ({
     protocolVersion: CAPABILITY_PROTOCOL_VERSION,
-    id: 'skill.moss.standard',
-    title: '描述写法指南',
+    id: packId,
+    title: packTitle,
     version: '1.0.0',
     requiresPacks: [],
     actions: [],
     contexts: [],
     skills: [
       {
-        id: 'skill.moss.standard.guide',
+        id: `${packId}.guide`,
         requiresActions: [],
-        order: 90,
+        order: 90 + index * 5,
         audience: ['tools', 'resources'],
-        markdown: MOSS_PROMPTCRAFT_SKILL_MD,
+        markdown,
       },
     ],
-  },
-  {
-    protocolVersion: CAPABILITY_PROTOCOL_VERSION,
-    id: 'skill.moss.layout',
-    title: '分区构图指南',
-    version: '1.0.0',
-    requiresPacks: [],
-    actions: [],
-    contexts: [],
-    skills: [
-      {
-        id: 'skill.moss.layout.guide',
-        requiresActions: [],
-        order: 95,
-        audience: ['tools', 'resources'],
-        markdown: MOSS_LAYOUT_DESIGN_SKILL_MD,
-      },
-    ],
-  },
+  })),
 ]

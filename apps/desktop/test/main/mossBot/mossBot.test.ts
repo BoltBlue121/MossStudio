@@ -604,12 +604,14 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
       expect.arrayContaining([
         'moss-promptcraft',
         'moss-layout-design',
+        'moss-stage3d-director',
         'moss-studio-tools',
         'moss-bot-board-craft',
         'moss-bot-review-loop',
       ]),
     )
     expect(readMossBotSkill('moss-promptcraft', dispatcher)?.content).toContain('Macro -> Micro')
+    expect(readMossBotSkill('moss-stage3d-director', dispatcher)?.content).toContain('remove_entity')
     expect(buildSkillDirectoryPrompt(dispatcher)).toContain('moss-promptcraft')
 
     // Toggling off hides a built-in skill from directory and blocks tool reads.

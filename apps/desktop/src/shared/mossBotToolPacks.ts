@@ -1,4 +1,5 @@
 import type { CapabilityId } from './capabilities'
+import { OFFICIAL_SKILL_CATALOG, OFFICIAL_SKILL_NAMES } from './capabilities/officialSkills'
 
 /** Functional domains for Moss Bot's host toolset (ADR-0018 Dual-Track Project Tier). */
 export type MossBotToolPackId = 'core' | 'studio' | 'manga' | 'compute' | 'review'
@@ -19,13 +20,13 @@ export const TOOL_PACK_DEFINITIONS: readonly MossBotToolPackDefinition[] = [
   {
     id: 'core',
     label: '通用基础',
-    description: '便利贴画板、记忆、技能、书签、项目与画板只读能力',
+    description: `便利贴、记忆、官方指南（${OFFICIAL_SKILL_NAMES}）、自定义技能、书签、项目与画板只读能力`,
     alwaysOn: true,
   },
   {
     id: 'studio',
     label: '创作画图',
-    description: '画面卡片、区域版式、采样、连线、生图运行、作品库与外接重绘',
+    description: '画面卡片、3D 导演舞台、Layout 区域构图体检与自动修复、采样、连线、生图、作品库与外接重绘',
   },
   {
     id: 'manga',
@@ -76,8 +77,7 @@ export const EXCLUDED_CAPABILITY_PACKS: readonly CapabilityId[] = ['studio.ask',
 export const CAPABILITY_PACK_TO_TOOL_PACK: Readonly<Record<string, MossBotToolPackId>> = {
   'studio.board.read': 'core',
   'studio.projects': 'core',
-  'skill.moss.standard': 'core',
-  'skill.moss.layout': 'core',
+  ...Object.fromEntries(OFFICIAL_SKILL_CATALOG.map((skill) => [skill.packId, 'core'] as const)),
   'system.runtime': 'core',
   'system.feedback': 'core',
   'studio.board.cards': 'studio',

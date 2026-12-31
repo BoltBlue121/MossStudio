@@ -108,6 +108,32 @@ const NATIVE_TOOL_PROPERTIES: Readonly<Record<string, Record<string, unknown>>> 
   },
 }
 
+// The flat wire schema must accept every leaf. Dispatch still validates the chosen op's exact contract.
+function unionProperty(schemas: unknown[]): unknown {
+  const unique = [...new Map(schemas.map((schema) => [JSON.stringify(schema), schema])).values()]
+  if (unique.length === 1) return unique[0]
+  const ranges = unique as Record<string, unknown>[]
+  if (
+    ranges.every(
+      (s) =>
+        s &&
+        (s.type === 'integer' || s.type === 'number') &&
+        s.type === ranges[0]!.type &&
+        Object.keys(s).every((key) => ['type', 'minimum', 'maximum', 'description'].includes(key)),
+    )
+  ) {
+    const min = Math.min(...ranges.map((s) => Number(s.minimum ?? -Infinity)))
+    const max = Math.max(...ranges.map((s) => Number(s.maximum ?? Infinity)))
+    return {
+      type: ranges[0]!.type,
+      ...(Number.isFinite(min) ? { minimum: min } : {}),
+      ...(Number.isFinite(max) ? { maximum: max } : {}),
+      description: [...new Set(ranges.map((s) => s.description).filter(Boolean))].join(' '),
+    }
+  }
+  return { anyOf: unique }
+}
+
 /**
  * Synthesize an accurate input schema from authorized leaf registry contracts
  * (merging real leaf properties + explicit routing enum for multi-op tools,
@@ -135,6 +161,12 @@ export function buildToolInputSchema(spec: UnifiedToolSpec, dispatcher: MainCapa
   }
 
   let hasNativeLeaf = false
+  const fields = new Map<string, unknown[]>()
+  function collect(properties: Record<string, unknown>) {
+    for (const [key, schema] of Object.entries(properties)) {
+      if (key !== spec.routingParam) fields.set(key, [...(fields.get(key) ?? []), schema])
+    }
+  }
   for (const operation of spec.operations) {
     const registered = dispatcher.registry.getAction(operation.originalId)
     if (!registered) {
@@ -142,23 +174,11 @@ export function buildToolInputSchema(spec: UnifiedToolSpec, dispatcher: MainCapa
       continue
     }
     const leafInput = registered.descriptor.input as unknown as { properties?: Record<string, unknown> }
-    for (const [key, propSchema] of Object.entries(leafInput.properties ?? {})) {
-      if (key === spec.routingParam) continue
-      if (!(key in mergedProperties)) {
-        mergedProperties[key] = propSchema
-      }
-    }
+    collect(leafInput.properties ?? {})
   }
 
-  const nativeHints = NATIVE_TOOL_PROPERTIES[spec.id]
-  if (nativeHints) {
-    for (const [key, propSchema] of Object.entries(nativeHints)) {
-      if (key === spec.routingParam) continue
-      if (!(key in mergedProperties)) {
-        mergedProperties[key] = propSchema
-      }
-    }
-  }
+  collect(NATIVE_TOOL_PROPERTIES[spec.id] ?? {})
+  for (const [key, schemas] of fields) mergedProperties[key] = unionProperty(schemas)
 
   return {
     type: 'object',

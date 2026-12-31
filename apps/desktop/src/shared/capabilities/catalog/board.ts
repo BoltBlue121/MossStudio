@@ -141,7 +141,7 @@ export const BOARD_AND_REVIEW_TOOLS: readonly UnifiedToolSpec[] = [
     domain: 'board',
     group: '画板与创作、审片',
     title: '新建画板卡片',
-    description: 'Create a blank canvas card, duplicate an existing canvas, or create a style or upscale card.',
+    description: 'Create a layout, 3D stage, style or upscale card. Duplicate a layout, result or independent 3D stage.',
     lazyCore: false,
     operations: [
       defineOperation({
@@ -157,7 +157,7 @@ export const BOARD_AND_REVIEW_TOOLS: readonly UnifiedToolSpec[] = [
       defineOperation({
         op: 'duplicate',
         originalId: 'studio.cards.duplicate',
-        title: '复制为新画面',
+        title: '复制画面或 3D 场景',
         effects: ['write'],
         policyFloor: 'auto',
         target: 'renderer',
@@ -223,7 +223,7 @@ export const BOARD_AND_REVIEW_TOOLS: readonly UnifiedToolSpec[] = [
     group: '画板与创作、审片',
     title: '调整 3D 导演舞台',
     description:
-      'Update camera angles/presets, edit or add 3D characters/objects/poses, or save camera shot bookmarks (supports expectedRevision CAS).',
+      'Adjust camera, place entities by box and anchor, pose or mirror characters, remove unlocked entities with approval, or save shots. Use expectedRevision for CAS.',
     lazyCore: false,
     operations: [
       defineOperation({
@@ -242,6 +242,17 @@ export const BOARD_AND_REVIEW_TOOLS: readonly UnifiedToolSpec[] = [
         title: '编辑 3D 舞台实体',
         effects: ['write'],
         policyFloor: 'auto',
+        target: 'renderer',
+        scope: 'project',
+        packId: 'studio.board.cards',
+      }),
+      defineOperation({
+        op: 'remove_entity',
+        originalId: 'studio.stage3d.remove_entity',
+        title: '删除 3D 舞台实体',
+        effects: ['delete'],
+        policyFloor: 'approval',
+        destructive: true,
         target: 'renderer',
         scope: 'project',
         packId: 'studio.board.cards',

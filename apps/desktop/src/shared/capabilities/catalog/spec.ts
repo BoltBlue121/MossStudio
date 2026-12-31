@@ -1,4 +1,5 @@
 import type { ActionEffect, ActionScope, ActionTarget, PolicyGate } from '../protocol'
+import { OFFICIAL_SKILL_NAMES } from '../officialSkills'
 import { toWireName } from '../wire'
 
 /**
@@ -55,7 +56,12 @@ export interface ToolDomainDescriptor {
 }
 
 export const TOOL_DOMAIN_DEFINITIONS: readonly ToolDomainDescriptor[] = [
-  { id: 'board', group: '画板与创作', label: '画板创作', description: '读取画板、卡片、区域、采样、连线、生图与外接重绘' },
+  {
+    id: 'board',
+    group: '画板与创作',
+    label: '画板创作',
+    description: '画板卡片、3D 导演舞台、Layout 区域构图体检与自动修复、采样、连线、生图与外接重绘',
+  },
   { id: 'review', group: '画板与创作', label: '审片与拆区域', description: 'GBC 看图拆区域与出图审片结论' },
   { id: 'workspace', group: '工作台', label: '便利贴与书签', description: '无限便利贴画板、自定义模板与顶端书签' },
   { id: 'project', group: '项目与资产', label: '项目管理', description: '创建、打开、保存、重命名、导入图片与删除项目' },
@@ -67,7 +73,12 @@ export const TOOL_DOMAIN_DEFINITIONS: readonly ToolDomainDescriptor[] = [
     description: 'L2 项目隔离记忆、L3 全局画像/主题与 L4 经验教训',
     sensitive: true,
   },
-  { id: 'skills', group: '分层记忆与技能', label: '指南与技能', description: '官方 MOSS 指南、自定义技能与从记忆提炼草稿' },
+  {
+    id: 'skills',
+    group: '分层记忆与技能',
+    label: '指南与技能',
+    description: `MOSS 官方指南（${OFFICIAL_SKILL_NAMES}）、自定义技能与从记忆提炼草稿`,
+  },
   { id: 'models', group: '算力与模型', label: '模型库', description: '查询模型目录、已装模型、安装与下载队列控制' },
   { id: 'compute', group: '算力与模型', label: '算力与远端主机', description: '引擎/显卡状态、SSH/Worker 主机与远端部署', sensitive: true },
   { id: 'manga', group: '漫画与训练', label: '漫画连载', description: '漫画系列读写与删除', requiresDomains: ['board'] },

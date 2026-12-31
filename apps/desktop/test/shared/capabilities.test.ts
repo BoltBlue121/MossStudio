@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
+import { CAMERA_LIMITS, CAMERA_PRESETS, POSE_PRESETS } from '@shared/stage3d'
 import {
   ALL_LEGACY_NATIVE_BOT_TOOLS,
   ALL_CAPABILITY_PACKS,
@@ -9,6 +10,7 @@ import {
   MOSS_LAYOUT_DESIGN_SKILL_MD,
   MOSS_PROMPTCRAFT_SKILL_MD,
   MOSS_STAGE3D_SKILL_MD,
+  OFFICIAL_SKILL_CATALOG,
   STUDIO_ACTION_SCHEMAS,
   STUDIO_CAPABILITY_PACKS,
   TOOL_DOMAIN_DEFINITIONS,
@@ -133,7 +135,7 @@ describe('shared/capabilities protocol and registry', () => {
     expect(BUILTIN_CAPABILITY_REGISTRY.summarizeAction(id, { fixId: 'one' })).toContain('修复构图项 one')
   })
 
-  it('registers all 20 MossStudio packs with closed top-level JSON Schemas and zero duplicate ids or aliases', () => {
+  it('registers all 21 MossStudio packs with closed top-level JSON Schemas and zero duplicate ids or aliases', () => {
     const allFlags = {
       gbcEnabled: true,
       trainingEnabled: true,
@@ -144,7 +146,10 @@ describe('shared/capabilities protocol and registry', () => {
     }
     const actions = BUILTIN_CAPABILITY_REGISTRY.listActions({ enabledFlags: allFlags })
     expect(STUDIO_CAPABILITY_PACKS.length).toBe(7)
-    expect(ALL_CAPABILITY_PACKS.length).toBe(20)
+    expect(ALL_CAPABILITY_PACKS.length).toBe(21)
+    expect(ALL_CAPABILITY_PACKS.filter((p) => p.id.startsWith('skill.')).map((p) => p.id)).toEqual(
+      OFFICIAL_SKILL_CATALOG.map((skill) => skill.packId),
+    )
     expect(actions.length).toBe(Object.keys(STUDIO_ACTION_SCHEMAS).length + Object.keys(APP_ACTION_SCHEMAS).length)
 
     for (const action of actions) {
@@ -354,7 +359,7 @@ describe('shared/capabilities protocol and registry', () => {
   })
 
   it('keeps the two guide packs out of every Skill until the person picks them', () => {
-    const guidePacks = new Set(['skill.moss.standard', 'skill.moss.layout'])
+    const guidePacks = new Set<string>(OFFICIAL_SKILL_CATALOG.map((skill) => skill.packId))
     const withGuides = createBuiltinCapabilityRegistry()
     const withoutGuides = createCapabilityRegistry(ALL_CAPABILITY_PACKS.filter((pack) => !guidePacks.has(pack.id)))
     const enabledFlags = { gbcEnabled: true, trainingEnabled: true, remoteHostsEnabled: true }
@@ -373,9 +378,36 @@ describe('shared/capabilities protocol and registry', () => {
     expect(picked.skill.fragmentIds).not.toContain('skill.moss.standard.guide')
   })
 
+  it('publishes every stage preset and exactly the supported camera limits', () => {
+    const camera = STUDIO_ACTION_SCHEMAS['studio.stage3d.set_camera']
+    const edit = STUDIO_ACTION_SCHEMAS['studio.stage3d.edit_entity']
+    expect(camera.shape.preset.unwrap().options).toEqual(CAMERA_PRESETS.map((item) => item.id))
+    expect(edit.shape.posePreset.unwrap().options).toEqual(POSE_PRESETS.map((item) => item.id))
+    expect(camera.safeParse({ preset: 'three_quarter_left' }).success).toBe(false)
+    expect(edit.safeParse({ posePreset: 'action_reach' }).success).toBe(false)
+    for (const [key, [min, max]] of Object.entries(CAMERA_LIMITS)) {
+      for (const value of [min, max]) expect(camera.safeParse({ [key]: value }).success).toBe(true)
+      for (const value of [min - 0.01, max + 0.01]) expect(camera.safeParse({ [key]: value }).success).toBe(false)
+    }
+  })
+
+  it('keeps the official guide topics, resources, opt-in packs and direct examples in sync', () => {
+    expect(OFFICIAL_SKILL_CATALOG.map((s) => s.topic)).toEqual(['promptcraft', 'layout', 'stage3d'])
+    for (const skill of OFFICIAL_SKILL_CATALOG) {
+      expect(skill.uri).toBe(`mossstudio://skill/${skill.topic}`)
+      expect(APP_ACTION_SCHEMAS['system.guide.read'].parse({ topic: skill.topic })).toEqual({ topic: skill.topic })
+      expect(composeOfficialGuide('', skill.topic)).toBe(skill.markdown)
+      const projected = projectCapabilities(BUILTIN_CAPABILITY_REGISTRY, { profile: 'custom', enabledPacks: [skill.packId] })
+      expect(projected.skill.markdown).toContain(skill.markdown)
+      expect(composeOfficialGuide(projected.skill.markdown).split(skill.markdown)).toHaveLength(2)
+    }
+    expect(MOSS_STAGE3D_SKILL_MD).toContain('stage__inspect({ canvasId })')
+    expect(MOSS_STAGE3D_SKILL_MD).toContain('stage__capture({ canvasId, requestId })')
+  })
+
   it('names only arguments the actions really take where a guide spells out a call', () => {
     const checked: string[] = []
-    for (const guide of [MOSS_PROMPTCRAFT_SKILL_MD, MOSS_LAYOUT_DESIGN_SKILL_MD, MOSS_STAGE3D_SKILL_MD]) {
+    for (const { markdown: guide } of OFFICIAL_SKILL_CATALOG) {
       // An Agent must read plain Markdown code spans, not the escapes of the source.
       expect(guide).not.toContain('\\`')
       // A call is written as `action.id` (`arg`, `arg: value`, …).
@@ -398,6 +430,9 @@ describe('shared/capabilities protocol and registry', () => {
         'studio.board.lint canvasId',
         'studio.board.apply_fix fixAll',
         'studio.stage3d.edit_entity yaw',
+        'studio.stage3d.edit_entity box',
+        'studio.stage3d.edit_entity anchor',
+        'studio.stage3d.remove_entity expectedRevision',
         'studio.stage3d.capture requestId',
       ]),
     )

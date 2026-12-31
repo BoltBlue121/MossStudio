@@ -33,11 +33,20 @@ Write prompts in macro-to-micro order:
 3. In Standard Caption mode, write the prompt via \`studio.board.set_prompt\` without adding regions. If the Canvas already has regions, ask the person before removing any of them.
 4. Verify readiness via \`studio.board.diagnose\`, then start generation with \`studio.runs.generate\` when requested by the user.`
 
+export const STAGE_CALL_GUIDE = `Direct single-op calls take no op: \`stage__inspect({ canvasId })\`, \`stage__capture({ canvasId, requestId })\`. Direct multi-op calls include op: \`card__create({ op: "stage3d" })\`, \`stage__edit({ op: "entity", canvasId, expectedRevision, entityId, box, anchor })\`. Gateway: \`tools__read({ tool: "stage.inspect", op: "scene", args: { canvasId } })\`, \`tools__apply({ tool: "stage.capture", op: "layout", args: { canvasId, requestId } })\`. Legacy leaf IDs such as \`studio.stage3d.inspect\` take only leaf arguments. Use the names exposed by the current client.`
+
+export const STAGE_FACING_GUIDE =
+  'Only with the default front camera and neutral body/head pose does positive yaw face viewer right and negative yaw face left. For angled cameras or lookback, check stage.inspect projected.direction (b.x minus a.x); a missing or near-zero projection is inconclusive.'
+
+export const LAYOUT_CALL_GUIDE = `Direct: \`card__edit\` (op=set_prompt), \`region__edit\` (op=add/add_text/update), \`board__inspect\` (op=lint/diagnose), \`board__compose\` (op=apply_fix). Gateway: \`tools__read({ tool: "board.inspect", op: "lint", args: { canvasId } })\` or \`tools__apply({ tool: "board.compose", op: "apply_fix", args: { canvasId, fixAll: true } })\`. Dotted studio.* names below are legacy leaf IDs.`
+
 export const MOSS_LAYOUT_DESIGN_SKILL_MD = `# MOSS Layout Design Skill (Spatial Region Mode)
 
 Adapted from https://github.com/OpenMOSS/MOSS-Image/blob/main/skills/moss-image-prompt-enhancer/references/layout.md (Apache License 2.0) with MossStudio spatial-composition rules.
 
 ## 1. When and How Layout Mode Works in MossStudio
+${LAYOUT_CALL_GUIDE}
+- For 3D blocking before layout: ${STAGE_CALL_GUIDE} ${STAGE_FACING_GUIDE}
 - Use Layout mode whenever spatial control matters: multi-character staging, posters, typography/signage, comics/multi-panel pages, asymmetric compositions, or exact object-to-character relationships. Even a single-subject scene can use Layout to lock framing, scale, and negative space.
 - MossStudio stores the global scene description on the Canvas prompt (\`summary.caption\`) and stores spatial items as Canvas regions (\`object\`, \`character\`, \`text\`). When generating, MossStudio's built-in compiler automatically converts normalized \`0..1\` \`{x, y, w, h}\` boxes on the active \`width × height\` (multiples of 16) into MOSS-Image's centered integer \`abs_centralized\` / \`yxyx\` JSON.
 - **Never** hand-write raw Layout JSON into \`studio.board.set_prompt\`, **never** compute \`abs_centralized\` / \`yxyx\` coordinates by hand, and **never** invoke external \`compile_prompt.py\` scripts. Always use \`studio.regions.add\`, \`studio.regions.add_text\`, \`studio.regions.update\`, and \`studio.regions.remove\`.
@@ -61,10 +70,10 @@ Adapted from https://github.com/OpenMOSS/MOSS-Image/blob/main/skills/moss-image-
 - Before generating on any \`layout\` Canvas with regions, run \`studio.board.lint\` (\`canvasId\`) — unified tool \`board.inspect\` with \`op: "lint"\` — to catch both compile blockers (non-16px dimensions, empty summary/caption/text, out-of-bounds/inverted boxes) and MOSS composition pitfalls:
   - Side-by-side sibling regions whose top \`y1\` edges differ by 1-18 px (\`ROW_YMIN_MISALIGNED\`).
   - Small (\`<8%\` area) close-up regions of eyes/lips/hands mistakenly tagged \`character\` instead of \`object\` (\`CLOSEUP_SHOULD_BE_OBJECT\`).
-  - Chinese speech bubbles containing Arabic numerals (\`ARABIC_DIGITS_IN_BUBBLE\`, auto-converted to Chinese numerals without touching English titles like \`CHAPTER 2026\`).
+  - Chinese speech bubbles containing Arabic numerals (\`ARABIC_DIGITS_IN_BUBBLE\`); confirm text changes before applying a specific fix.
   - Long speech bubbles (\`>15\` characters) narrower than 220 px (\`LONG_BUBBLE_TOO_NARROW\`) or tiny regions \`<32\` px (\`TINY_LAYER_BOX\`).
   - Severe same-kind overlaps (\`IoU >= 72%\`, reported for manual review without deleting user regions).
-- Call \`studio.board.apply_fix\` (\`canvasId\`, \`fixId\`, \`fixAll\`) — unified tool \`board.compose\` with \`op: "apply_fix"\` — to apply one fix or all safe fixes in a single undoable (\`Ctrl+Z\`) step.
+- Call \`studio.board.apply_fix\` (\`canvasId\`, \`fixId\`, \`fixAll\`) with exactly one of a specific fixId or fixAll: true (safe geometry only). Check the remaining report after this single undoable step.
 - **Locked-region guarantee**: regions with \`locked: true\` are never modified by \`studio.board.apply_fix\`; check \`skippedLockedLayerIds\` and inform the user instead of overriding locked boxes.
 
 ## 4. MossStudio Layout Workflow & Revision Discipline
@@ -87,7 +96,7 @@ Guide for staging multi-character scenes, depth perspective, dramatic camera ang
   - \`orbit\`: horizontal camera azimuth around the stage center (\`0\` front, negative orbits left, positive orbits right).
   - \`pitch\`: vertical tilt (negative = low-angle looking up, positive = high-angle looking down).
   - \`roll\`: Dutch tilt; \`distance\`: smaller = closer/larger subjects, larger = wider breathing room; \`fov\`: lens angle.
-- **Character \`yaw\` facing sign (verified against Three.js mannequin nose & projection)**:
+- **Character \`yaw\` facing sign**: ${STAGE_FACING_GUIDE}
   - \`yaw: 0\` faces directly toward the default front camera.
   - **Positive \`yaw\` (\`+65\` to \`+85\`) faces viewer RIGHT** (\`+X\`).
   - **Negative \`yaw\` (\`-65\` to \`-85\`) faces viewer LEFT** (\`-X\`).
@@ -98,28 +107,71 @@ Guide for staging multi-character scenes, depth perspective, dramatic camera ang
 - **Anatomical mirror**: use \`mirrorPose: true\` on \`studio.stage3d.edit_entity\` to flip left/right limbs cleanly without manually negating joint angles.
 
 ## 3. Unified Tool Workflow (CAS Concurrency & Idempotent Capture)
+${STAGE_CALL_GUIDE}
+
+Legacy argument reference and corresponding operations:
 1. **Create or promote**: call \`studio.stage3d.create\` (\`title\`, \`prompt\`, \`width\`, \`height\`, \`fromLayoutId\`) — unified \`card.create\` with \`op: "stage3d"\`.
-2. **Inspect before editing**: call \`studio.stage3d.inspect\` (\`canvasId\`) — unified \`stage.inspect\` with \`op: "scene"\` — to read the current \`revision\`, \`camera\`, \`shots\`, \`entities\`, and exact projected \`bbox\` / \`mossBbox\`.
+2. **Inspect before editing**: call \`studio.stage3d.inspect\` (\`canvasId\`) for revision, camera, shots, locks, effective body, text, original pixel baseBox, normalized box and projected bbox/mossBbox. The scene op is for Gateway only.
 3. **Stage camera & entities with CAS**:
-   - Call \`studio.stage3d.set_camera\` (\`canvasId\`, \`expectedRevision\`, \`preset\`, \`orbit\`, \`pitch\`, \`roll\`, \`distance\`, \`fov\`, \`pan_x\`, \`pan_y\`) — unified \`stage.edit\` with \`op: "camera"\`.
-   - Call \`studio.stage3d.edit_entity\` (\`canvasId\`, \`expectedRevision\`, \`entityId\`, \`createKind\`, \`label\`, \`caption\`, \`text\`, \`posePreset\`, \`mirrorPose\`, \`z\`, \`yaw\`, \`visible\`) — unified \`stage.edit\` with \`op: "entity"\`.
+   - Call \`studio.stage3d.set_camera\` (\`canvasId\`, \`expectedRevision\`, \`preset\`, \`orbit\`, \`pitch\`, \`roll\`, \`distance\`, \`fov\`, \`pan_x\`, \`pan_y\`, \`pan_z\`) via stage.edit op=camera. Choose presets from the published enums.
+   - Call \`studio.stage3d.edit_entity\` (\`canvasId\`, \`expectedRevision\`, \`entityId\`, \`createKind\`, \`box\`, \`anchor\`, \`label\`, \`caption\`, \`text\`, \`posePreset\`, \`mirrorPose\`, \`z\`, \`yaw\`, \`visible\`) via stage.edit op=entity. Supply createKind to add or entityId to update. Use normalized top-left {x,y,w,h} with w,h >= 0.02, x,y >= 0, x+w <= 1 and y+h <= 1. Choose world for camera perspective, screen for overlays or backdrop behind the scene. Mirror on creation or update.
+   - Delete via \`studio.stage3d.remove_entity\` (\`canvasId\`, \`entityId\`, \`expectedRevision\`): Direct stage__edit op=remove_entity or Gateway tools__maintain with tool=stage.edit, op=remove_entity and nested args. Approval and revision are required. Locked entities are protected; attached props are detached, not deleted.
    - Always pass the latest \`expectedRevision\`. If an edit returns \`E_STAGE_CONFLICT\`, re-read via \`studio.stage3d.inspect\` before retrying.
 4. **Bookmark reusable angles**: call \`studio.stage3d.save_shot\` (\`canvasId\`, \`expectedRevision\`, \`name\`, \`note\`) — unified \`stage.edit\` with \`op: "save_shot"\` — before moving the camera to another angle.
-5. **Capture standalone layout idempotently**: call \`studio.stage3d.capture\` (\`canvasId\`, \`shotId\`, \`includeCameraHints\`, \`title\`, \`requestId\`, \`select\`) — unified \`stage.capture\` with \`op: "layout"\`. Always supply a stable \`requestId\` so retries never spawn duplicate layout cards.
+5. **Capture**: call \`studio.stage3d.capture\` (\`canvasId\`, \`expectedRevision\`, \`shotId\`, \`includeCameraHints\`, \`title\`, \`width\`, \`height\`, \`requestId\`, \`select\`). The layout op is for Gateway only. Reuse requestId and identical capture parameters for retries within the project session; use a new ID for a new shot. Check hiddenEntityIds, droppedEntityIds (outside frame) and partialEntityIds separately.
 6. **Lint, fix, diagnose, then generate**: on the newly captured \`layout\` canvas, run \`studio.board.lint\` (\`canvasId\`), apply safe fixes with \`studio.board.apply_fix\` (\`canvasId\`, \`fixAll\`), confirm readiness with \`studio.board.diagnose\` (\`canvasId\`), and start generation with \`studio.runs.generate\`.
 - Note: the user can also expand the interactive Three.js director modal on the Stage3D card to inspect \`clay\` / \`depth\` / \`pose\` / \`annotated\` channels and click **「切出画面 + 参考图」** to wire a rendered 3D reference image alongside the captured layout.`
 
-export type GuideTopic = 'all' | 'tools' | 'promptcraft' | 'layout' | 'stage3d'
+export const OFFICIAL_SKILL_CATALOG = [
+  {
+    topic: 'promptcraft',
+    uri: 'mossstudio://skill/promptcraft',
+    title: 'MOSS 官方提示词 Skill',
+    shortTitle: '提示词',
+    name: 'Promptcraft',
+    slug: 'moss-promptcraft',
+    packId: 'skill.moss.standard',
+    packTitle: '描述写法指南',
+    description: '标准描述模式的提示词写法、可见细节与 LoRA 触发词规范',
+    markdown: MOSS_PROMPTCRAFT_SKILL_MD,
+  },
+  {
+    topic: 'layout',
+    uri: 'mossstudio://skill/layout',
+    title: 'MOSS 官方 Layout 设计 Skill',
+    shortTitle: 'Layout',
+    name: 'Layout Design',
+    slug: 'moss-layout-design',
+    packId: 'skill.moss.layout',
+    packTitle: '分区构图指南',
+    description: '多主体站位、区域版式、漫画气泡、构图体检与自动修复（含锁定保护）',
+    markdown: MOSS_LAYOUT_DESIGN_SKILL_MD,
+  },
+  {
+    topic: 'stage3d',
+    uri: 'mossstudio://skill/stage3d',
+    title: 'MOSS 3D 导演舞台 Skill',
+    shortTitle: '3D 舞台',
+    name: '3D Director Stage',
+    slug: 'moss-stage3d-director',
+    packId: 'skill.moss.stage3d',
+    packTitle: '3D 导演舞台指南',
+    description: '3D 舞台站位、角色朝向、姿态、机位书签、版本检查与幂等切图',
+    markdown: MOSS_STAGE3D_SKILL_MD,
+  },
+] as const
+
+export const OFFICIAL_SKILL_NAMES = OFFICIAL_SKILL_CATALOG.map((skill) => skill.name).join(', ')
+export const GUIDE_TOPICS = ['all', 'tools', ...OFFICIAL_SKILL_CATALOG.map((skill) => skill.topic)] as const
+export type GuideTopic = (typeof GUIDE_TOPICS)[number]
+
+export function officialSkill(topic: Exclude<GuideTopic, 'all' | 'tools'>) {
+  return OFFICIAL_SKILL_CATALOG.find((skill) => skill.topic === topic)!
+}
 
 export function composeOfficialGuide(tools: string, topic: GuideTopic = 'all'): string {
   if (topic === 'tools') return tools
-  if (topic === 'promptcraft') return MOSS_PROMPTCRAFT_SKILL_MD
-  if (topic === 'layout') return MOSS_LAYOUT_DESIGN_SKILL_MD
-  if (topic === 'stage3d') return MOSS_STAGE3D_SKILL_MD
-  const extra = [
-    !tools.includes('# MOSS Promptcraft Skill') ? MOSS_PROMPTCRAFT_SKILL_MD : '',
-    !tools.includes('# MOSS Layout Design Skill') ? MOSS_LAYOUT_DESIGN_SKILL_MD : '',
-    !tools.includes('# MOSS 3D Director Stage Skill') ? MOSS_STAGE3D_SKILL_MD : '',
-  ].filter(Boolean)
-  return [tools, ...extra].join('\n\n')
+  if (topic !== 'all') return officialSkill(topic).markdown
+  const extra = OFFICIAL_SKILL_CATALOG.map((skill) => skill.markdown).filter((markdown) => !tools.includes(markdown))
+  return [tools, ...extra].filter(Boolean).join('\n\n')
 }

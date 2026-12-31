@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { UNIFIED_TOOL_CATALOG } from '@shared/capabilities'
-import { createBuiltinMainDispatcher, executeUnifiedTool, type UnifiedExecutionContext } from '@main/capabilities'
+import { buildToolInputSchema, createBuiltinMainDispatcher, executeUnifiedTool, type UnifiedExecutionContext } from '@main/capabilities'
 import { buildUnifiedOmpTools } from '@main/mossBot/unifiedBridge'
 
 function allLeafIds(): Set<string> {
@@ -13,6 +13,42 @@ function allLeafIds(): Set<string> {
 }
 
 describe('Phase 2 P2-04: unified stage3d routing, permissions, and Bot/External isomorphism', () => {
+  it('publishes both create sizes, validates the exact leaf and requires approval for removal even in auto', async () => {
+    const dispatcher = createBuiltinMainDispatcher()
+    const runInRenderer = vi.fn(async () => ({ ok: true, content: '{}' }))
+    const ctx: UnifiedExecutionContext = {
+      source: 'external-agent',
+      permissionMode: 'auto',
+      delivery: 'lazy',
+      allowedOriginalIds: allLeafIds(),
+      allowedMemoryScopes: ['project', 'global'],
+      runInRenderer,
+    }
+    const create = UNIFIED_TOOL_CATALOG.find((t) => t.id === 'card.create')!
+    expect(buildToolInputSchema(create, dispatcher)).toMatchObject({ properties: { width: { maximum: 4096 }, height: { maximum: 4096 } } })
+    const call = (name: string, args: Record<string, unknown>) => executeUnifiedTool(dispatcher, name, args, ctx)
+    const size = { width: 4096, height: 4096 }
+    expect((await call('card__create', { op: 'canvas', ...size })).ok).toBe(false)
+    expect((await call('card__create', { op: 'stage3d', ...size })).ok).toBe(true)
+    expect((await call('stage__inspect', { canvasId: 's' })).ok).toBe(true)
+    expect((await call('stage__capture', { canvasId: 's', requestId: 'r' })).ok).toBe(true)
+    runInRenderer.mockClear()
+    const args = { canvasId: 's', entityId: 'hero', expectedRevision: 2 }
+    const op = 'remove_entity'
+    const gateway = { tool: 'stage.edit', op, args }
+    expect((await call('stage__edit', { op, ...args, expectedRevision: undefined })).error?.code).toBe('E_INVALID_ARGS')
+    expect((await call('stage__edit', { op, ...args })).error?.code).toBe('E_APPROVAL_REQUIRED')
+    expect((await call('tools__apply', gateway)).error?.code).toBe('E_GATEWAY_CHANNEL')
+    expect(runInRenderer).not.toHaveBeenCalled()
+    ctx.requestApproval = vi.fn(async () => true)
+    expect((await call('tools__maintain', gateway)).ok).toBe(true)
+    expect(ctx.requestApproval).toHaveBeenCalledWith(
+      expect.objectContaining({ actionId: 'studio.stage3d.remove_entity', packId: 'studio.board.cards' }),
+      undefined,
+    )
+    expect(runInRenderer).toHaveBeenCalledTimes(1)
+  })
+
   it('routes card.create(stage3d), stage.inspect, stage.edit, and stage.capture identically and enforces readonly/plan/global-scope guards', async () => {
     const dispatcher = createBuiltinMainDispatcher()
     const runInRenderer = vi.fn(async (call: { name: string; arguments: string }) => ({

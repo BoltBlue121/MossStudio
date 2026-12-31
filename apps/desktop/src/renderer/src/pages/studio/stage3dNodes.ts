@@ -109,7 +109,12 @@ export function addStageEntity(scene: Stage3DScene, entity: StageEntity): Stage3
   return { ...scene, entities: [...scene.entities, entity] }
 }
 
-export function updateStageEntity(scene: Stage3DScene, id: string, update: (entity: StageEntity) => StageEntity): Stage3DScene {
+export function updateStageEntity(
+  scene: Stage3DScene,
+  id: string,
+  update: (entity: StageEntity) => StageEntity,
+  placement?: { anchor?: NonNullable<StageEntity['body']>['anchor']; resetSource: boolean },
+): Stage3DScene {
   const entity = scene.entities.find((e) => e.id === id)
   if (!entity) throw new Error('找不到 3D 舞台实体：' + id)
   if (entity.locked) throw new Error('实体已锁定：' + entity.label)
@@ -123,19 +128,31 @@ export function updateStageEntity(scene: Stage3DScene, id: string, update: (enti
     body: {
       ...body,
       ...next.body,
-      anchor: body.anchor,
+      anchor: placement?.anchor ?? body.anchor,
       ...(source ? { source: { bbox: moved ? next.baseBox : source.bbox, z: z !== body.z ? z : source.z } } : {}),
     },
   }
+  if (placement?.resetSource) delete updated.body.source
   return { ...scene, entities: scene.entities.map((e) => (e === entity ? updated : e)) }
 }
 
 export function removeStageEntity(scene: Stage3DScene, id: string): Stage3DScene {
+  if (!scene.entities.some((e) => e.id === id)) throw new Error('找不到 3D 舞台实体：' + id)
   if (scene.entities.some((e) => e.locked && (e.id === id || e.attachment?.holderId === id))) throw new Error('实体或挂接的道具已锁定')
   const entities = scene.entities
     .filter((e) => e.id !== id)
     .map((e) => (e.attachment?.holderId === id ? { ...e, attachment: undefined } : e))
   return { ...scene, entities }
+}
+
+// Immutable snapshots are shared by history steps. Keep the allocation floor outside serialized scene data.
+const revisionFloors = new WeakMap<Stage3DScene, number>()
+function highWater(scene: Stage3DScene): number {
+  return Math.max(scene.revision, revisionFloors.get(scene) ?? 0)
+}
+
+export function restoreStageRevision(current: Stage3DScene, restored: Stage3DScene): void {
+  revisionFloors.set(restored, Math.max(highWater(current), highWater(restored)))
 }
 
 /** Immutable update helper for `stage3d` cards: bumps scene revision and syncs card dimensions. */
@@ -146,7 +163,7 @@ export function updateStageCanvasScene(canvas: ProjectCanvas, updater: (scene: S
   const nextRaw = updater(draft)
   const nextScene = validatedStageScene({
     ...nextRaw,
-    revision: Math.max(base.revision + 1, nextRaw.revision),
+    revision: highWater(base) + 1,
   })
   // Validation clones the tree; restore structural sharing for camera and bookmark edits.
   if (JSON.stringify(nextRaw.entities) === JSON.stringify(base.entities)) {
@@ -175,6 +192,8 @@ export function captureStageCanvasToLayout(
   settings: CanvasSettings,
   options: {
     shotId?: string
+    width?: number
+    height?: number
     camera?: Partial<StageCamera>
     includeCameraHints?: boolean
     channels?: StageCaptureChannel[]
@@ -186,6 +205,8 @@ export function captureStageCanvasToLayout(
   const scene = stageScene(validatedCanvas(stageCanvas))
   const capture = captureStageToLayout(scene, {
     stageId: stageCanvas.id,
+    width: options.width,
+    height: options.height,
     shotId: options.shotId,
     camera: options.camera,
     includeCameraHints: options.includeCameraHints ?? true,

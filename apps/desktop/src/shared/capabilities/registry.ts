@@ -1,4 +1,5 @@
 import type { ZodError, z } from 'zod'
+import { OFFICIAL_SKILL_CATALOG } from './officialSkills'
 import type { AiToolDefinition } from '../ai'
 import {
   CAPABILITY_PROTOCOL_VERSION,
@@ -400,7 +401,7 @@ export function createCapabilityRegistry(initialPacks: readonly (BuiltinCapabili
 }
 
 /** Built-in packs that carry only a Skill guide and no actions. */
-const GUIDE_ONLY_PACKS: ReadonlySet<CapabilityId> = new Set(['skill.moss.standard', 'skill.moss.layout'])
+const GUIDE_ONLY_PACKS: ReadonlySet<CapabilityId> = new Set(OFFICIAL_SKILL_CATALOG.map((skill) => skill.packId))
 
 function isBuiltinPack(pack: BuiltinCapabilityPack | CapabilityPack): pack is BuiltinCapabilityPack {
   const first = pack.actions[0]

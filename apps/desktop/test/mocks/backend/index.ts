@@ -19,6 +19,7 @@
  * (the legacy UI-harness behaviour: `[]`, or `null` for appInfo/envScan).
  */
 import { schemas, type ImageEditChannel } from '@shared/schemas'
+import { composeOfficialGuide, type GuideTopic } from '@shared/capabilities/officialSkills'
 import { bestBundleFor, cliGpuUuids, generationGpus, isFileBundle } from '@shared/bundleFit'
 import { Events, Ipc, type EventChannel } from '@shared/channels'
 import { normalizeExternalAgentPolicy, type ExternalAgentPolicyPatch } from '@shared/externalAgentPolicy'
@@ -468,9 +469,10 @@ function defaultHandlers(): Map<string, Handler> {
   h.set(
     Ipc.capabilitiesExecute,
     external((payload) => {
-      const { name } = p<{ name: string }>(payload)
+      const { name, arguments: args } = p<{ name: string; arguments?: { topic?: GuideTopic } }>(payload)
       if (name !== 'system.guide.read') return { ok: false, content: JSON.stringify({ error: `这里只能读取，不能执行「${name}」` }) }
-      return { ok: true, content: JSON.stringify({ topic: 'all', markdown: '# MossStudio\n', digest: 'fixture' }) }
+      const topic = args?.topic ?? 'all'
+      return { ok: true, content: JSON.stringify({ topic, markdown: composeOfficialGuide('# MossStudio\n', topic), digest: 'fixture' }) }
     }),
   )
   h.set(

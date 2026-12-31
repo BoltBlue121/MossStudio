@@ -6,6 +6,10 @@ import {
   COMPACT_PROFILE_PACKS,
   MOSS_LAYOUT_PROFILE_PACKS,
   MOSS_STANDARD_PROFILE_PACKS,
+  LAYOUT_CALL_GUIDE,
+  STAGE_CALL_GUIDE,
+  STAGE_FACING_GUIDE,
+  officialSkill,
   projectCapabilities,
   type CapabilityId,
   type ToolProfileId,
@@ -132,8 +136,9 @@ export function toolProfileLine(state: ToolProfileState): string {
   const active = new Set(effectivePacks(state))
   const standard = active.has('skill.moss.standard')
   const layout = active.has('skill.moss.layout')
+  const stage = active.has(officialSkill('stage3d').packId)
   const toolsLine = state.mode === 'custom' ? `Tools allowed: ${state.packs.join(', ') || 'none'}` : `Tools allowed: the ${state.mode} set`
-  if (!standard && !layout) return toolsLine
+  if (!standard && !layout && !stage) return toolsLine
   const skillGuidance: string[] = ['Active MOSS Creative Skills:']
   if (standard) {
     skillGuidance.push(
@@ -145,9 +150,10 @@ export function toolProfileLine(state: ToolProfileState): string {
   }
   if (layout) {
     skillGuidance.push(
-      '- [skill.moss.layout · 分区构图指南] Spatial region mode is enabled: write global style/lighting (+ character sheet for multi-panel) in studio__board__set_prompt and place regions via studio__regions__add / studio__regions__add_text (bbox: normalized 0..1 {x,y,w,h}; never hand-write raw JSON or abs_centralized/yxyx). For dramatic angles, depth scaling, or face-to-face staging, use studio__stage3d__create / edit_entity (yaw > 0 faces right, yaw < 0 faces left) / capture. Run studio__board__lint and studio__board__apply_fix (preserves locked regions), then verify with studio__board__diagnose.',
+      `- [skill.moss.layout · 分区构图指南] Write global style/lighting and place regions via normalized 0..1 {x,y,w,h}; never hand-write raw JSON or abs_centralized/yxyx. Preserve locked regions. ${LAYOUT_CALL_GUIDE}`,
     )
   }
+  if (layout || stage) skillGuidance.push(`- ${stage ? '[skill.moss.stage3d] ' : ''}${STAGE_CALL_GUIDE} ${STAGE_FACING_GUIDE}`)
   return `${toolsLine}\n${skillGuidance.join('\n')}`
 }
 

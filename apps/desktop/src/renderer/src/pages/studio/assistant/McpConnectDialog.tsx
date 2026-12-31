@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Copy, Download, RefreshCw, X } from 'lucide-react'
-import { composeOfficialGuide, type GuideTopic } from '@shared/capabilities'
+import { composeOfficialGuide, OFFICIAL_SKILL_CATALOG, officialSkill, type GuideTopic } from '@shared/capabilities'
 import { Notice } from '../../../components/common/Notice'
 import { Button, ConfirmDialog, FieldLabel, IconButton, LoadingRow, Modal, Pill, cn, useCopyText, useToast } from '../../../components/ui'
 import { PROFILE_LABELS, projectedToolset, useToolFlags, type ToolProfileState } from './CollabToolbar'
 import { mcpConfigJson, normalizeMcpClients, type CollabClient, type McpClientStatus, type McpConfigKind } from './collabClient'
 
-export const PROMPTCRAFT_SKILL_URI = 'mossstudio://skill/promptcraft'
-export const LAYOUT_SKILL_URI = 'mossstudio://skill/layout'
+const fullCopyMessage = `已复制完整合并 Skill（工具 + ${OFFICIAL_SKILL_CATALOG.map((skill) => skill.shortTitle).join(' + ')}）`
 
 const STATE_LABEL: Record<McpClientStatus['state'], string> = {
   configured: '已配置',
@@ -98,23 +97,19 @@ export function McpConnectDialog({
   async function copySkill(topic: GuideTopic): Promise<void> {
     const request = { topic, profile: profile.mode, ...(profile.mode === 'custom' ? { enabledPacks: profile.packs } : {}) }
     const served = await client.readGuide(request)
-    if (served) {
-      await copyText(served, topic === 'all' ? '已复制完整合并 Skill（工具 + 提示词 + Layout）' : `已复制${titleOf(topic)}`)
-      return
-    }
-    // The MCP server is not running: the same Skills are built here from the shared registry.
-    const local = composeOfficialGuide(projected.skill.markdown, topic)
-    await copyText(local, topic === 'all' ? '已复制完整合并 Skill（工具 + 提示词 + Layout）' : `已复制${titleOf(topic)}`)
+    await copyText(
+      served || composeOfficialGuide(projected.skill.markdown, topic),
+      topic === 'all' ? fullCopyMessage : `已复制${titleOf(topic)}`,
+    )
   }
 
   const skills: SkillRow[] = [
     {
       topic: 'tools',
-      title: '工具层 Skill',
+      title: titleOf('tools'),
       detail: `${PROFILE_LABELS[profile.mode]} · ${projected.actions.length} 项能力，随工具集即时更新`,
     },
-    { topic: 'promptcraft', title: 'MOSS 官方提示词 Skill', detail: PROMPTCRAFT_SKILL_URI },
-    { topic: 'layout', title: 'MOSS 官方 Layout 设计 Skill', detail: LAYOUT_SKILL_URI },
+    ...OFFICIAL_SKILL_CATALOG.map(({ topic, title, uri }) => ({ topic, title, detail: uri })),
   ]
 
   return (
@@ -282,5 +277,5 @@ export function McpConnectDialog({
 }
 
 function titleOf(topic: Exclude<GuideTopic, 'all'>): string {
-  return topic === 'tools' ? '工具层 Skill' : topic === 'promptcraft' ? 'MOSS 官方提示词 Skill' : 'MOSS 官方 Layout 设计 Skill'
+  return topic === 'tools' ? '工具层 Skill' : officialSkill(topic).title
 }

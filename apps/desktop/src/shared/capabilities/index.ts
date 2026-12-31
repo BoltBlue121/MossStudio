@@ -63,6 +63,12 @@ export {
   MOSS_LAYOUT_DESIGN_SKILL_MD,
   MOSS_PROMPTCRAFT_SKILL_MD,
   MOSS_STAGE3D_SKILL_MD,
+  OFFICIAL_SKILL_CATALOG,
+  OFFICIAL_SKILL_NAMES,
+  STAGE_CALL_GUIDE,
+  STAGE_FACING_GUIDE,
+  LAYOUT_CALL_GUIDE,
+  officialSkill,
   composeOfficialGuide,
   type GuideTopic,
 } from './officialSkills'

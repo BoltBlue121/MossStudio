@@ -120,6 +120,7 @@ export function captureStageToLayout(scene: Stage3DScene, options: StageCaptureO
   const entityById = new Map(scene.entities.map((entity) => [entity.id, entity]))
   const layers: ProjectLayer[] = []
   const droppedEntityIds: string[] = []
+  const hiddenEntityIds: string[] = []
   const partialEntityIds: string[] = []
   const cameraHints = describeCameraHints(resolvedCamera)
   const makeId = options.idFactory ?? (() => crypto.randomUUID())
@@ -129,6 +130,10 @@ export function captureStageToLayout(scene: Stage3DScene, options: StageCaptureO
     const entity = entityById.get(id)
     const projected = projection.entities[id]
     if (!entity || !projected) continue
+    if (!entity.visible) {
+      hiddenEntityIds.push(id)
+      continue
+    }
     if (!projected.visible) {
       droppedEntityIds.push(id)
       continue
@@ -164,6 +169,7 @@ export function captureStageToLayout(scene: Stage3DScene, options: StageCaptureO
     },
     projection,
     droppedEntityIds,
+    hiddenEntityIds,
     partialEntityIds,
     cameraHints,
     channels,
